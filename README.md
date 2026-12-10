@@ -1,0 +1,544 @@
+# Prism
+
+Prism is a native macOS app, with an iPhone and iPad app, for a media server you run at home. The server plays your
+movies and shows with Jellyfin, finds new ones with Radarr, Sonarr and Prowlarr, takes requests with Seerr, downloads
+with qBittorrent behind a VPN, and keeps audiobooks and ebooks in Audiobookshelf. Prism puts all of that in one place:
+what to watch next, what you asked for, what is downloading, and what is on this device to watch or read offline.
+
+The apps never talk to those services themselves. A small helper on the server, `server/helper.py`, is the only thing
+they call, and `setup.sh` builds a server with everything it needs on a Mac or a Linux computer.
+
+What is in this repository:
+
+| Folder or file | What it is |
+| --- | --- |
+| `Sources/` | The Mac app, built by `build.sh` |
+| `ios/` | The iPhone and iPad app (an Xcode project), built by `ios/build.sh` |
+| `server/` | The helper, the front door for devices, setup and the VPN |
+| `setup.sh` | Sets up a server in one command |
+| `tests/` | The stand-in server and the suites that check the apps and the server against it |
+| `AppIcon.icon` | The icon, an Icon Composer document both apps share |
+
+## What Prism is and how it works
+
+### The Mac app
+
+The window has no sidebar. Its screens are tabs in the middle of the toolbar: Home, Discover, Movies, TV Shows, Books
+and Downloads (⌘1–⌘6). A page opened from a screen (a title, a book, a person, Explore, a top list) slides in over it,
+and Back (or ⌘[) returns. The round search button on the right of the toolbar (⌘F) searches the screen on show. Beside
+it, the server's capsule says how fast the server is downloading, Idle, or Offline when it isn't answering, with an
+amber dot while something needs attention. A click opens its popover: download and upload speeds with a graph of the
+last ten minutes, the speed limit, the VPN's country, the media drive's free space, anything that needs attention, and
+Server Details. The window follows the Mac's light or dark appearance.
+
+- **Home** opens with the newest movies and shows across the top of the window, one at a time, with Play and Details.
+  Below it: what needs attention, Continue Watching, Continue Listening, what is downloading now and what was recently
+  added.
+- **Discover** is what to watch next and what has been asked for. Trending titles fill the top, then Your Requests (each
+  request with where it stands, and why a copy hasn't been found yet), Trending, Because You Watched, Coming Soon,
+  popular movies and shows, streaming services, and Browse by genre. Top Lists has IMDb's Top 250, Letterboxd's Top 500
+  and Rotten Tomatoes' 300 best movies. Explore lists every movie or show TMDB knows, filtered by genre, decade, score,
+  streaming service and language. A poster's + requests a movie after 4 seconds, with Undo in the meantime; a show's +
+  opens its page to pick seasons. A person opens their films and shows.
+- **Movies and TV Shows** are walls of posters for what Radarr and Sonarr have files for, with a filter (All, Unwatched,
+  In Progress, 4K, On This Mac, or a genre) and an order (Recently Added, Title, Year, Size) beside the title.
+- **A title's page** has the backdrop and logo, one line of facts, IMDb, Rotten Tomatoes and Letterboxd scores, the
+  overview, Play or Resume, and a "…" menu with Play from Beginning, the trailer, Download to This Mac and Delete….
+  A show's page lists the season's episodes on their stills. Then More Like This and Information (quality, audio,
+  subtitles, size, when it was added).
+- **Books** has Library and Discover. Library is the Audiobookshelf library as a wall of covers, with Continue Listening
+  above it and book downloads under way below it. A book's page has its cover, facts, Hardcover's and Goodreads'
+  ratings, the description, Listen, Read, and Read Along for a book whose audiobook is matched to its ebook, then the
+  audiobook's chapters and Information. Ratings & Reviews opens the most liked reviews from Hardcover and Goodreads.
+  Books' Discover shows what Hardcover's readers are adding this month, Your Requests, Next in Your Series, top lists
+  (most read this year, and the Hugo, Booker and Pulitzer winners) and genres; Get Ebook and Get Audiobook send the best
+  English copy after 4 seconds, and Choose a Copy picks one by hand. Discover needs a Hardcover token or book downloads
+  (see [Optional parts](#optional-parts)).
+- **Downloads** lists what is downloading on the server in queue order, what needs attention first. Each row has its
+  picture, what it is, a bar and the time left; Pause and Remove show under the pointer, and the rest is in its
+  right-click menu (Pause or Resume, Move to Top or Bottom of Queue, Show Details, Remove from Downloads…, Delete…).
+  A download that didn't import says why, with Search Again, which drops that copy and looks for another. On This Mac
+  lists the movies, episodes and books kept on this Mac, and the finished downloads the server still lists are folded
+  away at the foot.
+- **The player** is a window of its own. A movie or episode plays with Apple's controls, a picture of the title above
+  the timeline, and Chapters, Audio, Subtitles and Quality menus. Audio starts in the title's original language unless
+  Settings asks for another, and subtitles come on by themselves when the audio isn't in your language, and again when
+  you choose another audio, unless you picked subtitles. With Jellyfin's Intro Skipper plugin, Skip Intro and Skip Recap
+  jump past what it marked, and Up Next counts down to the next episode as the credits start. An audiobook shows its
+  cover over controls laid out as in Apple's Books, with chapters, speed and a sleep timer. The media keys, AirPods and
+  Now Playing control what plays. Where you stopped goes back to Jellyfin or Audiobookshelf, so their own apps pick up
+  there too.
+- **The reader** is a window of its own for a book's ebook, in pages as in Apple's Books, or as one long scroll per
+  chapter. The Appearance panel has the text size, the page's colours, and the typeface. A book that also has its
+  audiobook reads along: Listen Along plays it under the text, the sentence being read is marked, and a click on a
+  sentence moves the audiobook there.
+- **Server Details** is a window from the capsule's popover: the VPN's state and country, the speed limits, whether each
+  service is running, and which indexers are failing. A service can be restarted from there after a confirmation.
+- **Settings** (⌘,) has General, Playback, Downloads, Books, Discover and Devices. What a page marks All devices is
+  kept on the server, so every Mac, iPhone and iPad uses the same: audio and subtitle languages, the shows whose picks
+  are remembered, the reader's look, the audiobook speed, your streaming services and which ratings show. The rest is
+  this Mac's own: notifications, appearance, streaming quality, and how downloads to this Mac are kept. Devices lists
+  every device with a key, a device asking to connect, and Add with a Code… (see [Connecting](#connecting)).
+
+### The menu bar item
+
+The menu bar item shows the download speed while something is downloading, an exclamation mark while something needs
+attention, and a dotted circle while the server isn't answering. Its menu starts with any device asking to connect
+(Allow and Don't Allow), then what needs attention and what is downloading, with Pause or Resume under each, the speed
+limit, Open Prism, Settings… and Quit. While it is on, closing the window leaves the app running there; with it off,
+closing the window quits the app. Open at Login (in Settings → General) is offered only to a copy in an `Applications`
+folder.
+
+### The iPhone and iPad app
+
+The app in `ios/` is laid out as Apple's TV and Books apps. On an iPhone its tabs are Home, Library (Movies and TV
+Shows), Books, Downloads and Discover, which is also the search tab, with Settings behind Home's gear. An iPad at full
+width has the Mac's tabs in iPadOS's floating tab bar, the server's button at the end of each toolbar (the same popover
+as the Mac's capsule), and the Mac's pages: Home, Discover, the walls of posters, title and book pages, and Downloads.
+Narrower than that, in Slide Over or a narrow Split View, it has the iPhone's layout.
+
+Movies and episodes play in Apple's own player, with Picture in Picture, AirPlay and its subtitle menu. They download to
+the device in a background session, one at a time, waiting for Wi-Fi unless Use Cellular Data is on. Audiobooks play
+behind a Now Playing screen and go on with the phone locked; ebooks open in the same reader as the Mac's, with Listen
+Along. Downloads are left out of backups.
+
+### The helper
+
+The apps send the helper one JSON request and get one JSON reply. The helper talks to qBittorrent, Seerr, Radarr,
+Sonarr, Prowlarr, Bazarr, Audiobookshelf, Jellyfin, the VPN and, on Linux, Docker. It keeps every API key and password
+on the server: a reply never carries one, and a stream's address carries only this device's own Jellyfin sign-in.
+
+- It accepts only its own list of actions and checks every field. Nothing a person types becomes part of a command.
+- Remove from Downloads asks first and keeps the files. Delete asks first and lists what would go (the library copy, the
+  downloads and the request, with sizes); the helper works that list out and deletes only if it finds the same list when
+  you confirm. If a service doesn't answer part way, the app says how far it got, and Delete again finishes it.
+- Restart restarts one listed service, and nothing else. No action changes a service's own settings, so indexers,
+  quality profiles and Jellyfin's own settings stay in their own web pages.
+- Resume and Resume All leave finished downloads alone, so nothing starts sharing again by accident. Clearing finished
+  downloads from the list (Settings → Downloads) is off until you choose it, and keeps their files.
+- Changing the VPN's country or reconnecting stops downloads for a few minutes. If a new country doesn't connect, the
+  helper goes back to the old one.
+
+Its settings are in `settings.json` in its state folder, mode 600, which setup writes: the media folder, how each
+service runs (`docker:<container>` on Linux, `launchd:<label>` on a Mac), each service's address and key, and on Linux
+the Docker CLI and compose files. The state folder is `MEDIA_MANAGER_HOME` when that is set, and otherwise the folder
+`helper.py` is in; setup puts it at `~/media-server/state` on both kinds of server. Without a complete `settings.json`,
+every request gets "This server's settings file is missing or incomplete. Run setup again."
+
+To answer quickly, the helper keeps what comes from the internet or takes a while in `ready/` in its state folder:
+Discover's rows, the genres, each title's ratings, the movies' logos and the book library. A screen asks for everything
+it opens with in one `screen` request, and the front door has the helper read ahead every ten minutes. Pages open filled
+in too: after a screen's reply the app asks `abouts` for the ratings the helper read ahead for the library and
+Discover's rows, and a Discover title's sheet opens with its Request button's state and its seasons in place. The
+library, the downloads and the episodes are always read live. Ratings come from Seerr (IMDb and Rotten Tomatoes for
+movies), IMDb's daily ratings file (for shows), and Letterboxd's page for each film; the top lists are read in the
+background at most once a day. Pictures come from `image.tmdb.org`, `artworks.thetvdb.com` and `covers.openlibrary.org`,
+so those sites can see the device's address; book covers come through the helper. Each device keeps the pictures it has
+shown, up to 400 MB.
+
+### Optional parts
+
+A server has Jellyfin, Radarr, Sonarr, Prowlarr and Seerr. The rest are optional, and the apps show only what the server
+has: the helper lists them as `parts`, and refuses an action for a part it hasn't, naming it.
+
+| Part | What it adds | Where it comes from |
+| --- | --- | --- |
+| Audiobookshelf | The Books tab | Setup |
+| A VPN | Downloads, speed limits, the queue and the VPN's country | Setup, with a WireGuard config |
+| Jellyfin's ffmpeg | Smaller copies to download (1440p, 1080p, 720p) | Setup on a Mac (Jellyfin's own, with VideoToolbox) |
+| Shelfmark | Book downloads, Get Ebook and Get Audiobook | `shelfmark` in `settings.json`: its `url` and `login` |
+| A Hardcover token | Book ratings, reviews and Books' Discover | `hardcover.token` in `settings.json`, a Hardcover API token without `Bearer` |
+| A KOReader sync login | Reading places shared with KOReader | `koreader` in `settings.json`: `url`, `user` and `key`, the MD5 of the password |
+| The read-along aligner | Read Along and Listen Along | `aligner` in `settings.json`: the path of Storyteller's `align` |
+| A media selector | Why a request has no copy yet, and movies waiting for a 4K copy | `selector` in `settings.json`: its status file and LaunchAgent |
+
+With a Hardcover token, each library book is matched to its Hardcover book once, by ISBN or by title and author, and
+Hardcover is asked one call at a time, 1.1 seconds apart. Goodreads' score and reviews are read from a book's Goodreads
+page in the background, a minute apart and never while a page waits, starting from the ten-minute read-ahead, and only
+for a book whose Goodreads id Hardcover knows; Goodreads' terms of use don't allow reading its pages this way, so leave
+out the Hardcover token if that matters to you. A block from Goodreads stops every read from it for a day.
+
+With a KOReader sync login, a book's place is shared with KOReader through its sync server (koreader/kosync). The helper
+translates KOReader's places to a chapter and an offset in the apps' text, and back. With Keep Audiobooks in Step on
+(Settings → Books), a place read in a matched book moves the audiobook to that sentence, and an audiobook paused moves
+the reading place, each only forward.
+
+Read-along matches an audiobook to its ebook sentence by sentence with Storyteller's aligner, which npm installs as
+`align` (`npm install -g --allow-scripts @storyteller/align@0.2.18`, with Node and ffmpeg). The first time a book with
+both formats opens, the helper starts it in the background; the reader says it is matching and lights up Listen Along
+when it is done. Only English books in one audio file are matched. To match one by hand, run `helper.py --align <ebook
+item> <audiobook item>` in the state folder.
+
+For Jellyfin, setup makes the API key named Media Manager and turns on Quick Connect, which the apps need to sign each
+device in. Three Jellyfin extras are worth adding by hand: trickplay images (the pictures above the timeline), the
+Subtitle Extract plugin (so text subtitles show at once instead of after Jellyfin reads the whole file), and the Intro
+Skipper plugin (Skip Intro, and Up Next as the credits start).
+
+### The front door
+
+A phone can't use ssh, so the server has a front door for devices: `server/frontdoor.py`. It listens on 127.0.0.1 only,
+on port 4171 and port 4172, and `tailscale serve` puts it on your tailnet and nowhere else:
+
+- a TCP forward from port 4172 at the server's tailnet IPv4 address to 127.0.0.1:4172, each connection starting with a
+  PROXY protocol line naming the device's address. This is the address the apps use, as it needs no name lookup. It is
+  plain HTTP inside WireGuard's encryption.
+- HTTPS on port 443 at the server's ts.net name, forwarded to 127.0.0.1:4171, only where the tailnet has HTTPS
+  certificates turned on. That certificate puts the server's ts.net name in the public certificate logs.
+
+Every request must come from the server owner's Tailscale login, which `tailscale whois` gives for the device's address;
+another login is told which account it is signed in to. Every call also carries that device's own key, of which the
+server keeps only a hash. The front door hands each request unchanged to the helper, so the helper's list of actions
+stays the only list of what may be done. A Mac's key runs the helper as a Mac; any other key runs it as a phone, which
+can't make pairing codes, list or remove devices, or rename the server. Replies over 1 KB are gzipped for a device that
+accepts it.
+
+Routes:
+
+```
+POST   /call        the helper's JSON request; its JSON reply
+GET    /save        a download: the helper's reply in a header, then the file
+POST   /pair        a pairing code and a name: the device's own key, once
+GET    /hello       the server's name, owner and version, and posters for Connect (no key)
+POST   /join        a device asks to connect (no key)
+GET    /join/<id>   waits up to 25 seconds for the answer; an allowed device gets its key, once (no key)
+DELETE /join/<id>   the device stopped asking (no key)
+```
+
+On a Mac server the front door also says where it is on the local network with Bonjour (`_mediamanager._tcp`, with its
+tailnet address and port), so a phone on the same Wi-Fi finds it. The phone still connects over Tailscale.
+
+### How the apps reach the server
+
+The apps reach the server over Tailscale, so both the server and each device need it, signed in to the same account. A
+Mac reaches the helper the first way that works, in this order:
+
+1. **On the server itself**, it runs the helper directly: `~/media-server/state/helper.py`, or another path saved with
+   `defaults write <bundle id> helper /path/to/helper.py`.
+2. **With a key from Connect**, it calls the front door over HTTP, as a phone does.
+3. **Over ssh**, when its `helper` default names a host: `defaults write <bundle id> helper <host>:<path>`, for example
+   `my-server:media-server/state/helper.py`, where `my-server` is an ssh host that signs in with a key and never asks
+   for a password. The app runs `ssh -T -o BatchMode=yes -o ConnectTimeout=5 <host> <path>` and sends the request on
+   standard input.
+
+The bundle id is `<BUNDLE_ID_PREFIX>.MediaManager` (see [Building the apps](#building-the-apps)). An iPhone or iPad
+always uses the front door. Each Mac and phone gets its own Jellyfin sign-in, named after the device in Jellyfin's
+Devices list, made once through Quick Connect; removing the device there signs it out, and its next Play signs it in
+again. Streams come straight from Jellyfin and Audiobookshelf at the server's tailnet address; the helper only starts
+and stops each stream and passes on where it stopped. With Quality on Automatic, a stream starts as the original and
+steps down to a re-encoded one when the link can't carry it, then back up when it can.
+
+### Offline
+
+When the server can't be reached (no network, Tailscale off, the server asleep), the apps open straight into what is on
+the device and play it. They tell by themselves: with no network they are offline at once, and otherwise a `ping`
+decides, sent when the network changes, when a call goes unanswered, and every 15 seconds while offline. While offline
+only the ping goes out, and every other call returns at once.
+
+The last good reply to each call the screens open with is kept on the device (the library, the books, each show's
+episodes, each title's ratings), so screens show at once, online too, while they read again behind. Offline, each screen
+says "Offline · Your downloads still play" with Try Again, and shows only what is on the device: the library lists only
+what is downloaded, a title's page plays only what is downloaded, and Discover says it needs the server. Places watched
+or listened to offline go to Jellyfin and Audiobookshelf when the server answers again, unless the title was played
+somewhere else since.
+
+A movie or episode downloads as one MP4 file: the original where the device plays it (HDR and Dolby Vision kept), or a
+smaller copy the helper makes with Jellyfin's ffmpeg. Its text subtitles are packed into the file once they arrive, so
+Apple's menu lists them by language. A book downloads with every format it has: the audiobook as one AAC file with its
+chapters, and the ebook with its read-along timings, so Listen Along works offline for a book already matched.
+
+On a Mac, downloads and remembered replies are in `~/Library/Application Support/<bundle id>/` (`Downloaded/` and
+`Remembered/`), pictures in the caches folder, and the key from Connect in the Keychain (service `<bundle id>.pairing`).
+
+## A server of your own
+
+`setup.sh` sets up a server on a Mac with Apple silicon and macOS 15 or later, or on a 64-bit Intel, AMD or ARM computer
+running Linux, in one line:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chetangoel01/prism/main/setup.sh | sh
+```
+
+or, from a copy of this repository, `sh setup.sh`.
+
+It is safe to run again: a run that stopped carries on where it left off, and a run on a working server keeps its
+password, keys and settings and changes only what changed.
+
+- **What it needs first.** About 10 GB free, with your media on top. On a Mac, Homebrew; setup installs Homebrew's
+  Python, Tailscale and the rest itself, and asks for the Mac's password once, for Tailscale and the VPN. On Linux:
+  Python 3.10 or later, Docker Engine that you can use without sudo (in the `docker` group, after logging in again), and
+  Tailscale signed in (`sudo tailscale up --operator=<you>`). `setup.sh` names each one that is missing and where its
+  install is. Compose comes with the server's image, so Docker Engine alone is enough, and setup never needs sudo on
+  Linux. Without Docker's buildx, setup says so and uses Docker's older builder; install buildx (`docker-buildx-plugin`
+  from Docker, `docker-buildx` on Ubuntu) to keep setup working once Docker removes that builder.
+- **What it asks.** Where the movies, shows and books go (`~/Media` unless you say), what your devices should call the
+  server, and where the VPN's WireGuard config file is. Downloads need a WireGuard VPN with port forwarding, such as
+  Proton VPN; on Linux it has to be Proton VPN, the provider Gluetun asks for the port. The config can be skipped: the
+  server then streams and takes requests but doesn't download, and running setup again with a config turns downloads on.
+- **What it sets up.** Jellyfin, Radarr, Sonarr, Prowlarr, Bazarr, Seerr and Audiobookshelf, each joined to the others,
+  and with a config, qBittorrent behind the VPN; then the helper and the front door, shared on your tailnet with
+  `tailscale serve`. Everything is in `~/media-server`: `data/` holds the services' own settings, `state/` the helper's
+  (with `settings.json`), and on a Mac `apps/` the programs themselves. Setup's log is
+  `~/Library/Logs/media-server/setup.log` on a Mac and `~/media-server/logs/setup.log` on Linux.
+  - On a Mac, each service is a LaunchAgent (`local.media-manager.<service>`) that starts at login, and Tailscale,
+    unless it is already signed in, runs as Homebrew's root service, so it starts at boot. The VPN is a WireGuard tunnel
+    run by a root LaunchDaemon (`server/vpn.py`, installed by `server/install-vpn.sh`), which keeps qBittorrent on the
+    tunnel and on the port it forwards, and binds it to nothing while the tunnel is down. Programs that use the media
+    are signed with an identity setup makes on that Mac, so a permission macOS gives them outlasts updates. Turn on
+    automatic login, as setup's last lines say, so the server comes back by itself after a power cut; with FileVault on,
+    macOS can't log in by itself.
+  - On Linux, each service is a container from `server/compose.yml`, on the host's network at the same addresses as on a
+    Mac, which Docker starts again at boot. The helper and the front door run in an image built from
+    `server/Dockerfile`. qBittorrent runs inside Gluetun's network, and `server/port-sync.py` keeps it on the port the
+    VPN forwards and reconnects the VPN when it has none.
+- **Ports.** Each service listens on 127.0.0.1 only, except Jellyfin and Audiobookshelf, which devices stream from at
+  the server's tailnet address. Setup stops if another program already has one of these ports.
+
+  | Service | Port |
+  | --- | --- |
+  | Jellyfin | 8096 |
+  | Radarr | 7878 |
+  | Sonarr | 8989 |
+  | Prowlarr | 9696 |
+  | Seerr | 5055 |
+  | Audiobookshelf | 13378 |
+  | Bazarr | 6767 |
+  | qBittorrent | 8080 |
+  | The front door | 4171, and 4172 for the tailnet forward |
+
+- **The password.** One password signs in as admin to every service's web page. Setup shows it once, at the end, and
+  keeps it in your login Keychain as "Media Manager" on a Mac, or in `~/media-server/password` (mode 600) on Linux.
+- **What is left to do.** Add an indexer in Prowlarr at http://127.0.0.1:9696, so Radarr and Sonarr can find what you
+  request. That address is the server's own; on a Linux server without a screen, reach it from another computer with
+  `ssh -L 9696:127.0.0.1:9696 <server>`, then open http://127.0.0.1:9696 there. Then pair your iPhone with the code
+  setup shows last (see [Connecting](#connecting)).
+- **Updates.** On a Mac, a weekly LaunchAgent (`setup.py --update`) moves Radarr, Sonarr and Prowlarr to their newest
+  releases within the major version setup installed, and Bazarr within its minor version. On Linux the images are pinned
+  and move only when setup is updated and run again.
+
+The optional parts in [Optional parts](#optional-parts) that setup doesn't install are added to `settings.json` by hand.
+
+### The front door's own ssh key
+
+On a Mac server, a LaunchAgent's processes can stall reading an external media drive, so book covers, ebooks and
+read-along through the front door can hang. The front door avoids that by reaching the helper over `ssh 127.0.0.1`, as a
+Mac does, with a key of its own that `authorized_keys` ties to the helper alone. This needs Remote Login on. On the
+server:
+
+```sh
+ssh-keygen -t ed25519 -N '' -C 'Media Manager front door' -f ~/media-server/state/frontdoor-key
+sh server/install-frontdoor.sh
+```
+
+`install-frontdoor.sh` prints a command that adds the key's line to `~/.ssh/authorized_keys`, restricted to the helper
+and to 127.0.0.1. Run it, then run `install-frontdoor.sh` again. Until then, or if ssh doesn't answer when the front
+door starts, calls run the helper directly. Pairing and downloads always do.
+
+## Connecting
+
+### Building the apps
+
+The apps need an Apple silicon Mac with macOS 27 or later and Xcode with the macOS 27 and iOS 27 SDKs. The iPhone and
+iPad app needs iOS 27.
+
+```sh
+./build.sh
+open build/Prism.app
+```
+
+`build.sh` compiles `Sources/` with `swiftc`, compiles the icon, and signs the app for local use only, so build it on
+the Mac that runs it or copy it with `scp` or `tar` rather than downloading it. To keep it, copy `build/Prism.app` to
+`~/Applications`.
+
+```sh
+ios/build.sh sim        # for the simulator (the default)
+ios/build.sh device     # for an iPhone or iPad, signed by Xcode's own account
+ios/build.sh unsigned   # unsigned, to sign with ios/sign.sh
+ios/sign.sh ios/build/DerivedData/Build/Products/Release-iphoneos/MediaManager.app <UDID>
+```
+
+Each prints the built app's path. `ios/sign.sh` signs an unsigned build with Xcode's wildcard development profile for
+your team and the matching Apple Development certificate in this Mac's keychain, then installs it on the device whose
+UDID you give (`xcrun devicectl list devices` names them).
+
+Signing reads `Signing.xcconfig`: `BUNDLE_ID_PREFIX`, the start of both apps' bundle ids (`com.example` unless you
+change it), and `DEVELOPMENT_TEAM`, the team that signs the iPhone and iPad app. Put your own values in an optional
+`local/Signing.xcconfig`, which is read after it, the last value winning. The Xcode project, `build.sh` and
+`ios/sign.sh` all read them this way. A device build needs `DEVELOPMENT_TEAM`.
+
+### An iPhone or iPad
+
+Install Tailscale on the device and sign in with the server's account. With no key yet, the app opens on Find Your
+Server:
+
+- **Nearby** lists the servers whose front doors say where they are on this network (a Mac server, with Bonjour), one
+  row for each address, with the address under the name when two servers share one.
+- **Scan Code** reads a pairing code's QR code, and the Camera app opens its link too.
+- **Enter Address** takes the server's tailnet address and port 4172, which needs no name lookup, or its ts.net name,
+  which needs Tailscale's DNS on the device and HTTPS certificates on the tailnet.
+
+A server picked opens Connect: its name and owner, its newest posters, and Connect, which asks to join and shows a
+4-digit number until another device answers. Allow it on any device already connected (or on the server Mac, in Settings
+→ Devices) once that device shows the same number. Allowed, the device gets its own key, kept in its Keychain, and
+Welcome shows once: what the app does, and whether downloads may use cellular data. Denied, or after five minutes, it is
+back on Connect with a line saying so. Before asking, Connect checks the device is on a tailnet; if not, it says
+Tailscale is off, with Open Tailscale.
+
+A pairing code connects a device without anyone allowing it. Setup shows one, with its QR code, at the end. A Mac makes
+one in Settings → Devices → Add with a Code…, and on the server `helper.py --pair` prints one:
+
+```sh
+~/media-server/state/helper.py --pair                                          # a Mac server
+docker exec media-manager python3 ~/media-server/state/helper.py --pair        # a Linux server
+```
+
+A code works once, for ten minutes, and gives one phone or iPad its own key. The server keeps only its hash.
+
+Settings → This iPhone (This iPad) has Disconnect…, which takes the key off the server where it answers and forgets
+it either way. A device removed on another one lands back on Connect, saying who removed it.
+
+### A Mac
+
+On the server Mac itself, Prism runs the helper directly and needs nothing else. On another Mac, the window shows
+Connect instead of Home when the Mac has no key, has never reached a server (over ssh either), and its first ping went
+unanswered. Connect has three checks:
+
+1. **Tailscale is on**, read from the Tailscale app's own command line tool, or Homebrew's, with Open Tailscale or Get
+   Tailscale when it isn't.
+2. **The server answers**: each online device on the tailnet is asked for `http://<its address>:4172/hello`, two seconds
+   each, all at once. Choose picks another when several answer, and Enter Address… takes one typed when none does.
+3. **A key for this Mac**, made when it connects and kept in this Mac's Keychain.
+
+Connect This Mac asks to join as a Mac and shows the 4-digit number until another device allows it, as on a phone. A Mac
+removed on another device forgets its key and opens on Connect, saying who removed it. A Mac can instead reach the
+helper over ssh (see [How the apps reach the server](#how-the-apps-reach-the-server)); a Mac using ssh never sees
+Connect and isn't listed in Devices.
+
+### Allowing a device
+
+A device asking to connect shows on every connected device: on a Mac as a notification with Allow and Don't Allow, at
+the top of the menu bar item's menu, and in Settings → Devices with its number; on an iPhone or iPad as a sheet over
+every tab. Settings → Devices lists the server and every device with a key, with when each was added and last seen,
+and Remove… takes a device's key away, so its next call is refused. A request lasts five minutes, a device asks once
+at a time, and at most five ask at once.
+
+## Checking with the stand-in suites
+
+The suites in `tests/` check the apps and the server without touching a real one. Most run against the stand-in,
+`tests/fixture/stand-in.py`, which takes the server's place: it answers every call from made-up captured replies in
+`tests/fixture/` (a library of films, shows and books in the public domain or made up), fakes downloads that are
+running, paused, queued and failing, and plays a test pattern or a tone it makes with ffmpeg. Pausing, requests,
+deleting and settings change only its own state file in the temporary folder, so nothing real changes. It is named Media
+Server by default, and its own devices are made up (“Alex’s iPhone”, “Alex’s iPad”).
+
+The suites that check the helper itself run `server/helper.py` from this checkout in a temporary state folder with a
+made-up `settings.json`, against small fake services on spare ports, so they never ask a real service. Each saves what
+it found under `results/` and, where it checks, prints PASS or FAIL for each check and exits 1 if any fails.
+[tests/failure-modes.md](tests/failure-modes.md) lists the ways things can go wrong, by number; the suites' docstrings
+name the numbers they check.
+
+### Looking at the Mac app
+
+```sh
+./build.sh
+tests/preview.sh
+```
+
+This opens the built app on the stand-in. `tests/preview.sh idle` (every download finished, every request fulfilled, no
+shows in the library), `warning`, `offline`, `trouble` (settings warnings, a failed VPN change, services and indexers
+that need attention, failed book downloads, Hardcover not answering, and playing refused), `changing` (a VPN change
+running), `down` (Docker, Prowlarr, Radarr and Audiobookshelf not answering) and `empty` (no books) show those states.
+
+### The helper and the front door
+
+- `tests/frontdoor.py` runs the real helper and front door on a made-up server with none of the optional parts, on spare
+  ports, with the login headers `tailscale serve` sends. It asks to join as an iPhone and a Mac, allows, denies and lets
+  requests expire, uses each key and removes it, pairs with a code, and runs a Mac's call through a private `sshd` with
+  the `authorized_keys` line `install-frontdoor.sh` prints. Then it does the same through the stand-in.
+- `tests/native.py` checks the helper on a server without Docker, on this Mac: a throwaway LaunchAgent of the test's own
+  stands in for Radarr, a small stand-in for qBittorrent's Web API, and a status file for the WireGuard tunnel. It
+  checks the services, a restart, the downloads list, the VPN's states, a refused country change and a reconnect, and
+  that setup's update of Radarr goes on past a 500 from the update service. It takes about two minutes.
+- `tests/ready.py` checks one reply per screen and the copies the helper keeps ahead (`screen`, `ready/`, `--warm`,
+  `--again`), with every call swapped for a fake. It runs anywhere Python 3 does, in a few seconds.
+- `tests/koreader.py` checks KOReader sync against a fake KOReader sync server and Audiobookshelf, with two made-up
+  EPUBs: each book's KOReader id, places landing on the same words in a book and its read-along copy, saving and reading
+  places, a newer place winning, the server hanging or refusing the login, and Keep Audiobooks in Step only moving
+  forward. It takes about a minute.
+- `tests/hardcover.py` checks book ratings and reviews against a fake Hardcover and a fake Goodreads: matching by ISBN
+  and by title, a stub record losing to the real one, Hardcover hanging, a refused token, a 429, pacing across helpers
+  at once, Goodreads blocks and failed reads, reviews from a book's page, and the sweep over Discover's books. It checks
+  the token shows in no reply or file. It takes about six minutes.
+- `tests/book-discover.py` checks Books' Discover against a fake Hardcover, Shelfmark and Wikidata: the copy Get sends
+  (other volumes, packs, languages, formats and listed zeros must lose), a book already on its way, one card per series,
+  Next in Your Series, the top lists' winners (joint winners, pen names, another author's book of the same title),
+  genres, and that no token or password shows. It takes about four minutes, as Wikidata is asked a minute apart.
+- `tests/text-subtitles.py` checks picture-based subtitles read into text, with no server (it needs Xcode's Swift
+  compiler and Jellyfin's ffmpeg): it draws made-up lines as a DVD's VobSub and a Blu-ray's PGS, and checks the helper's
+  decoder and Vision reader give each line's text and timing to the millisecond. Against a made-up Jellyfin it checks
+  when the text is handed over and how the Subtitles menu names and orders a title's tracks.
+
+### The Mac app on the stand-in
+
+These need `./build.sh` first and the display awake.
+
+- `tests/screens.py` photographs every screen in its named states (light, dark, the narrowest window, search results,
+  sheets, offline, pages, the capsule's popover, Server Details, Settings, the player, and Connect on a Mac that has
+  never reached a server) into `results/screens/`. Give it part of a name to take only those, such as `tests/screens.py
+  requests`. Look at the pictures: this is the check for how the app looks. States with `real` in their names ask the
+  server this Mac reaches instead of the stand-in, and only look.
+- `tests/offline.py mac` uses the app on the stand-in until it has downloaded movies, an episode and a book, then takes
+  the server out of reach as Tailscale does with the server asleep. It photographs each screen 2, 10 and 45 seconds
+  after the app opens into `results/offline/`, and its `checks.txt` says what the app still asked the server for, how
+  long a downloaded movie took to start, and whether a download cut off part way finishes once the server is back.
+  `tests/offline.py iphone ipad` does the same for the iPhone and iPad app, each on its own simulator (after
+  `ios/build.sh sim`).
+- `tests/onboarding.py` runs connecting end to end: a Mac with no ssh connects with Connect, makes its calls and a
+  download through the front door, allows a phone (the script, asking as the iPhone app does), and is removed by it. The
+  stand-in is named Studio for this, so the pictures show every place the Mac names its server.
+- `tests/onboarding-flows.py` photographs connecting from both ends, one request at a time, so the numbers match: the
+  iPhone simulator finds the stand-in and asks while the Mac shows the request and allows it, then the Mac asks and the
+  iPhone allows it. It needs `ios/build.sh sim` too.
+- `tests/motion.py` opens a title's page from each grid and goes back, scrolls each screen and switches between screens,
+  and times the main thread: any turn longer than a frame drops that frame. It saves the numbers to
+  `results/motion.json` and strips of pictures to `results/motion/`. Compare two builds back to back on a quiet Mac
+  (`MEDIA_MANAGER_APP` names the other build).
+- `tests/captions.py` checks the player with captions set to Always On, as a copy of the app with a bundle id of its
+  own: a stream's subtitles with a seek, a quality step, subtitles burned in, none, On picked in Apple's own Subtitles
+  menu, and a download, each with nothing doubled on the picture. It saves a picture of each case and `checks.txt` in
+  `results/captions/`.
+
+### The iPhone and iPad app on the stand-in
+
+These run where the simulators are, after `ios/build.sh sim`.
+
+- `tests/phone-screens.py` photographs every screen, light and dark, on several iPhone and iPad simulators, into
+  `results/ios-screens/`. Each device starts with no key, for Find Your Server, Enter Address and Connect, then connects
+  as a person would, through the stand-in's own Allow. The iPad's sideways pictures are turned by `ios/Turn`, a UI test,
+  as `simctl` can't turn a simulator. Give it part of a name, a device or both, such as `tests/phone-screens.py movie
+  ipad`.
+- `tests/phone-downloads.py` checks downloads on the iPhone end to end: it downloads two movies, closes the app while
+  one comes, stops the front door while another comes, plays one with the server gone, and checks where it got to
+  reaches Jellyfin once the server is back.
+
+### A server in a virtual machine
+
+`tests/vm.py` builds and checks a server in a throwaway virtual machine made with tart, which must already be installed
+(`brew install cirruslabs/cli/tart`). Nothing is installed on this Mac but tart, and each VM is deleted at the end.
+Every mode downloads, and some download through a real VPN, so run them only when you mean to.
+
+```sh
+tests/vm.py setup [CONFIG]     # setup.sh on a clean macOS 15, run again, and after a restart
+tests/vm.py docker [CONFIG]    # setup.sh on a clean Ubuntu 24.04, the Docker install
+tests/vm.py drive              # whether programs launchd starts can read and write the media
+tests/vm.py vpn CONFIG         # the native VPN tunnel
+tests/vm.py tailscale          # setup with the real Tailscale, up to its sign-in link
+```
+
+`setup` and `docker` serve this checkout inside the VM and run setup as a person would, with a stand-in for Tailscale
+(`tests/fixture/tailscale`). They check that every service's web page takes the password and refuses a wrong one, that
+the helper and the front door answer and a phone pairs, that Audiobookshelf finds a book, that running setup again
+changes nothing, and that everything answers after a restart. `MACOS=26 tests/vm.py setup` runs on macOS 26. CONFIG is a
+Proton VPN WireGuard config with port forwarding on; it goes into the VM only, on standard input. With it, `vpn`,
+`setup` and `docker` also check that downloads go through the tunnel and nothing leaves outside it. The results, in
+`results/vm-*.json`, name no address, port or key. `tart delete media-manager-vm-base` removes the base VM that `drive`
+and `vpn` keep.

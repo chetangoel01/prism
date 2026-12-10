@@ -1,0 +1,20 @@
+#!/bin/sh
+# A stand-in for Tailscale's CLI, put at Homebrew's path in the VM by tests/vm.py setup so setup finds Tailscale already
+# signed in and adds no device to anyone's tailnet. It answers only what setup, install-frontdoor.sh and frontdoor.py
+# ask, as a made-up owner@example.com at a documentation address, and keeps what serve was given in a file beside it.
+SERVE="$(dirname "$0")/tailscale-serve.txt"
+case "$1" in
+  status)
+    if [ "$2" = --json ]; then
+      printf '%s\n' '{"BackendState": "Running", "Self": {"UserID": 1, "DNSName": "media-server.example.ts.net.",' \
+        '"TailscaleIPs": ["192.0.2.10"]}, "User": {"1": {"LoginName": "owner@example.com"}}, "CertDomains": []}'
+    else
+      echo '192.0.2.10  media-server  owner@example.com  macOS  -'
+    fi ;;
+  whois) echo '{"UserProfile": {"LoginName": "owner@example.com"}}' ;;
+  serve)
+    shift
+    if [ "$1" = status ]; then cat "$SERVE" 2>/dev/null; else echo "$*" >> "$SERVE"; fi ;;
+  version) echo 'stand-in' ;;
+  *) echo "The stand-in doesn't do: tailscale $*" >&2; exit 1 ;;
+esac

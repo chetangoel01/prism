@@ -1,0 +1,39 @@
+{"data": {
+  "movie:643": {
+    "note": "Battleship Potemkin, made up as Hindi, its file's default the English dub. Starts in Hindi with the plain English subtitles.",
+    "original": ["hin"],
+    "streams": [
+      {"Index": 0, "Type": "Video"},
+      {"Index": 1, "Type": "Audio", "Language": "eng", "DisplayTitle": "English - AAC - Stereo - Default", "IsDefault": true},
+      {"Index": 2, "Type": "Audio", "Language": "hin", "DisplayTitle": "Hindi - AAC - Stereo", "IsDefault": false},
+      {"Index": 3, "Type": "Subtitle", "Language": "eng", "DisplayTitle": "English - SUBRIP", "IsTextSubtitleStream": true, "IsForced": false},
+      {"Index": 4, "Type": "Subtitle", "Language": "hin", "DisplayTitle": "Hindi - SUBRIP", "IsTextSubtitleStream": true, "IsForced": false}
+    ],
+    "audio": 2,
+    "subtitles": 3
+  },
+  "show:910015": {
+    "note": "Twin Peaks: English, its files' default a Portuguese dub. Starts in English with subtitles off.",
+    "original": ["eng"],
+    "streams": [
+      {"Index": 0, "Type": "Video"},
+      {"Index": 1, "Type": "Audio", "Language": "por", "DisplayTitle": "Portuguese - AAC - Stereo - Default", "IsDefault": true},
+      {"Index": 2, "Type": "Audio", "Language": "eng", "DisplayTitle": "English - AAC - Stereo", "IsDefault": false},
+      {"Index": 3, "Type": "Subtitle", "Language": "por", "DisplayTitle": "Portuguese - SUBRIP", "IsTextSubtitleStream": true, "IsForced": false},
+      {"Index": 4, "Type": "Subtitle", "Language": "eng", "DisplayTitle": "English - SUBRIP", "IsTextSubtitleStream": true, "IsForced": false}
+    ],
+    "audio": 2,
+    "subtitles": null
+  },
+  "movie:143": {
+    "note": "All Quiet on the Western Front: English, with French subtitles alone. Starts with none.",
+    "original": ["eng"],
+    "streams": [
+      {"Index": 0, "Type": "Video"},
+      {"Index": 1, "Type": "Audio", "Language": "eng", "DisplayTitle": "English - AAC - Stereo - Default", "IsDefault": true},
+      {"Index": 2, "Type": "Subtitle", "Language": "fre", "DisplayTitle": "French - SUBRIP", "IsTextSubtitleStream": true, "IsForced": false}
+    ],
+    "audio": 1,
+    "subtitles": null
+  }
+}}

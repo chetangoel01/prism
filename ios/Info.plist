@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>mediamanager</string>
+			</array>
+		</dict>
+	</array>
+	<!-- Find Your Server lists the front doors that say where they are on this network. -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_mediamanager._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Finds your Prism server on this network.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Everything the app loads is the server's, over plain http inside the tailnet, which WireGuard encrypts: the
+		     front door at its tailnet address, and Jellyfin's and Audiobookshelf's pictures and streams. ATS can't
+		     name an IP address, and with any other key here this one is ignored. -->
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<!-- Notifications' check of the server now and then (Notifier), which can't push to a phone. -->
+		<string>fetch</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(BUNDLE_ID_PREFIX).MediaManager.check</string>
+	</array>
+</dict>
+</plist>

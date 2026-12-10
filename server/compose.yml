@@ -1,0 +1,203 @@
+# Media Manager's server on Linux. setup.py copies this file to ~/media-server/, writes
+# .env there (mode 600) with what is this server's: the person's uid and gid, the docker socket's group, the folders,
+# the time zone, the services' keys and, with a VPN, COMPOSE_PROFILES=downloads. Then it builds the server's image and
+# runs `docker compose up -d` from it.
+#
+# Every container uses the host's network, so each service is at 127.0.0.1 on the same port as on a Mac, and listens
+# where it does there: Radarr, Sonarr, Prowlarr, Bazarr, Seerr and the front door on 127.0.0.1 only, and Jellyfin and
+# Audiobookshelf on every address, as phones stream from them at the server's tailnet address. Nothing else is
+# published, since Docker's published ports go around the firewall. Each runs as the person, so the files are theirs. Each image is
+# pinned by its tag and its index's digest, which covers every architecture; new ones come when setup is updated.
+name: media-server
+
+x-person: &person
+  PUID: ${UID}
+  PGID: ${GID}
+  TZ: ${TZ}
+
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:12.4.20261026-211555@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
+    container_name: jellyfin
+    network_mode: host
+    user: ${UID}:${GID}
+    environment:
+      TZ: ${TZ}
+    volumes:
+      - ${DATA}/jellyfin/config:/config
+      - ${DATA}/jellyfin/cache:/cache
+      - ${MEDIA}:/data
+    restart: unless-stopped
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:7.0.3.10918-ls330@sha256:aadd795db4c32fd8a94afce373491d37e8030a1c876b845b5eb37f18e79b9bda
+    container_name: radarr
+    network_mode: host
+    environment:
+      <<: *person
+      RADARR__AUTH__APIKEY: ${RADARR_KEY}
+      RADARR__SERVER__BINDADDRESS: 127.0.0.1
+    volumes:
+      - ${DATA}/radarr:/config
+      - ${MEDIA}:/data
+    restart: unless-stopped
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:4.0.20.3014-ls8@sha256:8f4571cb63ab8f187723a0aa23c9346f5d12b85352e864267e1885ccbafca535
+    container_name: sonarr
+    network_mode: host
+    environment:
+      <<: *person
+      SONARR__AUTH__APIKEY: ${SONARR_KEY}
+      SONARR__SERVER__BINDADDRESS: 127.0.0.1
+    volumes:
+      - ${DATA}/sonarr:/config
+      - ${MEDIA}:/data
+    restart: unless-stopped
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:3.1.0.5799-ls171@sha256:5411875d60114c4cedeb0a681b531da790b22e1901d7b15563a742dccea6e628
+    container_name: prowlarr
+    network_mode: host
+    environment:
+      <<: *person
+      PROWLARR__AUTH__APIKEY: ${PROWLARR_KEY}
+      PROWLARR__SERVER__BINDADDRESS: 127.0.0.1
+    volumes:
+      - ${DATA}/prowlarr:/config
+    restart: unless-stopped
+
+  # Its settings, 127.0.0.1 among them, are written before its first start, as on a Mac.
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:v1.6.2-ls376@sha256:0cefde35456b7091f6431186d125f70b979584f1761b88e06656384a8e53fada
+    container_name: bazarr
+    network_mode: host
+    environment: *person
+    volumes:
+      - ${DATA}/bazarr:/config
+      - ${MEDIA}:/data
+    restart: unless-stopped
+
+  seerr:
+    image: ghcr.io/seerr-team/seerr:v3.5.2@sha256:aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2
+    container_name: seerr
+    network_mode: host
+    user: ${UID}:${GID}
+    environment:
+      HOST: 127.0.0.1
+      PORT: 5055
+      TZ: ${TZ}
+    volumes:
+      - ${DATA}/seerr:/app/config
+    restart: unless-stopped
+
+  audiobookshelf:
+    image: ghcr.io/advplyr/audiobookshelf:2.38.0@sha256:60064c23f32fd9099fd39e82c5132c51701d1221135bbca04cd099b589e1edc3
+    container_name: audiobookshelf
+    network_mode: host
+    user: ${UID}:${GID}
+    environment:
+      PORT: 13378
+      CONFIG_PATH: /config
+      METADATA_PATH: /metadata
+      TZ: ${TZ}
+    volumes:
+      - ${DATA}/audiobookshelf/config:/config
+      - ${DATA}/audiobookshelf/metadata:/metadata
+      - ${MEDIA}:/data
+    restart: unless-stopped
+
+  # The phones' front door and the helper it runs, from the state folder. The stack and media folders are at their own
+  # paths, so settings.json's paths hold inside and out; the docker socket's group lets the helper restart containers;
+  # the host's Tailscale CLI and socket say who is asking. The socket is reached through the host's whole /run, as
+  # tailscaled's own folder there is made again each time it restarts, which a mount of that folder wouldn't follow.
+  # setup builds the image from the Dockerfile when no image has this tag, which changes with the Dockerfile: a build
+  # each run would give a new image, and a new container.
+  media-manager:
+    image: media-manager-server:4
+    container_name: media-manager
+    network_mode: host
+    user: ${UID}:${GID}
+    group_add:
+      - ${DOCKER_GID}
+    environment:
+      MEDIA_MANAGER_HOME: ${STACK}/state
+      HOME: ${STACK}/state
+      TZ: ${TZ}
+    command: [python3, "${STACK}/state/frontdoor.py", --port, "4171", --forwarded-port, "4172"]
+    volumes:
+      - ${STACK}:${STACK}
+      - ${MEDIA}:${MEDIA}
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${TAILSCALE}:/usr/local/bin/tailscale:ro
+      - /run:/run/host:ro
+    restart: unless-stopped
+
+  # Downloads, only with a VPN (the downloads profile). Gluetun is the VPN, with Proton VPN's port forwarding; its
+  # WireGuard key is a secret file, so `docker inspect` (which the helper runs on it) and its environment never show it,
+  # and gluetun.env holds the rest, the country the helper changes among it. Its network is a bridge of its own, whose
+  # firewall lets out only the tunnel. Its healthcheck counts a forwarded port too, as downloads need one.
+  gluetun:
+    image: qmcgaw/gluetun:v3.41.3@sha256:fa19cc76b2af13d57a8d3dc3066f2ada061b1c761b8aecf989b3877c0486e027
+    container_name: gluetun
+    profiles: [downloads]
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    env_file: gluetun.env
+    secrets:
+      - wireguard_private_key
+    # qBittorrent's Web UI, for Radarr, Sonarr and the person, on this computer only. Calls from here come from the
+    # bridge, so they need its login; only its own loopback, inside this network, goes without.
+    ports:
+      - 127.0.0.1:8080:8080
+    healthcheck:
+      test: ["CMD-SHELL", "/gluetun-entrypoint healthcheck && test -s /tmp/gluetun/forwarded_port"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    restart: unless-stopped
+  # In Gluetun's network, bound to its tunnel, tun0. Its settings are written before its first start.
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:5.3.1_v2.1.3-ls492@sha256:d8a89f6696f87d5c8490cdea6c18ce997841dd86444920c17989eb4faddd345a
+    container_name: qbittorrent
+    profiles: [downloads]
+    network_mode: service:gluetun
+    depends_on:
+      gluetun:
+        condition: service_started
+    environment: *person
+    volumes:
+      - ${DATA}/qbittorrent:/config
+      - ${MEDIA}:/data
+    # The helper reads its health beside Gluetun's, and Docker gives none for a container without a healthcheck.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/api/v2/app/version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+  # The job that keeps qBittorrent in Gluetun's network, on the port the VPN forwards, and Gluetun reconnecting when it
+  # has none (port-sync.py). It reaches both with docker exec, as the helper does, so it needs no login.
+  port-sync:
+    image: media-manager-server:4
+    container_name: port-sync
+    profiles: [downloads]
+    network_mode: host
+    user: ${UID}:${GID}
+    group_add:
+      - ${DOCKER_GID}
+    environment:
+      HOME: ${STACK}/state
+      TZ: ${TZ}
+    command: [python3, "${STACK}/state/port-sync.py", "${STACK}/state"]
+    volumes:
+      - ${STACK}:${STACK}
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+secrets:
+  wireguard_private_key:
+    file: ./wireguard_private_key

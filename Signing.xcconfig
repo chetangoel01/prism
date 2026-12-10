@@ -1,0 +1,6 @@
+// Who signs the iPhone and iPad app, and the start of both apps' bundle ids. The iOS project reads this file, and
+// build.sh and ios/sign.sh read it the same way, the last value winning. Put your own values in local/Signing.xcconfig,
+// which is read after these when it's there.
+BUNDLE_ID_PREFIX = com.example
+DEVELOPMENT_TEAM =
+#include? "local/Signing.xcconfig"

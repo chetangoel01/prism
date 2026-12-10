@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""Checks the front door for devices on a made-up server, changing nothing real, and saves results/frontdoor.json.
+
+    tests/frontdoor.py
+
+It runs the real helper and front door on a made-up server: a temporary HOME holding them in their state folder,
+frontdoor.json for owner@example.com, and settings.json for a server with none of the optional parts, whose services
+are all on a port nothing answers, so it lists no downloads. It runs on spare ports, with login headers as serve sends
+them. It never reads or writes the real state folder or ~/.ssh. It asks to join as an iPhone and a Mac, allows, denies
+and lets requests expire, uses each key and removes it, pairs with a code as before, and checks that a Mac's call made
+through the front door's own ssh key still runs as a Mac, through a private sshd on a spare port with the
+authorized_keys line install-frontdoor.sh prints. Then it does the same through the stand-in (frontdoor.py
+--stand-in), which the screen tests use. See failure-modes.md (243 to 255, 280).
+"""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRATCH = Path(tempfile.mkdtemp(prefix='frontdoor-check-'))
+os.chmod(SCRATCH, 0o700)
+results = []
+
+
+def check(name, ok, note=''):
+    results.append({'check': name, 'ok': bool(ok), **({'note': str(note)} if note else {})})
+    print(('PASS  ' if ok else 'FAIL  ') + name + (f'  ({note})' if note else ''), flush=True)
+    return ok
+
+
+def json_of(reply):
+    try:
+        return json.loads(reply)
+    except ValueError:
+        return {}
+
+
+# Joining, on a made-up server on this Mac
+
+PYTHON = '/opt/homebrew/bin/python3'
+OWNER = 'owner@example.com'
+NOWHERE = 'http://127.0.0.1:1'     # Nothing answers here, so each service fails at once.
+
+
+def free_port():
+    with socket.socket() as spare:
+        spare.bind(('127.0.0.1', 0))
+        return spare.getsockname()[1]
+
+
+def plain_environment(**more):
+    """This process's environment without anything that says who is calling the helper or from where."""
+    kept = {k: v for k, v in os.environ.items() if not k.startswith(('MEDIA_MANAGER_', 'SSH_'))}
+    return {**kept, **more}
+
+
+def ask(port, method, path, body=None, login=OWNER, key=None, address=None, timeout=60):
+    """A request to a front door on 127.0.0.1, with the headers serve would add. The status and the reply's JSON."""
+    headers = {**({'Tailscale-User-Login': login} if login else {}), **({'Authorization': f'Bearer {key}'} if key else {}),
+               **({'X-Forwarded-For': address} if address else {})}
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(f'http://127.0.0.1:{port}{path}', data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, json_of(response.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json_of(error.read())
+    except OSError:     # No answer at all.
+        return 0, {}
+
+
+def started(command, port, **environment):
+    running = subprocess.Popen(command, env=plain_environment(**environment), stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    for _ in range(50):
+        with socket.socket() as probe:
+            if probe.connect_ex(('127.0.0.1', port)) == 0:
+                return running
+        time.sleep(0.1)
+    running.kill()
+    running.wait(10)
+    raise RuntimeError(f'{command[1]} did not start')
+
+
+class MadeUp:
+    """A server in a temporary HOME: the helper and front door installed in its state folder, as install-helper.sh does."""
+
+    def __init__(self):
+        self.home = SCRATCH / 'home'
+        self.state = self.home / 'media-server/state'
+        self.state.mkdir(parents=True)
+        (self.home / 'media').mkdir()
+        # A docker that only notes that it was called: no check here should reach Docker.
+        (self.home / 'docker').write_text(f'#!/bin/sh\necho "$*" >> {self.home / "docker-calls"}\nexit 1\n')
+        os.chmod(self.home / 'docker', 0o755)
+        # No VPN, so no qBittorrent and no docker call: the downloads list is empty.
+        service = {'url': NOWHERE, 'key': 'made-up'}
+        (self.state / 'settings.json').write_text(json.dumps({
+            'media': str(self.home / 'media'), 'services': {},
+            'docker': {'cli': str(self.home / 'docker'), 'stack': str(self.home), 'compose': []},
+            'jellyfin': {**service, 'streamPort': 8096}, 'radarr': service, 'sonarr': service,
+            'prowlarr': service, 'seerr': service}))
+        os.chmod(self.state / 'settings.json', 0o600)
+        for name in ('helper.py', 'frontdoor.py'):
+            shutil.copy(ROOT / 'server' / name, self.state / name)
+            os.chmod(self.state / name, 0o755)
+        # No streamHost, so its forwarded listener isn't advertised on this network while the checks run.
+        (self.state / 'frontdoor.json').write_text(json.dumps({
+            'login': OWNER, 'address': 'https://media-server.example.ts.net', 'ipAddress': 'http://127.0.0.1:1',
+            'name': 'Media Server', 'model': 'MacBook Pro'}))
+        self.port, self.forwarded = free_port(), free_port()
+        self.door = started([PYTHON, str(self.state / 'frontdoor.py'), '--port', str(self.port), '--forwarded-port',
+                             str(self.forwarded)], self.port, HOME=str(self.home))
+
+    def helper(self, request, caller=None, *arguments):
+        """The helper as a Mac with its own ssh key calls it (no caller), or as the front door runs it."""
+        done = subprocess.run([str(self.state / 'helper.py'), *arguments], input=json.dumps(request).encode(),
+                              capture_output=True, timeout=60,
+                              env=plain_environment(HOME=str(self.home), **({'MEDIA_MANAGER_CALLER': caller} if caller else {})))
+        return json_of(done.stdout)
+
+    def ask(self, method, path, body=None, **given):
+        return ask(self.port, method, path, body, **given)
+
+    def call(self, key, action, **fields):
+        return self.ask('POST', '/call', {'action': action, **fields}, key=key)
+
+    def join(self, name='Test iPhone', kind='iphone', model='iPhone 18 Pro', address='100.64.0.21'):
+        return self.ask('POST', '/join', {'name': name, 'model': model, 'kind': kind}, address=address)
+
+    def joined(self, kind='iphone', name='Test iPhone', address='100.64.0.21'):
+        """A device asks, a Mac allows it, and it collects its key."""
+        asked = self.join(name, kind, address=address)[1]['data']
+        self.helper({'action': 'allow', 'id': asked['id']})
+        return self.ask('GET', f"/join/{asked['id']}")[1]['data']
+
+    def requests(self):
+        return json.loads((self.state / 'joining.json').read_text())['requests']
+
+    def stop(self):
+        self.door.terminate()
+        self.door.wait(10)
+
+
+def joining_hello(server):
+    status, reply = server.ask('GET', '/hello')
+    data = reply.get('data') or {}
+    check("/hello answers the person's own login with the name, owner and version",
+          status == 200 and data.get('name') == 'Media Server' and data.get('owner') == OWNER and data.get('version') == 1, reply)
+    check("/hello's walls are empty when Radarr and Sonarr don't answer",
+          data.get('posters') == [] and data.get('backdrops') == [], data)
+    status, reply = server.ask('GET', '/hello', login='someone@example.com')
+    check('/hello refuses another Tailscale login, saying which',
+          status == 403 and reply.get('message') == f'This device is signed in to Tailscale as someone@example.com, not {OWNER}.',
+          reply.get('message'))
+    check('/hello refuses a request with no login', server.ask('GET', '/hello', login=None)[0] == 403)
+    check('A call without a key is still refused', server.ask('POST', '/call', {'action': 'joining'})[0] == 401)
+    status, reply = ask(server.forwarded, 'GET', '/hello', address='192.0.2.1')
+    check("The forwarded listener answers no request without serve's PROXY line", status == 0 or reply == {}, status)
+
+
+def missing_parts(server):
+    """A server with none of the optional parts says so, and refuses their actions before anything runs."""
+    data = server.helper({'action': 'serverInfo'}).get('data') or {}
+    check('serverInfo lists no optional parts', data.get('parts') == [], data)
+    for action, fields, sentence in (('restart', {'service': 'shelfmark'}, 'Media Server doesn’t have Shelfmark.'),
+                                     ('restart', {'service': 'audiobookshelf'}, 'Media Server doesn’t have Audiobookshelf.'),
+                                     ('restart', {'service': 'radarr'}, 'Media Server doesn’t have radarr.'),
+                                     ('pause', {'hashes': ['a' * 40]}, 'Media Server doesn’t have a VPN.'),
+                                     ('setLimits', {'download': 0, 'upload': 0}, 'Media Server doesn’t have a VPN.'),
+                                     ('reconnect', {}, 'Media Server doesn’t have a VPN.'),
+                                     ('bookLibrary', {}, 'Media Server doesn’t have Audiobookshelf.'),
+                                     ('bookSearch', {'query': 'dune'}, 'Media Server doesn’t have Shelfmark.')):
+        reply = server.helper({'action': action, **fields})
+        check(f"{action} {fields.get('service', '')}".rstrip() + ' is refused, naming what is missing',
+              reply.get('message') == sentence, reply.get('message'))
+    check('None of those reached Docker', not (server.home / 'docker-calls').exists())
+
+
+def joining_phone(server):
+    status, reply = server.join()
+    asked = reply.get('data') or {}
+    check('A device asks to join with no key and gets an ID, a 4-digit number and when it ends',
+          status == 200 and re.fullmatch('[0-9a-f]{8}', asked.get('id', '')) and re.fullmatch('[0-9]{4}', asked.get('number', ''))
+          and abs(asked.get('expires', 0) - time.time() - 300) < 5, reply)
+    check('Its reply says which devices can answer', set((asked.get('devices') or {}).keys()) == {'iphone', 'ipad', 'mac'}, asked)
+    check('A Mac sees it in joining, with its number', [r['number'] for r in server.helper({'action': 'joining'})['data']['joining']]
+          == [asked.get('number')])
+    check('It rides on the downloads reply', [r['id'] for r in server.helper({'action': 'downloads'})['data'].get('joining', [])]
+          == [asked.get('id')])
+    started_at = time.monotonic()
+    waiting = {}
+    poll = threading.Thread(target=lambda: waiting.update(server.ask('GET', f"/join/{asked['id']}")[1]))
+    poll.start()
+    time.sleep(2)
+    allowed = server.helper({'action': 'allow', 'id': asked['id']})
+    poll.join(30)
+    took = round(time.monotonic() - started_at, 1)
+    data = waiting.get('data') or {}
+    check('A device waiting on /join/<id> gets its key as soon as a Mac allows it',
+          allowed.get('ok') and data.get('state') == 'allowed' and data.get('id') == asked['id'] and len(data.get('key', '')) > 30
+          and took < 6, f'{took} s')
+    key = data.get('key', '')
+    check('Only a hash of its key is kept', key and not any(key in f.read_text(errors='ignore') for f in server.state.glob('*.json')))
+    check('The answer is handed out once', server.ask('GET', f"/join/{asked['id']}")[1].get('data') == {'state': 'expired'})
+    check('Nothing is left asking', server.helper({'action': 'joining'})['data']['joining'] == []
+          and 'joining' not in server.helper({'action': 'downloads'})['data'])
+    cancelled = server.join(address='100.64.0.29')[1]['data']
+    gone = server.ask('DELETE', f"/join/{cancelled['id']}")[1].get('data')
+    check('A device that stops asking takes its request away', gone == {'state': 'cancelled'}
+          and server.helper({'action': 'joining'})['data']['joining'] == [], gone)
+    reply = server.call(key, 'joining')
+    check('Its key works', reply[0] == 200 and reply[1].get('ok') is True, reply)
+    return key, asked['id']
+
+
+def joining_refusals(server, phone):
+    for action, fields in (('pairingCode', {}), ('phones', {}), ('unpair', {'id': '00000000'}), ('rename', {'name': 'x'})):
+        reply = server.call(phone, action, **fields)[1]
+        check(f'A phone cannot call {action}', reply.get('ok') is False and 'Mac' in reply.get('message', ''), reply.get('message'))
+    for action in ('joining', 'devices', 'serverInfo'):
+        check(f'A phone can call {action}', server.call(phone, action)[1].get('ok') is True)
+    status, reply = server.ask('POST', '/join', {'name': 'x', 'kind': 'watch'})
+    check('A request to join as something else is refused', reply.get('ok') is False, reply.get('message'))
+    status, reply = server.ask('POST', '/join', {'name': 'x', 'kind': 'mac', 'publicKey': 'ssh-ed25519 AAAA'})
+    check('A Mac asks with no ssh key: a key in the request is ignored', reply.get('ok') is True, reply.get('message'))
+    server.helper({'action': 'deny', 'id': reply['data']['id']})
+    started_at = time.monotonic()
+    reply = server.ask('GET', '/join/0badf00d')[1]
+    check('An unknown request is answered at once, as expired',
+          reply.get('data') == {'state': 'expired'} and time.monotonic() - started_at < 3, reply)
+    check('A malformed request address is refused', server.ask('GET', '/join/../hello')[0] == 404)
+
+
+def joining_mac(server, phone):
+    asked = server.join('Test MacBook', 'mac', 'MacBook Air', '100.64.0.22')[1]['data']
+    allowed = server.call(phone, 'allow', id=asked['id'])[1]
+    check('A phone can allow a device', allowed.get('ok') is True, allowed.get('message'))
+    data = server.ask('GET', f"/join/{asked['id']}")[1].get('data') or {}
+    check('An allowed Mac gets a key, as a phone does', data.get('state') == 'allowed' and set(data) == {'state', 'key', 'id', 'name'}, list(data))
+    mac = data.get('key', '')
+    code = server.call(mac, 'pairingCode')[1]
+    check("A Mac's key runs as a Mac: it can make a pairing code", code.get('ok') is True, code.get('message'))
+    renamed = server.call(mac, 'rename', name='Den')[1]
+    check('A Mac can rename the server', renamed.get('ok') and renamed['data']['name'] == 'Den', renamed)
+    check('/hello and refusals use the new name', server.ask('GET', '/hello')[1]['data']['name'] == 'Den'
+          and server.call(mac, 'removeDevice', id='server')[1].get('message') == 'Den itself can’t be removed.')
+    server.call(mac, 'rename', name='Media Server')
+    rows = {d['id']: d for d in server.call(mac, 'devices')[1]['data']['devices']}
+    check('Devices lists the server first, then each device with its kind and model',
+          list(rows)[0] == 'server' and rows['server']['kind'] == 'server' and rows[asked['id']]['kind'] == 'mac'
+          and rows[asked['id']]['model'] == 'MacBook Air', list(rows.values())[:1])
+    check('Devices says when a device last called', isinstance(rows[asked['id']]['seen'], int))
+    return mac, asked['id']
+
+
+def joining_answers(server):
+    asked = server.join(address='100.64.0.30')[1]['data']
+    server.helper({'action': 'deny', 'id': asked['id']})
+    check('A denied device is told so, once', server.ask('GET', f"/join/{asked['id']}")[1].get('data') == {'state': 'denied'}
+          and server.ask('GET', f"/join/{asked['id']}")[1].get('data') == {'state': 'expired'})
+    late = server.helper({'action': 'allow', 'id': asked['id']})
+    check('An answered request cannot be answered again', late.get('ok') is False, late.get('message'))
+    asked = server.join(address='100.64.0.31')[1]['data']
+    joining = json.loads((server.state / 'joining.json').read_text())
+    for request in joining['requests']:
+        request['expires'] = int(time.time()) - 1     # Five minutes on.
+    (server.state / 'joining.json').write_text(json.dumps(joining))
+    check('A request past its five minutes has expired', server.ask('GET', f"/join/{asked['id']}")[1].get('data') == {'state': 'expired'}
+          and server.helper({'action': 'joining'})['data']['joining'] == [])
+    first = server.join(address='100.64.0.32')[1]['data']
+    second = server.join(address='100.64.0.32')[1]['data']
+    check('One request at a time from an address: a new one replaces it',
+          server.ask('GET', f"/join/{first['id']}")[1].get('data') == {'state': 'expired'}
+          and [r['id'] for r in server.requests()] == [second['id']])
+    for number in range(4):
+        server.join(address=f'100.64.0.{40 + number}')
+    sixth = server.join(address='100.64.0.50')[1]
+    check('At most five ask at once', sixth.get('ok') is False and len(server.requests()) == 5, sixth.get('message'))
+    started_at = time.monotonic()
+    reply = server.ask('GET', f"/join/{second['id']}")[1]
+    check('/join/<id> waits 25 seconds, then says it is still waiting',
+          reply.get('data') == {'state': 'waiting'} and 24 < time.monotonic() - started_at < 30, round(time.monotonic() - started_at, 1))
+
+
+def joining_removing(server, phone, phone_id, mac, mac_id):
+    removed = server.call(mac, 'removeDevice', id=phone_id)[1]
+    check('A Mac removes a phone', removed.get('ok') and phone_id not in [d['id'] for d in removed['data']['devices']])
+    status, reply = server.call(phone, 'joining')
+    check('A removed phone is refused, with the server named', status == 401
+          and reply.get('message') == 'This device isn’t connected to Media Server. Connect it again.', reply.get('message'))
+    server.helper({'action': 'removeDevice', 'id': mac_id})
+    check('A removed Mac is refused', server.call(mac, 'joining')[0] == 401)
+    check('The server itself cannot be removed', server.helper({'action': 'removeDevice', 'id': 'server'}).get('ok') is False)
+
+
+def joining_code(server):
+    found = re.search(r'Pairing code: ([A-Z0-9-]{9})', subprocess.run(
+        [str(server.state / 'helper.py'), '--pair'], capture_output=True, text=True, timeout=30,
+        env=plain_environment(HOME=str(server.home))).stdout)
+    paired = server.ask('POST', '/pair', {'code': found and found.group(1), 'name': 'Old iPhone'})[1].get('data') or {}
+    check('A code made with --pair still pairs a phone', server.call(paired.get('key', 'x'), 'joining')[1].get('ok') is True)
+    listed = server.helper({'action': 'phones'})['data']['phones']
+    check('phones still lists each as id, name and added', listed and all(set(p) == {'id', 'name', 'added'} for p in listed), listed)
+    check('unpair still removes a phone', server.helper({'action': 'unpair', 'id': paired.get('id', '')}).get('ok') is True
+          and server.call(paired.get('key', 'x'), 'joining')[0] == 401)
+    made = server.helper({'action': 'pairingCode'})
+    check('A Mac with its own ssh key can still make a code', made.get('ok') is True, made.get('message'))
+
+
+def joining_over_ssh(server):
+    """The front door's own key is tied to MEDIA_MANAGER_CALLER=phone; a Mac's call asks for 'caller=mac'."""
+    folder = SCRATCH / 'sshd'
+    folder.mkdir()
+    for name in ('host', 'frontdoor-key'):
+        subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(folder / name)], check=True)
+    public = ' '.join((folder / 'frontdoor-key.pub').read_text().split()[:2])
+    # The line install-frontdoor.sh prints, for this made-up server.
+    (folder / 'keys').write_text(f'command="env MEDIA_MANAGER_CALLER=phone MEDIA_MANAGER_STREAM_HOST=127.0.0.1 '
+                                 f'HOME={server.home} {server.state}/helper.py",from="127.0.0.1",restrict {public}\n')
+    port = free_port()
+    (folder / 'config').write_text(f'Port {port}\nListenAddress 127.0.0.1\nHostKey {folder}/host\nAuthorizedKeysFile {folder}/keys\n'
+                                   f'PidFile {folder}/pid\nUsePAM no\nStrictModes no\nPasswordAuthentication no\n'
+                                   'KbdInteractiveAuthentication no\n')
+    host = ' '.join((folder / 'host.pub').read_text().split()[:2])
+    (folder / 'known').write_text(f'[127.0.0.1]:{port} {host}\n')
+    sshd = started(['/usr/sbin/sshd', '-D', '-e', '-f', str(folder / 'config')], port)
+    try:
+        command = ['/usr/bin/ssh', '-F', 'none', '-T', '-p', str(port), '-i', str(folder / 'frontdoor-key'), '-o', 'BatchMode=yes',
+                   '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes', '-o', f'UserKnownHostsFile={folder / "known"}',
+                   f'{os.environ.get("USER")}@127.0.0.1']
+
+        def over(*asked):
+            done = subprocess.run(command + list(asked), input=b'{"action": "pairingCode"}', capture_output=True, timeout=30)
+            return json_of(done.stdout)
+        as_phone, as_mac = over(), over('caller=mac')
+        check("Over the front door's ssh key, a phone's call is still a phone's", as_phone.get('ok') is False, as_phone.get('message'))
+        check("Over the front door's ssh key, a Mac's call (caller=mac) runs as a Mac", as_mac.get('ok') is True, as_mac.get('message'))
+        bad = over('caller=mac; echo')
+        check('Any other command over that key is a phone', bad.get('ok') is False, bad.get('message'))
+    finally:
+        sshd.terminate()
+        sshd.wait(10)
+
+
+def joining_stand_in():
+    """The stand-in, as the screen tests run it, allowing every request after 3 seconds."""
+    port = free_port()
+    door = started([PYTHON, str(ROOT / 'server/frontdoor.py'), '--stand-in', str(ROOT / 'tests/fixture/stand-in.py'),
+                    '--port', str(port)], port, MEDIA_MANAGER_FIXTURE_STATE=str(SCRATCH / 'stand-in.json'),
+                   MEDIA_MANAGER_STAND_IN_ALLOW='after:3')
+    try:
+        hello = ask(port, 'GET', '/hello', login=None)[1].get('data') or {}
+        # Enough of each for the walls, which wait for 12 posters (iPhone) and 8 backdrops (Mac) before showing.
+        check("The stand-in's /hello has its name and owner, and posters and backdrops from the fixture",
+              hello.get('name') == 'Media Server' and 12 <= len(hello.get('posters', [])) <= 24
+              and 8 <= len(hello.get('backdrops', [])) <= 12 and all(re.fullmatch(r'/\w+\.jpg', p) for p in hello['posters']),
+              {k: hello.get(k) for k in ('name', 'owner')} | {k: len(hello.get(k, [])) for k in ('posters', 'backdrops')})
+        asked = ask(port, 'POST', '/join', {'name': 'Test iPhone', 'model': 'iPhone 18 Pro', 'kind': 'iphone'}, login=None)[1]['data']
+        piggyback = ask(port, 'POST', '/call', {'action': 'downloads'}, login=None)[1]['data'].get('joining', [])
+        check("The stand-in's downloads carry the request", [r['id'] for r in piggyback] == [asked['id']])
+        started_at = time.monotonic()
+        data = ask(port, 'GET', f"/join/{asked['id']}", login=None)[1].get('data') or {}
+        took = round(time.monotonic() - started_at, 1)
+        check('The stand-in allows it after 3 seconds, with a key', data.get('state') == 'allowed'
+              and data.get('key') == f"stand-in-{asked['id']}" and 1 < took < 6, f'{took} s')
+        rows = ask(port, 'POST', '/call', {'action': 'devices'}, login=None)[1]['data']['devices']
+        check("It is in the stand-in's devices", asked['id'] in [d['id'] for d in rows] and rows[0]['kind'] == 'server')
+        cancelled = ask(port, 'POST', '/join', {'name': 'Test iPad', 'model': 'iPad', 'kind': 'ipad'}, login=None,
+                        address='100.64.0.30')[1]['data']
+        ask(port, 'DELETE', f"/join/{cancelled['id']}", login=None)
+        left = ask(port, 'POST', '/call', {'action': 'joining'}, login=None)[1]['data']['joining']
+        check("The stand-in takes a cancelled request away", cancelled['id'] not in [r['id'] for r in left], left)
+    finally:
+        door.terminate()
+        door.wait(10)
+    port = free_port()
+    door = started([PYTHON, str(ROOT / 'server/frontdoor.py'), '--stand-in', str(ROOT / 'tests/fixture/stand-in.py'),
+                    '--port', str(port)], port, MEDIA_MANAGER_FIXTURE_STATE=str(SCRATCH / 'stand-in-deny.json'))
+    try:
+        asked = ask(port, 'POST', '/join', {'name': 'Test iPad', 'model': 'iPad Air', 'kind': 'ipad'}, login=None)[1]['data']
+        ask(port, 'POST', '/call', {'action': 'deny', 'id': asked['id']}, login=None)
+        check("The stand-in's deny reaches the device", ask(port, 'GET', f"/join/{asked['id']}", login=None)[1].get('data')
+              == {'state': 'denied'})
+    finally:
+        door.terminate()
+        door.wait(10)
+
+
+def slow_lookup(server):
+    """A reverse lookup that hangs, as one can on a Mac soon after it starts: a second front door, with Python's
+    lookup made to take a minute, still listens and answers within five seconds, as it makes no lookup."""
+    slow = SCRATCH / 'slow-lookup'
+    slow.mkdir()
+    (slow / 'sitecustomize.py').write_text('import socket, time\nsocket.getfqdn = lambda *_: time.sleep(60) or "slow"\n')
+    port, forwarded = free_port(), free_port()
+    try:
+        door = started([PYTHON, str(server.state / 'frontdoor.py'), '--port', str(port), '--forwarded-port', str(forwarded)],
+                       port, HOME=str(server.home), PYTHONPATH=str(slow))
+    except RuntimeError:     # Not listening after five seconds.
+        door = None
+    try:
+        check('With reverse lookups hanging, the front door answers within five seconds',
+              door is not None and ask(port, 'GET', '/hello', timeout=10)[0] == 200)
+    finally:
+        if door is not None:
+            door.terminate()
+            door.wait(10)
+
+
+def joining():
+    server = MadeUp()
+    try:
+        slow_lookup(server)
+        joining_hello(server)
+        missing_parts(server)
+        phone, phone_id = joining_phone(server)
+        joining_refusals(server, phone)
+        mac, mac_id = joining_mac(server, phone)
+        joining_answers(server)
+        joining_removing(server, phone, phone_id, mac, mac_id)
+        joining_code(server)
+        joining_over_ssh(server)
+    finally:
+        server.stop()
+    joining_stand_in()
+
+
+if __name__ == '__main__':
+    try:
+        joining()
+    except Exception as error:     # A step that broke is a failure, not the end of the list.
+        check('The check ran to the end', False, f'{type(error).__name__}: {error}'[:200])
+    finally:
+        shutil.rmtree(SCRATCH)     # Keys were in its files.
+        (ROOT / 'results').mkdir(exist_ok=True)
+        (ROOT / 'results/frontdoor.json').write_text(json.dumps(results, indent=1))
+        failed = [r['check'] for r in results if not r['ok']]
+        print(f"{len(results) - len(failed)}/{len(results)} passed" + (': ' + '; '.join(failed) if failed else ''))
+        sys.exit(1 if failed else 0)

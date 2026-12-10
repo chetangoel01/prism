@@ -1,0 +1,152 @@
+import SwiftUI
+
+/// The menu bar item: its icon, and the download speed while something is downloading.
+/// The menu bar draws only an image and a text, as a template, so each state has its own symbol.
+struct MenuBarLabel: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        let text = Self.text(list: store.list, failure: store.failure)
+        HStack(spacing: 4) {
+            Image(systemName: Self.symbol(list: store.list, failure: store.failure, alert: store.alert))
+            if !text.isEmpty { Text(text).monospacedDigit() }
+        }
+        .accessibilityLabel(["Prism", text].filter { !$0.isEmpty }.joined(separator: ", "))
+        // For the menu's speed limit. Again when the server answers after not answering.
+        .task(id: store.reloads) { await store.readSettings() }
+    }
+
+    /// The words beside the icon. Empty while nothing is downloading or the server is not answering,
+    /// so an old speed never looks current.
+    static func text(list: DownloadList?, failure: String?) -> String {
+        guard failure == nil, let list, list.downloadSpeed > 0 else { return "" }
+        return speed(list.downloadSpeed)
+    }
+
+    /// Dotted while the server is not answering, an exclamation mark while something needs attention or a
+    /// change was refused, filled while something downloads.
+    static func symbol(list: DownloadList?, failure: String?, alert: String?) -> String {
+        if failure != nil { return "arrow.down.circle.dotted" }
+        guard let list else { return "arrow.down.circle" }
+        if alert != nil || !list.warnings.isEmpty || list.downloads.contains(where: { $0.group == .problem }) || !list.stoppedLooking.isEmpty {
+            return "exclamationmark.circle"
+        }
+        return list.downloadSpeed > 0 ? "arrow.down.circle.fill" : "arrow.down.circle"
+    }
+}
+
+/// The menu under the menu bar item, which is the system's own: what needs attention, what is downloading, what the
+/// selector is finding a copy of, what is coming to this Mac, the speed limit, and the way to the window.
+struct MenuBarMenu: View {
+    @Environment(Store.self) private var store
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    // Only dividers, each after something: a Section puts a separator on both its sides, and two in a row
+    // may both be drawn.
+    var body: some View {
+        // A device asking to connect, first: it waits five minutes at most.
+        let asking = (store.list?.joining ?? []).filter(\.isCurrent)
+        ForEach(asking) { request in
+            Menu {
+                Button("Allow") { Task { await store.change("allow", ["id": request.id]) } }
+                Button("Don’t Allow") { Task { await store.change("deny", ["id": request.id]) } }
+            } label: {
+                Image(systemName: request.symbol)
+                Text("“\(request.name)” wants to connect")
+                Text("Allow it if it shows \(request.number).")
+            }
+            .disabled(store.isChanging)
+        }
+        if !asking.isEmpty { Divider() }
+        // A change the server refused while no window was open to say so.
+        if let alert = store.alert {
+            Text(alert)
+            Button("Dismiss") { store.alert = nil }
+            Divider()
+        }
+        if let failure = store.failure {
+            Text(failure)
+        } else if let list = store.list {
+            let listed = Self.listed(list), here = Downloaded.shared.waiting.first
+            ForEach(list.warnings, id: \.self) { Text($0) }
+            ForEach(listed, content: item)
+            ForEach(list.finding) { finding in
+                Button { show(.downloads) } label: {
+                    Image(systemName: finding.isStopped ? "exclamationmark.triangle" : finding.symbol)
+                    Text(Self.short(finding.title))
+                    Text([finding.facts, finding.words].filter { !$0.isEmpty }.joined(separator: " · "))
+                }
+            }
+            if let here {
+                Button { show(.downloads) } label: {
+                    Image(systemName: "laptopcomputer.and.arrow.down")
+                    Text(Self.short(here.title))
+                    Text("To this Mac · " + (!Reach.shared.isOnline ? "Waiting for \(Helper.serverName)"
+                                             : Downloaded.shared.state(of: here.playable) == .waiting ? "Waiting" : Downloaded.shared.pace.words(short: true)))
+                }
+            }
+            if list.warnings.isEmpty && listed.isEmpty && list.finding.isEmpty && here == nil { Text("Nothing Downloading") }
+            if ServerParts.shared.has("vpn") {     // qBittorrent runs only behind the VPN.
+                Divider()
+                SpeedLimitPicker().pickerStyle(.menu).disabled(store.settings == nil || store.isChanging)
+            }
+        }
+        Divider()
+        Button("Open Prism") { show(.downloads) }
+        Button("Settings…") {
+            openSettings()
+            NSApp.activate()
+        }
+        .keyboardShortcut(",")
+        Divider()
+        Button("Quit Prism") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+
+    /// What needs attention, then what is downloading in queue order, then what is paused. Finished downloads
+    /// are in the window.
+    static func listed(_ list: DownloadList) -> [Download] {
+        list.downloads.filter { $0.group == .problem }.sorted { $0.added > $1.added }
+            + list.downloads.filter { $0.group == .active }.sorted(by: queueOrder)
+            + list.downloads.filter { $0.group == .paused }.sorted(by: queueOrder)
+    }
+
+    /// A download still on its way opens a submenu to pause or resume it. Any other opens the window:
+    /// Resume on a finished download would start sharing it again.
+    @ViewBuilder private func item(_ download: Download) -> some View {
+        // Sent by hash: the list can refresh while the menu is open.
+        let hash = download.hash, action = download.paused ? "resume" : "pause"
+        let title = Self.short(download.title)
+        if download.isUnfinished {
+            Menu {
+                Button(download.paused ? "Resume" : "Pause") { Task { await store.change(action, ["hashes": [hash]]) } }
+                    .disabled(store.isChanging)
+                Button("Show in Prism") { show(.downloads) }
+            } label: {
+                Image(systemName: download.symbol)
+                Text(title)
+                Text(download.progress.formatted(.percent.precision(.fractionLength(0))) + " · " + download.status)
+            }
+        } else {
+            Button { show(.downloads) } label: {
+                Image(systemName: download.group == .problem ? "exclamationmark.triangle" : download.symbol)
+                Text(title)
+                Text(download.messages.first ?? download.detail)
+            }
+        }
+    }
+
+    /// A menu grows as wide as its longest title.
+    private static func short(_ title: String) -> String { title.count > 48 ? title.prefix(47) + "…" : title }
+
+    private static func queueOrder(_ a: Download, _ b: Download) -> Bool {
+        let (x, y) = (a.queuePosition == 0 ? Int.max : a.queuePosition, b.queuePosition == 0 ? Int.max : b.queuePosition)
+        return (x, b.added, a.hash) < (y, a.added, b.hash)
+    }
+
+    private func show(_ wanted: ContentView.Section) {
+        store.section = wanted
+        openWindow(id: "main")
+        NSApp.activate()     // The window may already be open behind another app.
+    }
+}

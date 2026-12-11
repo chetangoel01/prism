@@ -496,7 +496,7 @@ struct VPNSettings: View {
         Section("VPN") {
             if let vpn {
                 status(vpn)
-                if let failure, store.failure == nil { Warning(text: failure) }
+                if let failure, store.server == .answering { Warning(text: failure) }
                 if let change = vpn.change, change.state != .done || Date.now.timeIntervalSince1970 - change.time < 600 {
                     HStack(spacing: 8) {
                         if change.state == .running { ProgressView().controlSize(.small) }
@@ -559,7 +559,7 @@ struct VPNSettings: View {
         let (symbol, tint): (String, Color) = !vpn.healthy ? ("xmark.shield.fill", .red)
             : vpn.protected ? ("checkmark.shield.fill", .green) : ("exclamationmark.shield.fill", .orange)
         // Gray too during a change someone asked for: the row below says what is happening.
-        return header(symbol: symbol, tint: failure != nil || store.failure != nil || isChanging ? .secondary : tint) {
+        return header(symbol: symbol, tint: failure != nil || store.server != .answering || isChanging ? .secondary : tint) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(vpn.healthy ? "Connected" : "Not connected").font(.title3.weight(.semibold))
                 Text(vpn.protected ? "Only through the VPN" : "VPN protection needs checking")

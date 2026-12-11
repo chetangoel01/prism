@@ -20,6 +20,7 @@ struct MediaManagerApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var store = Store()
     @AppStorage("showsMenuBarItem") private var showsMenuBarItem = true
+    @State private var setup = Setup.shared
 
     init() {
         // Every screen's answers in one reply, asked for before the screens' own calls, which wait for it.
@@ -27,6 +28,7 @@ struct MediaManagerApp: App {
     }
 
     // Reads nothing that changes with the screen on show: when this runs again, the menu bar item is drawn again.
+    // Setup's isGoing changes only as a run starts and ends.
     var body: some Scene {
         Window("Prism", id: "main") {
             ContentView().environment(store)
@@ -73,7 +75,16 @@ struct MediaManagerApp: App {
         .defaultLaunchBehavior(.suppressed)
         .commandsRemoved()     // Opened by a Read button.
 
-        MenuBarExtra(isInserted: $showsMenuBarItem) {
+        Window("Prism Setup", id: "setup") {
+            SetupWindow().environment(store)
+        }
+        .defaultSize(width: 760, height: 720)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .commandsRemoved()     // Opened from Connect, or the menu bar while setup goes on.
+
+        // On show while setup goes on, even when the person turned it off.
+        MenuBarExtra(isInserted: Binding(get: { showsMenuBarItem || setup.isGoing }, set: { showsMenuBarItem = $0 })) {
             MenuBarMenu().environment(store)
         } label: {
             MenuBarLabel().modifier(Preview.Lifecycle()).environment(store)
@@ -95,11 +106,12 @@ private struct FindCommand: Commands {
 }
 
 /// The reader's text size and chapters in the View menu while the reader is in front, as Apple's Books has them.
-/// Otherwise ⌘[ is Back, off a page pushed in the main window, as the toolbar's back button.
+/// Otherwise ⌘[ and ⌘] are Back and Forward through the main window's pages, as in Safari and Finder.
 private struct TextSizeCommands: Commands {
     @FocusedValue(\.reader) private var reader
     let store: Store
     @FocusedValue(\.pushed) private var pushed
+    @FocusedValue(\.ahead) private var ahead
 
     var body: some Commands {
         CommandGroup(after: .toolbar) {
@@ -112,7 +124,8 @@ private struct TextSizeCommands: Commands {
                 Button("Next Chapter") { Reader.shared.turn(by: 1, animated: false) }.keyboardShortcut("]")
                 Divider()
             } else {
-                Button("Back") { if !store.pages.isEmpty { store.pages.removeLast() } }.keyboardShortcut("[").disabled(pushed != true)
+                Button("Back") { store.goBack() }.keyboardShortcut("[").disabled(pushed != true)
+                Button("Forward") { store.goForward() }.keyboardShortcut("]").disabled(ahead != true)
                 Divider()
             }
         }
@@ -121,7 +134,9 @@ private struct TextSizeCommands: Commands {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// With the menu bar item on show, the app lives there once its window is closed.
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !Store.showsMenuBarItem }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !Store.showsMenuBarItem && !Setup.shared.isGoing
+    }
 
     /// The preferences as another device may have changed them, and downloads watched long enough ago.
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -150,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Downloaded.shared.sweep()
         Task { await Preferences.shared.load() }
         Task { await Downloaded.shared.sendPlaces() }     // Watched in a download while the server was away.
+        Task { await Setup.shared.attach() }     // A setup run that went on while the app was closed.
         let event = NSAppleEventManager.shared().currentAppleEvent
         let atLogin = event?.eventID == kAEOpenApplication
             && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
@@ -167,8 +183,68 @@ enum Dock {
         // After the window that closed is gone.
         DispatchQueue.main.async {
             let isOpen = NSApp.windows.contains { $0.isVisible && $0.canBecomeMain }
-            NSApp.setActivationPolicy(isOpen || !Store.showsMenuBarItem ? .regular : .accessory)
+            let showsDock = isOpen || !Store.showsMenuBarItem && !Setup.shared.isGoing
+            NSApp.setActivationPolicy(showsDock ? .regular : .accessory)
         }
+    }
+}
+
+/// Back and Forward in the main window from the mouse's side buttons and the trackpad, as Safari and Finder have them.
+/// A swipe follows the system's "Swipe between pages", and starts only where nothing under the pointer can still
+/// scroll that way, so a row of posters scrolls to its end before the page turns.
+enum PageGestures {
+    private static var monitor: Any?
+    /// A trackpad scroll has just begun in the main window, and its first move says whether it is a swipe.
+    private static var isDeciding = false
+
+    static func start(_ store: Store) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .scrollWheel, .swipe]) { event in
+            guard let window = event.window, window.identifier?.rawValue.hasPrefix("main") == true,
+                  window.attachedSheet == nil else { return event }
+            switch event.type {
+            case .otherMouseDown where event.buttonNumber == 3: store.goBack()
+            case .otherMouseDown where event.buttonNumber == 4: store.goForward()
+            case .swipe where event.deltaX != 0:     // Three fingers, where the setting says so.
+                event.deltaX > 0 ? store.goBack() : store.goForward()
+            case .scrollWheel where swipes(event, in: window, store): break
+            default: return event
+            }
+            return nil
+        }
+    }
+
+    /// Tracks the scroll as the system's page swipe, if it is one: sideways, from a page with somewhere to go that way.
+    private static func swipes(_ event: NSEvent, in window: NSWindow, _ store: Store) -> Bool {
+        if event.phase == .began { isDeciding = NSEvent.isSwipeTrackingFromScrollEventsEnabled }
+        guard isDeciding, event.phase == .changed, event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 else { return false }
+        isDeciding = false
+        let back = event.scrollingDeltaX > 0     // Fingers to the right, as Safari goes back.
+        guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY), back ? !store.pages.isEmpty : !store.ahead.isEmpty,
+              !canScroll(at: event.locationInWindow, in: window, back: back) else { return false }
+        var isDone = false
+        event.trackSwipeEvent(options: [.lockDirection, .clampGestureAmount], dampenAmountThresholdMin: back ? 0 : -1,
+                              max: back ? 1 : 0) { _, phase, _, _ in
+            guard phase == .ended, !isDone else { return }
+            isDone = true
+            back ? store.goBack() : store.goForward()
+        }
+        return true
+    }
+
+    /// Whether a view under the point can still scroll that way, as a row of posters short of its end.
+    private static func canScroll(at point: NSPoint, in window: NSWindow, back: Bool) -> Bool {
+        guard let content = window.contentView, let frame = content.superview else { return false }
+        var view = content.hitTest(frame.convert(point, from: nil))
+        while let found = view {
+            if let scroll = found as? NSScrollView, let document = scroll.documentView {
+                let shown = scroll.contentView.bounds, x = shown.minX - document.frame.minX
+                let room = document.frame.width - shown.width
+                if room > 1, back ? x > 0.5 : x < room - 0.5 { return true }
+            }
+            view = found.superview
+        }
+        return false
     }
 }
 
@@ -179,6 +255,8 @@ extension FocusedValues {
     @Entry var reader: Bool?
     /// True in the main window while a page is pushed over its screen.
     @Entry var pushed: Bool?
+    /// True in the main window while Forward has pages to go to.
+    @Entry var ahead: Bool?
 }
 
 extension View {
@@ -262,10 +340,12 @@ struct ContentView: View {
     }
 
     @Environment(Store.self) private var store
+    @Environment(\.openWindow) private var openWindow
     @State private var connection = Connection.shared
     /// The screens opened so far. Each is kept once built, with its scroll position and search, so going back to
     /// one shows it at once: building a screen takes several frames.
     @State private var kept: Set<Section> = []
+    private static var offeredSetup = false
     /// ⌘F, while the screen on show has a search.
     private var find: (() -> Void)? {
         guard store.find != nil else { return nil }
@@ -286,6 +366,16 @@ struct ContentView: View {
         .frame(minWidth: Look.minWidth, minHeight: Look.minHeight)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { MainWindow.shared.fit($0) }
         .task { Preview.windowAppeared() }
+        .task {
+            // A setup run going on, or one that stopped without saying so, opens its window at launch.
+            await Setup.shared.attach()
+            if Setup.shared.wantsWindow && !Self.offeredSetup || Preview.word("setup") != nil {
+                openWindow(id: "setup")
+            }
+            Self.offeredSetup = true
+        }
+        // Setup just made this Mac the server: everything is read from it now.
+        .onChange(of: connection.isLocal) { if connection.isLocal { Task { await store.refreshEverything() } } }
         .task {
             // tests/screens.py: "page:movie:68" opens that title's page, by its Radarr or Sonarr ID; "page:movie" opens
             // the newest movie's. "page:book:<id>" opens a book's, by its Audiobookshelf ID.
@@ -331,6 +421,9 @@ struct ContentView: View {
         }
         .alert("Not Done", isPresented: Binding(get: { store.alert != nil }, set: { if !$0 { store.alert = nil } }),
                presenting: store.alert) { _ in } message: { Text($0) }
+        // A Play the server refused before the player window opened says why here, where it was pressed.
+        .alert("Didn’t Play", isPresented: Binding(get: { Player.shared.unstarted != nil }, set: { if !$0 { Player.shared.unstarted = nil } }),
+               presenting: Player.shared.unstarted) { _ in } message: { Text($0) }
     }
 
     /// The tabs and their screens, once this Mac has reached a server.
@@ -341,6 +434,8 @@ struct ContentView: View {
             ScreenStack {
                 ForEach(Section.allCases.filter { kept.contains($0) || $0 == shown }) { item in
                     screen(item)
+                        // Only the screen on show arrives: a hidden one moved with it costs every frame of the slide.
+                        .modifier(Arriving(arrival: item == shown ? store.arrival : Arrival(number: -1), isNew: store.arrival.number > 0))
                         .environment(\.isOnShow, item == shown)
                         .layoutValue(key: ScreenStack.Screen.self, value: (item, item == shown))
                         .opacity(item == shown ? 1 : 0)
@@ -360,12 +455,11 @@ struct ContentView: View {
                 NSApp.mainMenu?.items.compactMap(\.submenu).forEach { $0.delegate?.menuNeedsUpdate?($0) }
             }
             .modifier(Chrome())
-            .navigationDestination(for: TitleLink.self) { TitlePage(page: $0) }
-            .navigationDestination(for: BookLink.self) { BookTitlePage(id: $0.id) }
+            .navigationDestination(for: TitleLink.self) { TitlePage(page: $0).arrivesAsPage() }
+            .navigationDestination(for: BookLink.self) { BookTitlePage(id: $0.id).arrivesAsPage() }
             // A page pushed over the screen says its own.
             .toolbarBackgroundVisibility(store.heroesUnderToolbar.contains(shown) ? .hidden : .automatic, for: .windowToolbar)
         }
-        .modifier(Arriving(arrival: store.arrival))
         // Outside the stack, so the tabs stay on a pushed page. Every item sits on the toolbar's own glass, search and
         // the server's capsule apart, with the system's space between them.
         .toolbar {
@@ -377,6 +471,8 @@ struct ContentView: View {
         .toolbar(removing: .title)
         .focusedSceneValue(\.find, find)
         .focusedSceneValue(\.pushed, !store.pages.isEmpty)
+        .focusedSceneValue(\.ahead, !store.ahead.isEmpty)
+        .onAppear { PageGestures.start(store) }
     }
 
     @ViewBuilder private func screen(_ item: Section) -> some View {

@@ -90,14 +90,15 @@ struct PadHome: View {
             .libraryDestinations()
         }
         .environment(\.openTitle) { path.append($0) }
+        .pageHistory($path)
     }
 
     @ViewBuilder private var placeholder: some View {
         if !Reach.shared.isOnline {
             if watching.isEmpty, listening.isEmpty, OnThisIPad.isEmpty { NothingDownloaded() }
         } else if store.isAwaitingDownloads || (store.library == nil && store.downloads == nil) {
-            if store.libraryFailure != nil, store.downloadsFailure != nil {
-                EmptyScreen(title: "\(Helper.serverName) Isn’t Answering", symbol: "wifi.exclamationmark",
+            if store.libraryFailure != nil, store.server == .notAnswering {
+                EmptyScreen(title: store.server.title, symbol: "wifi.exclamationmark",
                             message: "Check that Tailscale is on, on this iPad, and that \(Helper.serverName) is awake.",
                             action: ("Try Again", { Task { await store.refreshEverything() } }))
             } else {
@@ -192,12 +193,15 @@ struct PadHome: View {
             case .movie(let movie):
                 Button { play(.movie(movie.tmdbId, picture: movie.picture)) } label: {
                     Label(resumePoint(movie.viewing) == nil ? "Play" : "Resume", systemImage: "play.fill")
+                        .waitsToPlay(.movie(movie.tmdbId))
                 }
                 .buttonStyle(PadPrimaryButton())
+                .disabled(Player.shared.isBusy(besides: .movie(movie.tmdbId)))
                 Button("Details") { path.append(movie) }.buttonStyle(PadGlassButton())
             case .show(let show):
                 if show.owned > 0 {
-                    Button { playNext(of: show, store: store) } label: { Label("Play", systemImage: "play.fill") }.buttonStyle(PadPrimaryButton())
+                    Button { playNext(of: show, store: store) } label: { Label("Play", systemImage: "play.fill").waitsToPlay(.show(picture: show.picture)) }
+                        .buttonStyle(PadPrimaryButton()).disabled(Player.shared.isBusy(besides: .show(picture: show.picture)))
                     Button("Details") { path.append(show) }.buttonStyle(PadGlassButton())
                 } else {
                     Button("Details") { path.append(show) }.buttonStyle(PadPrimaryButton())
@@ -215,13 +219,14 @@ struct PadHome: View {
     /// The server not answering, or what needs attention on it, each opening where it gets sorted out.
     @ViewBuilder private var attention: some View {
         let problems = store.problems
-        let offline = store.downloadsFailure != nil && (store.library != nil || store.downloads != nil)
+        // Docker stopped is one of the problems.
+        let offline = store.server == .notAnswering && store.downloadsError != nil && (store.library != nil || store.downloads != nil)
         if offline || !problems.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 SectionTitle("Needs Attention")
                 VStack(spacing: 0) {
                     if offline {
-                        attentionRow(symbol: "exclamationmark.triangle", title: "\(Helper.serverName) Isn’t Answering", detail: "", place: "",
+                        attentionRow(symbol: "exclamationmark.triangle", title: store.server.title, detail: "", place: "",
                                      action: nil)
                     }
                     ForEach(problems) { problem in
@@ -283,6 +288,7 @@ struct PadHome: View {
                                   subtitle: total > at ? timeLeft(total - at) : "", symbol: "film",
                                   progress: total > 0 ? at / total : nil)
                     }
+                    .waitsToPlay(over: .movie(movie.tmdbId))
                     .buttonStyle(Pressable())
                     .frame(width: PadLook.wide)
                     .contextMenu {
@@ -300,6 +306,7 @@ struct PadHome: View {
                                   symbol: "tv",
                                   progress: episode.position > 0 && episode.runtime > 0 ? episode.position / Double(episode.runtime) : nil)
                     }
+                    .waitsToPlay(over: .episode(episode.id))
                     .buttonStyle(Pressable())
                     .frame(width: PadLook.wide)
                     .contextMenu {
@@ -319,6 +326,7 @@ struct PadHome: View {
                                       .joined(separator: " · "),
                                   symbol: title.playable.kind.symbol, progress: title.place / max(title.kept.duration, 1))
                     }
+                    .waitsToPlay(over: title.playable)
                     .buttonStyle(Pressable())
                     .frame(width: PadLook.wide)
                     .contextMenu {
@@ -340,6 +348,7 @@ struct PadHome: View {
                         PadPoster(picture: book.picture, title: book.title, subtitle: downloads.left(audiobook), symbol: "headphones",
                                   progress: (downloads.resumeAt(audiobook) ?? 0) / max(audiobook.duration, 1), aspect: 1)
                     }
+                    .waitsToPlay(over: .book(audiobook.item))
                     .buttonStyle(Pressable())
                     .frame(width: PadLook.poster)
                     .contextMenu { Button("Go to Book", systemImage: "book.closed") { path.append(book) } }

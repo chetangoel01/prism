@@ -128,8 +128,10 @@ private struct MoviePage: View {
                         Button { play(fromStart: false) } label: {
                             PlayLabel(title: resumeAt == nil ? "Play" : "Resume",
                                       left: resumeAt.map { timeLeft(Double(movie.runtime * 60) - $0) } ?? "")
+                                .waitsToPlay(playable)
                         }
                         .buttonStyle(PrimaryButton())
+                        .disabled(Player.shared.isBusy(besides: playable))
                         MoreMenu {
                             if resumeAt != nil { Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(fromStart: true) } }
                             if let trailer = about?.trailerURL { Button("Trailer", systemImage: "play.rectangle") { openURL(trailer) } }
@@ -163,8 +165,7 @@ private struct MoviePage: View {
     }
 
     private func play(fromStart: Bool) {
-        openWindow(id: "player")
-        Task { await Player.shared.play(playable, fromStart: fromStart) }
+        Task { await Player.shared.play(playable, fromStart: fromStart, opening: openWindow) }
     }
 
     private var information: [(String, String)] {
@@ -244,8 +245,10 @@ private struct ShowPage: View {
                         Button { play(next, fromStart: false) } label: {
                             PlayLabel(title: (resumeAt == nil ? "Play" : "Resume") + " S\(next.season) E\(next.number)",
                                       left: resumeAt.map { timeLeft(Double(next.runtime) - $0) } ?? "")
+                                .waitsToPlay(.episode(next.id))
                         }
                         .buttonStyle(PrimaryButton())
+                        .disabled(Player.shared.isBusy(besides: .episode(next.id)))
                     } else if reply == nil, show.owned > 0, Reach.shared.isOnline {
                         Button {} label: { PlayLabel(title: "Play") }.buttonStyle(PrimaryButton()).disabled(true)
                     } else if !Reach.shared.isOnline, episodes.isEmpty {
@@ -347,8 +350,7 @@ private struct ShowPage: View {
     }
 
     private func play(_ episode: Episodes.Episode, fromStart: Bool) {
-        openWindow(id: "player")
-        Task { await Player.shared.play(.episode(episode.id, picture: show.picture), fromStart: fromStart) }
+        Task { await Player.shared.play(.episode(episode.id, picture: show.picture), fromStart: fromStart, opening: openWindow) }
     }
 }
 
@@ -389,10 +391,11 @@ private struct EpisodeCard: View {
                         }
                     }
                     .overlay {
-                        if isHovered {
+                        if isHovered || Player.shared.isWaiting(for: playable) {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 17, weight: .bold))
                                 .foregroundStyle(.black)
+                                .waitsToPlay(playable)
                                 .frame(width: 46, height: 46)
                                 .background(.white, in: .circle)
                                 .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
@@ -422,6 +425,7 @@ private struct EpisodeCard: View {
             .contentShape(.rect)
         }
         .buttonStyle(Pressable())
+        .disabled(Player.shared.isBusy(besides: playable))
         .onHover { isHovered = $0 }
         .animation(Motion.hover, value: isHovered)
         .help(episode.title)
@@ -437,8 +441,7 @@ private struct EpisodeCard: View {
     }
 
     private func play(fromStart: Bool) {
-        openWindow(id: "player")
-        Task { await Player.shared.play(playable, fromStart: fromStart) }
+        Task { await Player.shared.play(playable, fromStart: fromStart, opening: openWindow) }
     }
 }
 

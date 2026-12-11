@@ -403,17 +403,15 @@ struct BookToGetPage: View {
                     }
                 }
             }
-            if details == nil {
-                Group {
-                    if let failure { Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor) }
-                    else { ProgressView().controlSize(.small) }
-                }
-                .padding(.horizontal, Look.page)
+            if details == nil, let failure {
+                Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                    .padding(.horizontal, Look.page)
             }
         }
         .navigationTitle(card.title)
         .overlay(alignment: .bottom) { QuickRequestBar() }
         .animation(Motion.appear, value: details?.description)
+        .animation(Motion.appear, value: details == nil)
         .animation(Motion.appear, value: Pictures.shared.images[card.picture ?? ""] != nil)
         .sheet(item: $reviewing) { BookReviewsSheet(title: card.title, reviewing: $0) }
         .sheet(item: $copies) { BookSheet(book: $0, owned: [], opening: .ebook) }
@@ -434,18 +432,50 @@ struct BookToGetPage: View {
                 .shadow(color: .black.opacity(0.3), radius: 18, y: 10)
             VStack(alignment: .leading, spacing: 0) {
                 Text(card.title).font(.system(size: 34, weight: .bold)).lineLimit(3).textSelection(.enabled)
-                if let subtitle = details?.subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.system(size: 17)).foregroundStyle(.secondary).lineLimit(2).padding(.top, 4)
+                // A card that says whether the book has a subtitle lays out the title, the subtitle and the author from
+                // the first frame; one that doesn't keeps a line for the subtitle until the details come.
+                let known = self.card.subtitle != nil
+                if known {
+                    subtitle(self.card.subtitle)
+                    author(card)
                 }
-                if !card.author.isEmpty { Text(card.author).font(.system(size: 17, weight: .medium)).padding(.top, 10) }
-                if let facts = details?.facts, !facts.isEmpty {
-                    Text(facts).font(.system(size: 14)).foregroundStyle(.secondary).monospacedDigit().padding(.top, 12)
-                }
-                if let ratings = details?.ratings, ratings.scored {
-                    BookRatingLine(ratings: ratings) { reviewing = BookReviewing(ratings: ratings, source: $0) }.padding(.top, 10)
-                }
-                if let description = details?.description, !description.isEmpty {
-                    Overview(text: description, color: .primary.opacity(0.85), width: 560).padding(.top, 14)
+                // What the page's answer brings, in room kept from the first frame (the facts, the ratings and three
+                // lines of description), so the title, the cover and the buttons stay put as it comes.
+                ZStack(alignment: .topLeading) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !known {
+                            Text(" ").font(.system(size: 17)).padding(.top, 4)
+                            Text(" ").font(.system(size: 17, weight: .medium)).padding(.top, 10)
+                        }
+                        Text(" ").font(.system(size: 14)).padding(.top, 12)
+                        Text(" ").font(.system(size: 14, weight: .semibold)).frame(minHeight: 16).padding(.top, 10)
+                        Text(" \n \n ").font(.system(size: 15)).padding(.top, 14)
+                    }
+                    .hidden()
+                    if let details {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if !known {
+                                subtitle(details.card.subtitle)
+                                author(card)
+                            }
+                            if !details.facts.isEmpty {
+                                Text(details.facts).font(.system(size: 14)).foregroundStyle(.secondary).monospacedDigit().padding(.top, 12)
+                            }
+                            if let ratings = details.ratings, ratings.scored {
+                                BookRatingLine(ratings: ratings) { reviewing = BookReviewing(ratings: ratings, source: $0) }.padding(.top, 10)
+                            }
+                            if let description = details.description, !description.isEmpty {
+                                Overview(text: description, color: .primary.opacity(0.85), width: 560).padding(.top, 14)
+                            }
+                        }
+                        .transition(.opacity)
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if !known { author(card) }
+                            if failure == nil { PendingLines(widths: [200, 150, 560, 560, 360], tops: [12, 10, 14, 0, 0], line: 17) }
+                        }
+                        .transition(.opacity)
+                    }
                 }
                 BookGetButtons(card: card, choose: { Task { await choose() } }).padding(.top, 24)
                 if card.library == nil, ServerParts.shared.has("bookDownloads"), Reach.shared.isOnline {
@@ -470,6 +500,16 @@ struct BookToGetPage: View {
             }
             .padding(.bottom, 2)
         }
+    }
+
+    @ViewBuilder private func subtitle(_ subtitle: String?) -> some View {
+        if let subtitle, !subtitle.isEmpty {
+            Text(subtitle).font(.system(size: 17)).foregroundStyle(.secondary).lineLimit(2).padding(.top, 4)
+        }
+    }
+
+    @ViewBuilder private func author(_ card: BookCard) -> some View {
+        if !card.author.isEmpty { Text(card.author).font(.system(size: 17, weight: .medium)).padding(.top, 10) }
     }
 
     private func ratingsCard(_ ratings: BookRatings) -> some View {
@@ -516,6 +556,8 @@ struct BookChartPage: View {
             do {
                 chart = try await Helper.call("bookChart", ["list": summary.id], timeout: 40)
                 failure = nil
+                // Its first books' pages, as Discover's rows read theirs.
+                Screens.shared.readAhead("bookDetails", "hardcover", (chart?.books ?? []).prefix(6).map(\.hardcover))
             } catch {
                 if !Task.isCancelled { failure = error.localizedDescription }
             }
@@ -543,6 +585,7 @@ struct BookGenrePage: View {
             let seen = Set((asked == 1 ? [] : books ?? []).map(\.hardcover))
             books = (asked == 1 ? [] : books ?? []) + found.books.filter { !seen.contains($0.hardcover) }
             (page, more, failure) = (asked, found.more, nil)
+            if asked == 1 { Screens.shared.readAhead("bookDetails", "hardcover", found.books.prefix(6).map(\.hardcover)) }
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
             more = false

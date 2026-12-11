@@ -676,7 +676,7 @@ struct OnThisMac: View {
                                  note: [episode, fileSize(title.bytes)].filter { !$0.isEmpty }.joined(separator: " · ")) {
                             EmptyView()
                         } actions: {
-                            HoverCircle(title: "Play", symbol: "play.fill") { play(title) }
+                            HoverCircle(title: "Play", symbol: "play.fill", playable: title.playable) { play(title) }
                         }
                     }
                     .buttonStyle(Pressable())
@@ -720,8 +720,7 @@ struct OnThisMac: View {
     }
 
     private func play(_ title: Downloaded.Title) {
-        openWindow(id: "player")
-        Task { await Player.shared.play(title.playable) }
+        Task { await Player.shared.play(title.playable, opening: openWindow) }
     }
 
     private func read(_ book: BookLibrary.Book) {

@@ -48,7 +48,7 @@ STAND_IN_STATE = Path(tempfile.gettempdir()) / 'media-manager-phone-screens.json
 # Before this device connects: Find Your Server, Enter Address over it, Connect, waiting for Allow, Connect again once it
 # was denied, and why it can't connect (Tailscale off; a server that doesn't answer, as nothing listens on 4177).
 UNPAIRED = {
-    'find': '',
+    'find': '',     # With the line for anyone with no server yet: Prism on a Mac, or README's command.
     'enter-address': 'find:address',
     'connect': f'connect:{SERVER}',
     'waiting': f'connect:{SERVER} join:1',

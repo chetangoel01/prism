@@ -164,6 +164,25 @@ extension SearchFieldPlacement {
 }
 
 extension View {
+    /// A Play button's label while the server is asked to start `playable`: the system's spinner in its place, at the
+    /// same size, in the button's own text colour (`tint`). The player shows once the server answers (`Player.play`);
+    /// meanwhile the other Play buttons are `.disabled(Player.shared.isBusy(besides:))`.
+    func waitsToPlay(_ playable: Playable?, tint: Color = .black) -> some View {
+        let isWaiting = Player.shared.isWaiting(for: playable)
+        return opacity(isWaiting ? 0 : 1).overlay { if isWaiting { ProgressView().tint(tint) } }
+    }
+
+    /// A card or row whose tap plays `playable`, while that starts: the system's spinner over its picture, and the card
+    /// disabled while another Play waits.
+    func waitsToPlay(over playable: Playable) -> some View {
+        overlay {
+            if Player.shared.isWaiting(for: playable) {
+                ProgressView().controlSize(.large).tint(.white).padding(12).background(.black.opacity(0.45), in: .circle)
+            }
+        }
+        .disabled(Player.shared.isBusy(besides: playable))
+    }
+
     /// The bar over a title's page on the phone, whose picture (`hasPicture`) runs up under it: nothing over the picture,
     /// then, once the header has scrolled under the bar, a solid bar with the title in it, so the words going under it
     /// don't show through, as they do through the edge effect. Goes on the page's ScrollView.

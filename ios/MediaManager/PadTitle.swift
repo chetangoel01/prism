@@ -36,8 +36,10 @@ struct PadMovie: View {
                         Button { play(playable, fromStart: false) } label: {
                             PadPlayLabel(title: resumeAt == nil ? "Play" : "Resume",
                                          left: resumeAt.map { timeLeft(Double(movie.runtime * 60) - $0) } ?? "")
+                                .waitsToPlay(playable)
                         }
                         .buttonStyle(PadPrimaryButton())
+                        .disabled(Player.shared.isBusy(besides: playable))
                         PadMoreButton {
                             if resumeAt != nil {
                                 Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(playable, fromStart: true) }
@@ -131,8 +133,10 @@ struct PadShow: View {
                         Button { play(next, fromStart: false) } label: {
                             PadPlayLabel(title: (resumeAt == nil ? "Play" : "Resume") + " S\(next.season) E\(next.number)",
                                          left: resumeAt.map { timeLeft(Double(next.runtime) - $0) } ?? "")
+                                .waitsToPlay(.episode(next.id))
                         }
                         .buttonStyle(PadPrimaryButton())
+                        .disabled(Player.shared.isBusy(besides: .episode(next.id)))
                     } else if list == nil, show.owned > 0, Reach.shared.isOnline {
                         Button {} label: { PadPlayLabel(title: "Play") }.buttonStyle(PadPrimaryButton()).disabled(true)
                     } else if !Reach.shared.isOnline, episodes.isEmpty {
@@ -278,6 +282,7 @@ private struct PadEpisodeCard: View {
             .frame(width: PadLook.wide, alignment: .leading)
             .contentShape(.rect)
         }
+        .waitsToPlay(over: playable)
         .buttonStyle(Pressable())
         .accessibilityElement(children: .combine)
         .accessibilityHint("Plays")

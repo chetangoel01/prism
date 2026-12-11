@@ -19,7 +19,7 @@ What can go wrong (tests/failure-modes.md, 435 to 450), each checked below:
 - Discover: one card per series in Trending, the first trending books with a description featured with their place in
   the month, In Library and requested marks worked out at each call, Next in Your Series (whole numbers first, after
   the person's first book, a .5 only when nothing else is left, newest read first, after matching the library in the
-  background).
+  background). Every card carries its subtitle, null when it has none, so a book's page lays out its first frame whole.
 - Hardcover hanging or refusing the token: Discover still answers, without its rows, and asks again after two minutes;
   a book's page says why. Shelfmark and Audiobookshelf not answering leave their marks out.
 - Top lists: one winner a year (joint winners: the most read), matched by title and an author in either name order or
@@ -63,9 +63,9 @@ def cover(id, name='cover.jpg', folder='editions'):
 
 
 def a_book(id, title, author, readers=100, series=None, rating=4.21, year=2019, description=True, genres=('Science Fiction',),
-           image=None, isbn=None):
+           image=None, isbn=None, subtitle=None):
     """A Hardcover book with every field the helper asks for. `series` is (id, name, position, count)."""
-    return {'id': id, 'title': title, 'subtitle': None, 'slug': title.lower().replace(' ', '-'), 'rating': rating,
+    return {'id': id, 'title': title, 'subtitle': subtitle, 'slug': title.lower().replace(' ', '-'), 'rating': rating,
             'ratings_count': readers * 3, 'reviews_count': readers // 10, 'users_count': readers, 'users_read_count': readers // 2,
             'release_year': year, 'pages': 320,
             'description': f'{title} is a made-up book for the tests, long enough to count as a description.' if description else None,
@@ -83,7 +83,7 @@ BOOKS = {b['id']: b for b in [
     a_book(101, 'Signal Fires', 'Ada Quill', 500, (70, 'Signal Cycle', 1, 3)),
     a_book(111, 'Signal Fires', 'Ada Quill', 2, (70, 'Signal Cycle', 1, 3)),     # A stub at the same place.
     a_book(115, 'Embers', 'Ada Quill', 90, (70, 'Signal Cycle', 1.5, 3)),
-    a_book(102, 'Signal Lost', 'Ada Quill', 400, (70, 'Signal Cycle', 2, 3)),
+    a_book(102, 'Signal Lost', 'Ada Quill', 400, (70, 'Signal Cycle', 2, 3), subtitle='The Second Signal'),
     a_book(121, 'Signal Lost: Special Edition', 'Ada Quill', 3, (70, 'Signal Cycle', 2, 3)),
     a_book(103, 'Signal Found', 'Ada Quill', 300, (70, 'Signal Cycle', 3, 3)),
     a_book(201, 'Harbor', 'Cy Voss', 250, (80, 'Harbor', 1, 1)),
@@ -98,7 +98,7 @@ BOOKS = {b['id']: b for b in [
     a_book(404, 'Tide Four', 'Dee Null', 90, (95, 'Tide', 4, 4)),
     # Dungeon Crawler Carl, with its real titles.
     a_book(446681, 'Dungeon Crawler Carl', 'Matt Dinniman', 14352, (12717, 'Dungeon Crawler Carl', 1, 8), isbn='9798217287161',
-           image=cover(1589497, '2979196565308831-lf%202.jpeg'), genres=('Fantasy', 'LitRPG')),
+           image=cover(1589497, '2979196565308831-lf%202.jpeg'), genres=('Fantasy', 'LitRPG'), subtitle='A LitRPG/Gamelit Adventure'),
     a_book(2612424, 'Dungeon Crawler Carl: 3 Books Collection Set', 'Matt Dinniman', 59, (12717, 'Dungeon Crawler Carl', 1, 8)),
     a_book(446680, "Carl's Doomsday Scenario", 'Matt Dinniman', 8268, (12717, 'Dungeon Crawler Carl', 2, 8)),
     a_book(446730, "The Dungeon Anarchist's Cookbook", 'Matt Dinniman', 7254, (12717, 'Dungeon Crawler Carl', 3, 8)),
@@ -116,18 +116,20 @@ BOOKS = {b['id']: b for b in [
     # Books for the awards and the genres.
     a_book(601, 'The Long Night', 'Ivy Stone', 3000, year=2020),
     a_book(602, 'The Long Night', 'Other Person', 9000, year=1990),     # Another author's book with the title.
-    a_book(603, 'Stars Below', 'Cixin Liu', 4000, year=2014),
+    a_book(603, 'Stars Below', 'Cixin Liu', 4000, year=2014, subtitle='A Novel of the Deep'),
     a_book(604, 'Two Rivers', 'Jo Banks', 500, year=2021),
     a_book(605, 'Second River', 'Kim Park', 900, year=2021),
     a_book(606, 'Bone Song', 'T. Pen', 700, year=2022),     # Wikidata names the author's own name.
     a_book(607, 'Searched For: A Novel', 'Lee Moon', 300, year=2016),     # Not Wikidata's title exactly.
     a_book(608, 'Quiet Tide', 'Una Bell', 1, year=2018), a_book(609, 'Quiet tide', 'Una Bell', 5000, year=2018),     # A stray copy.
-    a_book(701, 'This Year One', 'Mo Ray', 900, year=2026), a_book(702, 'This Year Two', 'Mo Ray', 800, year=2026),
+    a_book(610, 'Old Winner', 'Pat Doe', 50, year=1998, subtitle='Kept Before Subtitles'),     # Only in Pulitzer's saved copy.
+    a_book(701, 'This Year One', 'Mo Ray', 900, year=2026, subtitle='A First Year'), a_book(702, 'This Year Two', 'Mo Ray', 800, year=2026),
 ]}
 TRENDING = [501, 446680, 446681, 502, 503, 446722, 101, 201, 900205]
 # Genre rows: Fantasy's own top three hold Fantasy for half of them.
 GENRE_ROWS = [a_book(800 + n, f'Fantasy Pick {n}', 'Nell Fay', 1000 - n, genres=('Fantasy', 'Adventure') if n % 2 == 0
-                     else ('Adventure', 'Classics', 'Humor', 'Fantasy')) for n in range(60)]
+                     else ('Adventure', 'Classics', 'Humor', 'Fantasy'), subtitle='A Fantasy Pick' if n == 0 else None)
+              for n in range(60)]
 SEARCHES = {'Searched For Lee Moon': [607], 'Quiet Tide Una Bell': [608, 609]}
 # Wikidata's rows for each award: (item, title, year, authors). 2021 has joint winners; the 1990 book with The Long
 # Night's title is another author's.
@@ -178,6 +180,12 @@ COPIES = {
 def check(name, ok, detail=''):
     RESULTS.append({'check': name, 'ok': bool(ok), 'detail': str(detail)})
     print(('PASS ' if ok else 'FAIL ') + name + (f'  ({detail})' if detail else ''), flush=True)
+
+
+def subtitles(cards, expected):
+    """Whether every card carries its subtitle, null when the book has none (not left out, which means an older row),
+    so a book's page lays out its first frame whole: `expected` is {title: subtitle} of those that have one."""
+    return bool(cards) and all('subtitle' in c and c['subtitle'] == expected.get(c['title']) for c in cards)
 
 
 class Fakes:
@@ -501,6 +509,8 @@ def browse(home):
           carl.get('score') == 4.2 and carl.get('votes') == 14352 * 3 and carl.get('series') == 'Dungeon Crawler Carl'
           and carl.get('position') == 1 and carl.get('count') == 8
           and carl.get('picture') == 'hardcover:/editions/1589497/2979196565308831-lf%202.jpeg', carl)
+    check('Trending\'s cards carry their subtitle, null when there is none',
+          subtitles(trending, {'Dungeon Crawler Carl': 'A LitRPG/Gamelit Adventure'}), [(b['title'], b.get('subtitle', '-')) for b in trending])
     pictures = {b['title']: b['picture'] for b in trending}
     check('Pictures from another site, Hardcover\'s author folder or a name leaving its folder give no picture ID',
           pictures.get('Quiet Orbit') is None and pictures.get('Glass Garden') is None and pictures.get('Low Tide Club') is None, pictures)
@@ -510,6 +520,8 @@ def browse(home):
           [f['title'] for f in featured][:2] == ['Dungeon Crawler Carl', 'Glass Garden'] and featured[0].get('rank') == 3
           and featured[0]['ratings']['hardcover']['series'] == {'name': 'Dungeon Crawler Carl', 'position': 1, 'count': 8}
           and 'isbn' not in featured[0] and '9798217287161' in featured[0]['ratings']['storygraph']['url'], featured[:1])
+    check('… and so do the featured books', subtitles(featured, {'Dungeon Crawler Carl': 'A LitRPG/Gamelit Adventure'}),
+          [(b['title'], b.get('subtitle', '-')) for b in featured])
     signal = next((b for b in trending if b['title'] == 'Signal Fires'), {})
     harbor = next((b for b in trending if b['title'] == 'Harbor'), {})
     check('A book the person has is In Library, by its title and author before any match', signal.get('library') == LIBRARY[0][0]
@@ -532,6 +544,8 @@ def browse(home):
           'out yet',
           upcoming == [('Quill Three', 'Quill Two', 3), ('Signal Lost', 'Signal Fires', 2), ('Harbor Lights', 'Harbor', 1.5),
                        ('Tide Two', 'Tide One', 2)], upcoming)
+    check('… with their subtitles', subtitles(rows.get('next') or [], {'Signal Lost': 'The Second Signal'}),
+          [(b['title'], b.get('subtitle', '-')) for b in rows.get('next') or []])
     lost = next((b for b in rows.get('next') or [] if b['title'] == 'Signal Lost'), {})
     check('A book Shelfmark is getting is marked requested, with its format; a failed request isn\'t',
           lost.get('requested') == ['ebook'] and all(not b.get('requested') for b in rows.get('next') if b['title'] == 'Signal Found'), lost)
@@ -552,6 +566,11 @@ def browse(home):
           page.get('title') == 'Dungeon Crawler Carl' and page.get('pages') == 320 and page.get('isbn') == '9798217287161'
           and page.get('genres') == ['Fantasy', 'LitRPG'] and page['ratings']['hardcover']['votes'] == 14352 * 3
           and series[:2] == [(1, 'Dungeon Crawler Carl'), (2, "Carl's Doomsday Scenario")] and len(series) == 8, (series, page.get('isbn')))
+    check('… its subtitle, and its series\' books\', null where there is none',
+          page.get('subtitle') == 'A LitRPG/Gamelit Adventure' and subtitles(page.get('seriesBooks') or [], {'Dungeon Crawler Carl': 'A LitRPG/Gamelit Adventure'}),
+          [(b['title'], b.get('subtitle', '-')) for b in page.get('seriesBooks') or []])
+    reply, _ = home.ask('bookDetails', hardcover=502)
+    check('A book without a subtitle: its page says null', data(reply).get('subtitle', '-') is None, data(reply).get('subtitle', '-'))
     calls = len(Fakes.calls('hardcover'))
     home.ask('bookDetails', hardcover=446681)
     check('A book\'s page is kept a day', len(Fakes.calls('hardcover')) == calls)
@@ -561,6 +580,8 @@ def browse(home):
     check('A genre: only books whose own top three genres hold it, most read first, and whether there are more',
           [b['title'] for b in genre.get('books') or []][:3] == ['Fantasy Pick 0', 'Fantasy Pick 2', 'Fantasy Pick 4']
           and len(genre['books']) == 30 and genre.get('more') is True, [b['title'] for b in genre.get('books') or []][:4])
+    check('… with their subtitles', subtitles(genre.get('books') or [], {'Fantasy Pick 0': 'A Fantasy Pick'}),
+          [(b['title'], b.get('subtitle', '-')) for b in (genre.get('books') or [])[:3]])
     reply, _ = home.ask('bookGenre', genre='Made Up', page=1)
     check('A genre that isn\'t one of the 16 is refused', not reply.get('ok'), reply)
 
@@ -608,10 +629,15 @@ def trouble(home):
 
 def charts(home):
     wait_for_workers()
-    # Pulitzer's list as read before: Wikidata failing for it keeps this copy.
-    kept_before = {'lists': {'pulitzer': {'at': time.time() - 8 * 86400, 'items': [{'hardcover': 604, 'awarded': 1999}]}},
+    # Pulitzer's list as read before, its cards kept before cards carried a subtitle: Wikidata failing for it keeps
+    # this copy.
+    kept_before = {'lists': {'pulitzer': {'at': time.time() - 8 * 86400, 'items': [{'hardcover': 604, 'awarded': 1999},
+                                                                                    {'hardcover': 610, 'awarded': 1998}]}},
                    'books': {'604': {'hardcover': 604, 'title': 'Two Rivers', 'authors': ['Jo Banks'], 'year': 2021, 'score': 4.2,
-                                     'votes': 1500, 'picture': None, 'series': None, 'position': None, 'count': None}}, 'matched': {}}
+                                     'votes': 1500, 'picture': None, 'series': None, 'position': None, 'count': None},
+                             '610': {'hardcover': 610, 'title': 'Old Winner', 'authors': ['Pat Doe'], 'year': 1998, 'score': 4.2,
+                                     'votes': 150, 'picture': None, 'series': None, 'position': None, 'count': None, 'readers': 50}},
+                   'matched': {}}
     (home.path / 'book-charts.json').write_text(json.dumps(kept_before))
     Fakes.wikidata_down = {'Q833633'}
     calls = len(Fakes.calls('hardcover'))
@@ -638,16 +664,26 @@ def charts(home):
           'a title finding only a stray copy is searched for Hardcover\'s own book',
           rows == [(2023, 'Bone Song', 'T. Pen'), (2022, 'Second River', 'Kim Park'), (2021, 'The Long Night', 'Ivy Stone'),
                    (2019, 'Quiet tide', 'Una Bell'), (2017, 'Searched For: A Novel', 'Lee Moon'), (2015, 'Stars Below', 'Cixin Liu')], rows)
+    check('… each with its subtitle, null when there is none', subtitles(hugo.get('books') or [], {'Stars Below': 'A Novel of the Deep'}),
+          [(b['title'], b.get('subtitle', '-')) for b in hugo.get('books') or []])
     check('… never the other author\'s book of the same title', all(b['hardcover'] != 602 for b in hugo.get('books') or []))
     check('… with its years as the card shows them', hugo.get('range') == '2015 – 2023', hugo.get('range'))
     reply, _ = home.ask('bookChart', list='booker')
     check('Booker: the one winner found on Hardcover', [b['title'] for b in data(reply).get('books') or []] == ['The Long Night'], data(reply))
     reply, _ = home.ask('bookChart', list='pulitzer')
-    check('Wikidata failing for the Pulitzer keeps its last copy', [b['title'] for b in data(reply).get('books') or []] == ['Two Rivers'], data(reply))
+    pulitzer = data(reply)
+    check('Wikidata failing for the Pulitzer keeps its last copy', [b['title'] for b in pulitzer.get('books') or []] == ['Two Rivers', 'Old Winner'], pulitzer)
+    asked = [c for c in Fakes.calls('hardcover', 'books') if 610 in (c['variables'].get('ids') or [])]
+    check('… its cards kept before subtitles read again once, with their subtitles',
+          subtitles(pulitzer.get('books') or [], {'Old Winner': 'Kept Before Subtitles'}) and len(asked) == 1
+          and home.kept('book-charts.json')['books']['610'].get('readers') == 50,
+          ([(b['title'], b.get('subtitle', '-')) for b in pulitzer.get('books') or []], len(asked)))
     reply, _ = home.ask('bookChart', list='popular')
     popular = data(reply)
     check('Most Read This Year: this year\'s books, most read first', [b['title'] for b in popular.get('books') or []][:2] == ['This Year One', 'This Year Two']
           and popular.get('range') == f'Hardcover · {time.localtime().tm_year}', (popular.get('range'), len(popular.get('books') or [])))
+    check('… with their subtitles', subtitles(popular.get('books') or [], {'This Year One': 'A First Year'}),
+          [(b['title'], b.get('subtitle', '-')) for b in popular.get('books') or []])
     reply, _ = home.ask('bookBrowse')
     lists = {l['id']: l for l in data(reply).get('lists') or []}
     check('Top Lists: every list read, with its name, years and first covers',

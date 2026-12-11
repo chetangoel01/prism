@@ -38,8 +38,16 @@ nonisolated enum Helper {
     /// Where this Mac runs the helper, saved once where the app is installed (`defaults write <bundle id> helper …`):
     /// a path is a helper on this Mac, and host:path is one over ssh. Unset, it's the helper setup installs on this
     /// Mac, when that's there. Tests name the stand-in, which takes ssh's place and ignores where it's sent, so they
-    /// never reach a helper on this Mac.
-    private static let route: (host: String?, path: String)? = {
+    /// never reach a helper on this Mac. Worked out at launch, and again once setup has installed the helper here.
+    private static let found = OSAllocatedUnfairLock(initialState: findRoute())
+    private static var route: (host: String?, path: String)? { found.withLock { $0 } }
+
+    static func lookAgain() {
+        let route = findRoute()
+        found.withLock { $0 = route }
+    }
+
+    private static func findRoute() -> (host: String?, path: String)? {
         if ProcessInfo.processInfo.environment["MEDIA_MANAGER_SSH"] != nil { return ("Media Server", "helper.py") }
         let saved = UserDefaults.standard.string(forKey: "helper") ?? ""
         if !saved.hasPrefix("/"), let colon = saved.firstIndex(of: ":") {
@@ -47,7 +55,7 @@ nonisolated enum Helper {
         }
         let path = saved.isEmpty ? URL.homeDirectory.appending(path: "media-server/state/helper.py").path : saved
         return FileManager.default.isExecutableFile(atPath: path) ? (nil, path) : nil
-    }()
+    }
     static var isLocal: Bool { route.map { $0.host == nil } ?? false }
     static var usesFrontDoor: Bool { !isLocal && pairing != nil }
 

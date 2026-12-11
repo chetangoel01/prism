@@ -1443,12 +1443,12 @@ def restart(service):
 MEDIA_WAIT = 10     # Seconds each program has to list the media folder.
 
 
-def media(wait=MEDIA_WAIT):
+def media(wait=MEDIA_WAIT, only=None):
     """Whether each program that uses the media can list it now: ok, refused, or no answer within wait seconds. macOS
     ties the permission for an external drive or Documents to the program as it was when allowed, so an update can lose
     it, and macOS asks again only on the server's screen, when that program next tries. Read-only: the helper lists the
-    folder itself, and each service lists it through its own API. Setup's last step runs it with two minutes
-    (--media 120), so each program's question comes then."""
+    folder itself, and each service lists it through its own API. Setup's last step runs it for one program at a time
+    with two minutes (--media 120 PROGRAM), so each program's question comes then, while setup names that program."""
     inside = urllib.parse.quote('/data' if DOCKER_INSTALL else str(DATA))     # Where the containers see it.
 
     def book_folders():
@@ -1471,6 +1471,7 @@ def media(wait=MEDIA_WAIT):
                  if 'qbittorrent' in SETTINGS else {}),
               **({'audiobookshelf': book_folders} if AUDIOBOOKSHELF else {}),
               **({'bazarr': subtitle_folders} if BAZARR else {})}
+    probes = {name: listing for name, listing in probes.items() if only is None or name in only}
     found = {}
 
     def probe(name, listing):     # The folder always holds the ones setup made, so an empty listing is a refusal.
@@ -5323,10 +5324,12 @@ HARDCOVER_CARD = '''id title subtitle rating ratings_count users_count release_y
 
 
 def book_card(found):
-    """A Hardcover book (as kept_book keeps it) as Discover shows it: its featured series, and its place there."""
+    """A Hardcover book (as kept_book keeps it) as Discover shows it: its featured series, and its place there. The
+    subtitle is null when it has none, so a book's page lays out its first frame whole."""
     series = next(iter(found.get('series') or []), None)
     position = series and series.get('position')
-    return {'hardcover': found['id'], 'title': found['title'], 'authors': found['authors'], 'year': found['year'],
+    return {'hardcover': found['id'], 'title': found['title'], 'subtitle': found.get('subtitle') or None,
+            'authors': found['authors'], 'year': found['year'],
             'score': round(found['rating'], 1) if found.get('rating') else None, 'votes': found['ratings'],
             'picture': picture(found.get('image')), 'series': series['name'] if series else None,
             'position': int(position) if isinstance(position, float) and position.is_integer() else position,
@@ -5686,7 +5689,7 @@ def book_details(hardcover):
     card = marked([book_card(found)], context)[0]
     series = next(iter(found['series']), None)
     others = [b for b in details['series'] if float(b['position']).is_integer()] or details['series']
-    return {**card, 'subtitle': found['subtitle'], 'pages': found['pages'], 'description': found['description'],
+    return {**card, 'pages': found['pages'], 'description': found['description'],
             'genres': found['genres'], 'moods': found['moods'], 'isbn': details['isbn'],
             'ratings': ratings_of(found, details['isbn'] or ' '.join([found['title'], *found['authors'][:1]])),
             'seriesBooks': marked(others, context) if series else []}
@@ -5807,12 +5810,37 @@ def read_book_charts():
 def kept_book_charts():
     """The lists as last read. Starts a fresh read in the background when one is a week old, at most once a day."""
     kept, now = read_book_charts(), time.time()
-    stale = any(now - ((kept['lists'].get(key) or {}).get('at') or 0) > WEEK for key in BOOK_LISTS)
+    stale = any(now - ((kept['lists'].get(key) or {}).get('at') or 0) > WEEK for key in BOOK_LISTS) or bool(unfilled_cards(kept))
     if stale and now - (kept.get('tried') or 0) > DAY:
         with contextlib.suppress(OSError):
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--book-charts'], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return kept
+
+
+def unfilled_cards(kept):
+    """The listed books whose cards were kept before cards carried a subtitle: a page opened from one lays out again
+    when its subtitle arrives."""
+    listed = {str(i.get('hardcover')) for found in kept['lists'].values() if isinstance(found, dict)
+              for i in found.get('items') or [] if isinstance(i, dict)}
+    return sorted(int(id) for id in listed if isinstance(kept['books'].get(id), dict) and 'subtitle' not in kept['books'][id])
+
+
+def fill_cards(kept):
+    """Reads again, once, the cards unfilled_cards finds, 50 a call, keeping what the card knew of its readers. A book
+    Hardcover no longer has keeps its card, with no subtitle, so it isn't asked for again."""
+    ids = unfilled_cards(kept)
+    for start in range(0, len(ids), 50):
+        batch = ids[start:start + 50]
+        data = ask_hardcover('query($ids: [Int!]) { books(where: {id: {_in: $ids}}) { ' + HARDCOVER_CARD + ' } }',
+                             {'ids': batch}, wait=60)
+        if data is None:
+            return     # Not answering: tried again on the next day's read.
+        found = {b['id']: b for b in data.get('books') or [] if isinstance(b, dict) and type(b.get('id')) is int}
+        for id in batch:
+            card = kept['books'][str(id)]
+            kept['books'][str(id)] = ({**book_card(kept_book(found[id])), **({'readers': card['readers']} if 'readers' in card else {})}
+                                      if id in found else {**card, 'subtitle': None})
 
 
 def list_range(key, found):
@@ -5934,7 +5962,8 @@ def match_winners(kept, winners):
 
 
 def refresh_book_charts():
-    """Reads each list that is a week old. One at a time, at most once a day."""
+    """Reads each list that is a week old, and any card kept before cards carried a subtitle. One at a time, at most
+    once a day."""
     STATE.mkdir(parents=True, exist_ok=True)
     with open(STATE / 'book-charts.lock', 'w') as lock:
         try:
@@ -5972,6 +6001,9 @@ def refresh_book_charts():
                         years[winner['year']] = (id, book.get('readers') or 0)
                 kept['lists'][key] = {'at': time.time(), 'items': [{'hardcover': id, 'awarded': year}
                                                                    for year, (id, _) in sorted(years.items(), reverse=True)]}
+            save_private(BOOK_CHARTS, kept)
+        if unfilled_cards(kept):
+            fill_cards(kept)
             save_private(BOOK_CHARTS, kept)
 
 
@@ -7991,8 +8023,9 @@ def main():
     if sys.argv[1:] == ['--imdb']:     # imdb_rating() starts this when the ratings file is a day old.
         refresh_imdb()
         return
-    if sys.argv[1:2] == ['--media'] and len(sys.argv) == 3 and sys.argv[2].isdigit():     # Setup's last step.
-        print(json.dumps({row['service']: row['state'] for row in media(int(sys.argv[2]))['media']}))
+    if sys.argv[1:2] == ['--media'] and len(sys.argv) in (3, 4) and sys.argv[2].isdigit():     # Setup's last step.
+        found = media(int(sys.argv[2]), sys.argv[3:] or None)['media']
+        print(json.dumps({row['service']: row['state'] for row in found}))
         sys.stdout.flush()
         os._exit(0)     # Without waiting for a program still held by macOS's question.
     if sys.argv[1:2] == ['--text-subtitles'] and len(sys.argv) == 3 and AN_ID.fullmatch(sys.argv[2]):

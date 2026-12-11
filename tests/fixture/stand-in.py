@@ -13,7 +13,8 @@ named <state>-drop, holding actions with spaces between, fails the next call of 
 connection does, then the next call of the second, and so on;
 =trouble adds the settings warnings and a failed VPN change, a stopped and an unhealthy service, a failing
 and a switched-off indexer and a blocked selector, and only a failed and a cancelled book download; =empty has no
-books in the library; =down has Docker, Prowlarr, Radarr and Audiobookshelf not answering; =changing has a VPN change running. Restart takes a
+books in the library; =down has Docker not answering, so every container's calls fail as the helper's do (downloads,
+the library, requests and books), while Discover's rows still come from the kept copies; =changing has a VPN change running. Restart takes a
 service down and brings it back over about ten seconds.
 MEDIA_MANAGER_FIXTURE_CLEAR=<days> starts with finished downloads cleared that many days after they finish (0, never, by default).
 Play waits a second, as the server does, then streams a test pattern or a tone it makes with ffmpeg, the first time, into the temporary folder; where
@@ -29,7 +30,7 @@ of the file beside the state file named <state>-saves.txt. Every ebook opens as 
 and ratings from Hardcover for every book but the long-titled one, whose bookReviews are made up too (Othello has none;
 =trouble finds Hardcover not answering). A Study in Scarlet and Discover's Dungeon Crawler Carl keep made-up Goodreads reviews too,
 which goodreadsReviews sends and their ratings count as `kept`. A library book whose picture is "library:<id>" gets a
-made-up cover from bookLibraryCover. Books' Discover (bookBrowse, bookChart, bookGenre, bookDetails) answers from bookDiscover.json:
+made-up cover from bookLibraryCover. Books' Discover (bookBrowse, bookChart, bookGenre, bookDetails and bookDetailsAhead) answers from bookDiscover.json:
 Hardcover's trending books, series and genres as it gave them on Dec 8 and the award lists as the helper's weekly read
 matched them, put through the helper's own code, with descriptions written for the tests. Its marks are worked out at
 each call, as the helper's are: The War of the Worlds, made up into the rows in place of a trending book, is In Library,
@@ -65,6 +66,7 @@ MEDIA_MANAGER_STAND_IN_VPN=wireguard makes its VPN the native WireGuard tunnel: 
 and no Gluetun or port-sync among the services.
 MEDIA_MANAGER_STAND_IN_SLOW=<seconds> makes every call but joining wait that long before it answers, as each call takes
 seconds on a phone's slow network. The front door's own ping still answers at once.
+MEDIA_MANAGER_STAND_IN_PLAY_SLOW=<seconds> makes play alone wait that long more, before it starts or refuses.
 """
 import base64
 import concurrent.futures
@@ -106,13 +108,15 @@ NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'do
          'bookDownload': 'bookDownloads', 'bookLibrary': 'books', 'bookLibraryCover': 'books', 'bookPlace': 'books',
          'bookAbout': 'books', 'ebook': 'books', 'readAlong': 'readAlong', 'bookReviews': 'hardcover',
          'goodreadsReviews': 'hardcover',
-         'bookChart': 'hardcover', 'bookGenre': 'hardcover', 'bookDetails': 'hardcover', 'bookFind': 'bookDownloads',
+         'bookChart': 'hardcover', 'bookGenre': 'hardcover', 'bookDetails': 'hardcover', 'bookDetailsAhead': 'hardcover',
+         'bookFind': 'bookDownloads',
          'bookGet': 'bookDownloads', 'bookSyncPlace': 'koreaderSync', 'setBookSyncPlace': 'koreaderSync',
          'bookSyncState': 'koreaderSync'}
 SERVICE_PARTS = {'audiobookshelf': 'books', 'shelfmark': 'bookDownloads', 'gluetun': 'vpn', 'qbittorrent': 'vpn',
                  'port-sync': 'vpn', 'selector': 'selector'}
 WIREGUARD = os.environ.get('MEDIA_MANAGER_STAND_IN_VPN') == 'wireguard'
 SLOW = float(os.environ.get('MEDIA_MANAGER_STAND_IN_SLOW') or 0)
+PLAY_SLOW = float(os.environ.get('MEDIA_MANAGER_STAND_IN_PLAY_SLOW') or 0)
 PART_NAMES = {'books': 'Audiobookshelf', 'bookDownloads': 'Shelfmark', 'vpn': 'a VPN', 'readAlong': 'the read-along aligner',
               'smallerCopies': 'Jellyfin’s ffmpeg', 'selector': 'a media selector', 'hardcover': 'a Hardcover token',
               'koreaderSync': 'a KOReader sync login'}
@@ -863,7 +867,7 @@ def book_browse(state):
             'next': marked(found['next'], state), 'lists': found['lists'], 'genres': list(found['genres'])}
 
 
-CARD = ('hardcover', 'title', 'authors', 'year', 'score', 'votes', 'picture', 'series', 'position', 'count')
+CARD = ('hardcover', 'title', 'subtitle', 'authors', 'year', 'score', 'votes', 'picture', 'series', 'position', 'count')
 
 
 def hardcover_book(id):
@@ -967,6 +971,13 @@ def book_sync_place(state, id):
 
 def answer(state, action, fields):
     chosen = [d for d in state['downloads'] if d['hash'] in fields.get('hashes', [fields.get('hash')])]
+    if MODE == 'down':     # As the helper answers with Docker stopped: each container's calls fail.
+        if action in ('downloads', 'pictures', 'pause', 'resume', 'remove', 'move', 'downloadInfo'):
+            refuse('qBittorrent is not answering.')
+        if action in ('requests', 'request', 'title', 'search'):
+            refuse('Seerr is not answering.')
+        if action in ('books', 'bookSearch', 'bookReleases', 'bookDownload', 'bookFind', 'bookGet'):
+            refuse(f'A service on {NAME} did not answer. If you were changing something, check it before trying again.')
     if action == 'downloads':
         return downloads(state)
     if action == 'pictures':
@@ -1120,7 +1131,7 @@ def answer(state, action, fields):
             refuse('The request has a value that is not allowed. Nothing was changed.')
         return {'genre': fields['genre'], 'page': fields['page'], 'more': False,
                 'books': marked(genres[fields['genre']], state) if fields['page'] == 1 else []}
-    elif action == 'bookDetails':
+    elif action in ('bookDetails', 'bookDetailsAhead'):
         time.sleep(0.4)
         return book_details(state, fields['hardcover'])
     elif action == 'bookFind':
@@ -1179,7 +1190,7 @@ def answer(state, action, fields):
         if MODE == 'idle':
             library['shows'] = []
         if MODE == 'down':
-            library.update(movies=None, errors=['radarr'])
+            library.update(movies=None, shows=None, errors=['radarr', 'sonarr'])
         for kind, number in (('movies', 'tmdbId'), ('shows', 'tvdbId')):
             if library[kind]:
                 library[kind] = [title for title in library[kind] if title[number] not in state.get('deleted', [])]
@@ -1217,6 +1228,7 @@ def answer(state, action, fields):
         time.sleep(0.4)
         return episodes(state, fields['tvdb'])
     elif action == 'play':
+        time.sleep(PLAY_SLOW)
         reply = play(state, fields['what'], fields['id'], fields['fromStart'], fields['audio'])
         if fields['burn'] not in [-1] + [s['index'] for s in reply['subtitles'] if s['burnIn']]:
             refuse('Those subtitles are no longer in this title.')

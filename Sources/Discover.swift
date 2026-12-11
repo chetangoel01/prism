@@ -377,6 +377,26 @@ struct BookRatingsCard<Fill: ShapeStyle>: View {
     }
 }
 
+/// Quiet bars where lines of text will be until they come, each `line` tall after its `tops` spacing: the room the
+/// lines take, without words.
+struct PendingLines: View {
+    let widths: [CGFloat]
+    var tops: [CGFloat] = []
+    var line: CGFloat = 18
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(widths.indices, id: \.self) { i in
+                Capsule().fill(.primary.opacity(0.08))
+                    .frame(maxWidth: widths[i], maxHeight: line * 0.55)
+                    .frame(height: line)
+                    .padding(.top, tops.indices.contains(i) ? tops[i] : 0)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// Hardcover's and Goodreads' marks, ★ scores and how many rated the book, under its facts, either alone where only it
 /// has a score: a click on Hardcover's opens its reviews, on Goodreads' the reviews the server keeps, else its page in
 /// the browser.
@@ -774,6 +794,8 @@ extension Discovery {
         let book: BookCard
         let format: BookFormat
         var key: String { "\(book.hardcover)-\(format.rawValue)" }
+        /// The same book and format, however much of the book each card knows (a row's card against its page's).
+        static func == (one: Get, other: Get) -> Bool { one.key == other.key }
     }
 
     /// The one waiting out its seconds.

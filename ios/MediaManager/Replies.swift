@@ -266,6 +266,8 @@ nonisolated struct Playable: Hashable {
     static func movie(_ tmdb: Int, picture: String? = nil) -> Playable { Playable(kind: .movie, id: String(tmdb), picture: picture) }
     static func episode(_ id: String, picture: String? = nil) -> Playable { Playable(kind: .episode, id: id, picture: picture) }
     static func book(_ id: String, picture: String? = nil) -> Playable { Playable(kind: .book, id: id, picture: picture) }
+    /// Whichever episode of the show with this picture plays, for its Play's spinner before the episode is known.
+    static func show(picture: String?) -> Playable { Playable(kind: .episode, id: "", picture: picture) }
 }
 
 /// Where the person is in a movie or an episode, as Jellyfin keeps it.

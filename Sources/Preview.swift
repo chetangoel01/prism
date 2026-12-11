@@ -5,7 +5,9 @@ import SwiftUI
 /// What tests/screens.py asks the window to show, so each state can be photographed without a click.
 /// MEDIA_MANAGER_SCREEN names a screen. MEDIA_MANAGER_STATE holds words such as "select:2",
 /// "search:dune", "open:1", "size:940x480", "look:dark" and "click:300,200"; each screen reads the ones
-/// it knows.
+/// it knows. tests/setup-screens.py's: "setup:install" opens the Setup window on that page (chooser, questions,
+/// commands or install), "going:0" has the run's job gone, "brew:missing" a Mac without Homebrew, "details:1" Show
+/// Details open and "setupheight:880" the window that tall; the events come from MEDIA_MANAGER_SETUP_STATE (Setup).
 enum Preview {
     private static let environment = ProcessInfo.processInfo.environment
     private static let words = (environment["MEDIA_MANAGER_STATE"] ?? "").split(separator: " ")
@@ -133,9 +135,14 @@ enum Preview {
         print(window.windowNumber)
         fflush(stdout)
         if word("motion") != nil { timeMainThread() }
-        // "menu:1" prints the menu bar item's menu, as the system holds it, four seconds in. "menu:open" then opens it.
+        // "menu:1" prints the menu bar item's menu, as the system holds it, four seconds in, and where the item is on
+        // screen, as `screencapture -R` takes it (tests/setup-screens.py). "menu:open" then opens it.
         if word("menu") != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                if let frame = statusItem?.button?.window?.frame, let screen = NSScreen.screens.first {
+                    let top = max(0, Int(screen.frame.maxY - frame.maxY))
+                    print("status-frame", "\(Int(frame.minX)),\(top),\(Int(frame.width)),\(Int(frame.height))")
+                }
                 printMenu()
                 if word("menu") == "open" { openMenu() }
             }
@@ -166,6 +173,21 @@ enum Preview {
                     let menu = NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.items.contains { $0.title == click.dropFirst(3) } }
                     if let menu, let item = menu.items.firstIndex(where: { $0.title == click.dropFirst(3) }) { menu.performActionForItem(at: item) }
                     return
+                }
+                // With "setup:…", the click goes to the Setup window, which opens after this one (tests/vm.py prism).
+                // Its buttons follow the pointer until it lets go, as the tabs do, so the window is made key and the
+                // letting go waits in the queue before the press is sent.
+                if word("setup") != nil,
+                   let setup = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("setup") == true }) {
+                    setup.makeKeyAndOrderFront(nil)
+                    let place = NSPoint(x: point[0], y: setup.frame.height - point[1]), number = setup.windowNumber
+                    func event(_ type: NSEvent.EventType) -> NSEvent? {
+                        NSEvent.mouseEvent(with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: number, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                    }
+                    guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return }
+                    NSApp.postEvent(up, atStart: false)
+                    return setup.sendEvent(down)
                 }
                 let place = NSPoint(x: point[0], y: window.frame.height - point[1])
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {

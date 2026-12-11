@@ -179,7 +179,11 @@ struct PadChart: View {
                 }
                 .padding(.horizontal, PadLook.page)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 380), spacing: 28, alignment: .top)], spacing: 4) {
-                    ForEach(shown, id: \.self) { PadChartRow(title: $0) }
+                    if model.chart == nil, model.failure == nil {
+                        ForEach(0..<10, id: \.self) { _ in ChartRowPlaceholder(rank: 40, poster: 56, spacing: 14).padding(.horizontal, 10) }
+                    } else {
+                        ForEach(shown, id: \.self) { PadChartRow(title: $0) }
+                    }
                 }
                 .padding(.horizontal, PadLook.page - 10)     // The rows' own inset, for the pointer's highlight.
             }
@@ -187,15 +191,12 @@ struct PadChart: View {
         }
         .scrollPosition($position)
         .overlay {
-            if model.chart == nil {
-                if let failure = model.failure {
-                    EmptyScreen(title: "Couldn’t Load This List", symbol: "exclamationmark.triangle", message: failure,
-                                action: ("Try Again", { Task { await model.load() } }))
-                } else {
-                    ProgressView()
-                }
+            if model.chart == nil, let failure = model.failure {
+                EmptyScreen(title: "Couldn’t Load This List", symbol: "exclamationmark.triangle", message: failure,
+                            action: ("Try Again", { Task { await model.load() } }))
             }
         }
+        .animation(.easeOut(duration: 0.2), value: model.chart == nil)
         .overlay(alignment: .bottom) { QuickRequestBar() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

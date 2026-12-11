@@ -105,8 +105,8 @@ import Foundation
     }
 
     /// Reads pages' answers ahead, four at a time, so a page opens filled in (`peek`) rather than what it shows arriving
-    /// after it: the first books on Books' Discover (`bookDetails`, by `hardcover`) and Discover's top lists (`chart`, by
-    /// `list`), with the first posters of each list. Not in Low Data Mode.
+    /// after it: the first books on Books' Discover, its top lists and genres (`bookDetails`, by `hardcover`) and
+    /// Discover's top lists (`chart`, by `list`), with the first posters of each list. Not in Low Data Mode.
     func readAhead<ID: Hashable & Sendable>(_ action: String, _ field: String, _ ids: [ID]) {
         guard Self.forPages.contains(action), !Reach.shared.isFrugal else { return }
         var seen = Set<ID>()

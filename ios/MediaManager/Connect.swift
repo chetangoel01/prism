@@ -112,6 +112,14 @@ private struct FindScreen: View {
             if !nearby.servers.isEmpty {
                 NearbyList(servers: nearby.servers) { Connection.shared.pick($0.url, name: $0.name) }.padding(.top, 28)
             }
+            // The server can only be a Mac or a Linux computer, so the phone points there. README's own address, which
+            // local/scan.sh allows.
+            Text("No server yet? Prism on a Mac sets one up, or [one line in Terminal](https://github.com/chetangoel01/prism/blob/main/README.md#a-server-of-your-own) on a Mac or a Linux computer.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 360)
+                .padding(.top, 20)
         } actions: {
             if let scan {
                 Button(action: scan) { Label("Scan Code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity) }

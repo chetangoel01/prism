@@ -79,7 +79,7 @@ struct ServiceSections: View {
             if let status {
                 Section("Services") {
                     summary(status)
-                    if let failure, store.failure == nil { Warning(text: failure) }
+                    if let failure, store.server == .answering { Warning(text: failure) }
                     ForEach(status.services) { row($0, docker: status.docker).id($0.id) }
                 }
                 Section("Indexers") {
@@ -123,7 +123,7 @@ struct ServiceSections: View {
         let stopped = status.services.contains { $0.running == false && $0.problem != nil }
         let (symbol, tint, title): (String, Color, String) =
             status.stackOff ? ("power.circle.fill", .secondary, "Media Stack Is Off")
-            : !status.docker ? ("xmark.octagon.fill", .red, "Docker Isn’t Answering")
+            : !status.docker ? ("xmark.octagon.fill", .red, ServerState.dockerDown.title)
             : names.isEmpty ? ("checkmark.circle.fill", .green, "All Running")
             : ("exclamationmark.triangle.fill", stopped ? .red : .orange,
                names.count == 1 ? "1 Needs Attention" : "\(names.count) Need Attention")

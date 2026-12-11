@@ -73,6 +73,7 @@ struct PadDiscover: View {
             .navigationDestination(for: ChartSummary.self) { PadChart(summary: $0).serverItem() }
         }
         .environment(\.openTitle) { path.append($0) }
+        .pageHistory($path)
     }
 
     /// Something deliberate whenever there are no posters to show.
@@ -82,7 +83,7 @@ struct PadDiscover: View {
                         message: "Search and requests come back when \(Helper.serverName) can be reached.")
         } else if requests.list == nil, discovery == nil {
             if let failure = requests.failure {
-                EmptyScreen(title: "\(Helper.serverName) Isn’t Answering", symbol: "wifi.exclamationmark", message: failure,
+                EmptyScreen(title: store.server.title, symbol: "wifi.exclamationmark", message: failure,
                             action: ("Try Again", { Task { await requests.load() } }))
             } else {
                 ProgressView()

@@ -155,6 +155,8 @@ struct GlassButton: ButtonStyle {
 /// The white circle in the middle of a poster or a card under the pointer: Play in the library, + in Discover.
 struct HoverCircle: View {
     let title, symbol: String
+    /// What it plays, for its spinner while that starts.
+    var playable: Playable?
     let action: () -> Void
 
     var body: some View {
@@ -162,14 +164,28 @@ struct HoverCircle: View {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(.black)
+                .waitsToPlay(playable)
                 .frame(width: 46, height: 46)
                 .background(.white, in: .circle)
                 .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
                 .contentShape(.circle)
         }
         .buttonStyle(Pressable())
+        .disabled(playable != nil && Player.shared.isBusy(besides: playable))
         .help(title)
         .accessibilityLabel(title)
+    }
+}
+
+extension View {
+    /// A Play button's label while the server is asked to start `playable`: the system's spinner in its place, at the
+    /// same size, on the button's white. The player opens once the server answers (`Player.play`); meanwhile the
+    /// other Play buttons are `.disabled(Player.shared.isBusy(besides:))`.
+    func waitsToPlay(_ playable: Playable?) -> some View {
+        let isWaiting = Player.shared.isWaiting(for: playable)
+        return opacity(isWaiting ? 0 : 1).overlay {
+            if isWaiting { ProgressView().controlSize(.small).environment(\.colorScheme, .light) }
+        }
     }
 }
 
@@ -686,8 +702,10 @@ struct StatusBanner: View {
 
     private var lines: [String] {
         if let failure = store.failure {
-            let age = store.updated.map { " This list is from \($0.formatted(date: .omitted, time: .standard))." }
-            return [failure + (showsListAge ? age ?? "" : "")]
+            let age = showsListAge ? store.updated.map { "This list is from \($0.formatted(date: .omitted, time: .standard))." } : nil
+            // Docker stopped: its title, and the list's age on a line of its own.
+            if store.server == .dockerDown { return [store.server.title] + [age].compactMap(\.self) }
+            return [failure + (age.map { " " + $0 } ?? "")]
         }
         return store.list?.warnings ?? []
     }
@@ -790,9 +808,11 @@ struct Arriving: ViewModifier {
     @State private var opacity = 1.0
     @State private var x = 0.0
 
-    init(arrival: Arrival) {
+    /// `isNew`: built by this arrival, in the same pass (a page pushed, a screen opened the first time), so it starts from
+    /// its start and arrives as it appears.
+    init(arrival: Arrival, isNew: Bool = false) {
         self.arrival = arrival
-        _seen = State(initialValue: arrival)
+        _seen = State(initialValue: isNew ? Arrival(number: -1) : arrival)
     }
 
     func body(content: Content) -> some View {
@@ -800,20 +820,25 @@ struct Arriving: ViewModifier {
         content
             .opacity(fresh ? startOpacity(arrival) : opacity)
             .offset(x: fresh ? startX(arrival) : x)
-            .onChange(of: arrival) { _, now in
-                var still = Transaction()
-                still.disablesAnimations = true
-                withTransaction(still) {
-                    (opacity, x, seen) = (startOpacity(now), startX(now), now)
-                }
-                // The next turn of the main run loop, after this pass and its frame.
-                DispatchQueue.main.async {
-                    guard seen == now else { return }     // Another arrival came first, and starts its own.
-                    let fade = now.way == .tab ? 0.18 : 0.24
-                    withAnimation(.smooth(duration: fade)) { opacity = 1 }
-                    withAnimation(.smooth(duration: 0.32)) { x = 0 }
-                }
-            }
+            .onChange(of: arrival) { _, now in start(now) }
+            .onAppear { if arrival != seen { start(arrival) } }
+    }
+
+    private func start(_ now: Arrival) {
+        var still = Transaction()
+        still.disablesAnimations = true
+        // A screen going off show (number -1) is left at rest.
+        withTransaction(still) {
+            (opacity, x, seen) = now.number < 0 ? (1, 0, now) : (startOpacity(now), startX(now), now)
+        }
+        guard now.number >= 0 else { return }
+        // The next turn of the main run loop, after this pass and its frame.
+        DispatchQueue.main.async {
+            guard seen == now else { return }     // Another arrival came first, and starts its own.
+            let fade = now.way == .tab ? 0.18 : 0.24
+            withAnimation(.smooth(duration: fade)) { opacity = 1 }
+            withAnimation(.smooth(duration: 0.32)) { x = 0 }
+        }
     }
 
     private func startOpacity(_ arrival: Arrival) -> Double { arrival.way == .tab ? 0.35 : 0.2 }
@@ -821,4 +846,14 @@ struct Arriving: ViewModifier {
     private func startX(_ arrival: Arrival) -> Double {
         reduceMotion ? 0 : arrival.way == .forward ? 44 : arrival.way == .back ? -44 : 0
     }
+}
+
+extension View {
+    /// A page on the window's stack: it slides in as it comes, as `Arriving` brings the screen on show.
+    func arrivesAsPage() -> some View { modifier(ArrivingPage()) }
+}
+
+private struct ArrivingPage: ViewModifier {
+    @Environment(Store.self) private var store
+    func body(content: Content) -> some View { content.modifier(Arriving(arrival: store.arrival, isNew: true)) }
 }

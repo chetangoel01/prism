@@ -353,12 +353,15 @@ struct BooksView: View {
         .findable($query, prompt: showing == .discover ? "Search every book" : "Find a book") { Task { await search() } }
         .onChange(of: showing) { listID += 1 }
         .navigationDestination(for: BookPlace.self) { page in
-            switch page {
-            case .book(let card): BookToGetPage(card: card)
-            case .chart(let list): BookChartPage(summary: list)
-            case .genre(let genre): BookGenrePage(genre: genre)
-            case .genres(let genres): BookGenresPage(genres: genres)
+            Group {
+                switch page {
+                case .book(let card): BookToGetPage(card: card)
+                case .chart(let list): BookChartPage(summary: list)
+                case .genre(let genre): BookGenrePage(genre: genre)
+                case .genres(let genres): BookGenresPage(genres: genres)
+                }
             }
+            .arrivesAsPage()
         }
         .onChange(of: query) {
             if query.isEmpty, results != nil {
@@ -435,7 +438,7 @@ struct BooksView: View {
                                note: book.audiobook.map(Downloaded.shared.left) ?? "") {
                         EmptyView()
                     } actions: {
-                        HoverCircle(title: "Resume", symbol: "play.fill") { listen(book) }
+                        HoverCircle(title: "Resume", symbol: "play.fill", playable: book.audiobook.map { .book($0.item) }) { listen(book) }
                     }
                 }
                 .buttonStyle(Pressable())
@@ -485,7 +488,7 @@ struct BooksView: View {
                             EmptyView()
                         } actions: {
                             if book.audiobook != nil {
-                                HoverCircle(title: "Listen", symbol: "play.fill") { listen(book) }
+                                HoverCircle(title: "Listen", symbol: "play.fill", playable: book.audiobook.map { .book($0.item) }) { listen(book) }
                             } else {
                                 HoverCircle(title: "Read", symbol: "book.fill") { read(book) }
                             }
@@ -539,7 +542,7 @@ struct BooksView: View {
 
     /// The banner above already says when the server is not answering. Discover's own, once it has rows to show.
     private var failures: [String] {
-        guard store.failure == nil, Reach.shared.isOnline else { return [] }
+        guard store.server == .answering else { return [] }
         let discover = showing == .discover && discovery.browse != nil ? discovery.failure : nil
         return [searchFailure, libraryFailed ? nil : libraryFailure, tasksFailure, discover].compactMap(\.self)
             .reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
@@ -619,8 +622,7 @@ struct BooksView: View {
 
     private func listen(_ book: BookLibrary.Book) {
         guard let audio = book.audiobook else { return }
-        openWindow(id: "player")
-        Task { await Player.shared.play(.book(audio.item, picture: book.picture), fromStart: false) }
+        Task { await Player.shared.play(.book(audio.item, picture: book.picture), fromStart: false, opening: openWindow) }
     }
 
     private func read(_ book: BookLibrary.Book) {
@@ -936,8 +938,10 @@ struct BookTitlePage: View {
             let resumeAt = Downloaded.shared.resumeAt(audio)
             Button { listen(book, fromStart: false) } label: {
                 PlayLabel(title: resumeAt == nil ? "Listen" : "Resume", left: resumeAt == nil ? "" : Downloaded.shared.left(audio))
+                    .waitsToPlay(.book(audio.item))
             }
             .buttonStyle(PrimaryButton())
+            .disabled(Player.shared.isBusy(besides: .book(audio.item)))
         } else if Downloaded.shared.canRead(book) {
             Button { read(book) } label: { Label("Read", systemImage: "book.fill") }
                 .buttonStyle(PrimaryButton())
@@ -1002,8 +1006,7 @@ struct BookTitlePage: View {
     /// From where the person left it, the start, or a chapter's start.
     private func listen(_ book: BookLibrary.Book, fromStart: Bool = false, from position: Double? = nil) {
         guard let audio = book.audiobook else { return }
-        openWindow(id: "player")
-        Task { await Player.shared.play(.book(audio.item, picture: book.picture), fromStart: fromStart, at: position) }
+        Task { await Player.shared.play(.book(audio.item, picture: book.picture), fromStart: fromStart, at: position, opening: openWindow) }
     }
 
     /// The ebook at the sentence the person is at in the audiobook, which plays on from there under the text. One

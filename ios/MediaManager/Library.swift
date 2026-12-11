@@ -439,8 +439,10 @@ struct PlayButton: View {
                 Label(resumeAt == nil ? ["Play", name].filter { !$0.isEmpty }.joined(separator: " ")
                                       : ["Resume", name].filter { !$0.isEmpty }.joined(separator: " "),
                       systemImage: "play.fill")
+                .waitsToPlay(playable, tint: Color(.systemBackground))
             }
             .buttonStyle(MainButtonStyle())
+            .disabled(Player.shared.isBusy(besides: playable))
             .contextMenu {
                 if resumeAt != nil {
                     Button("Play from Beginning", systemImage: "arrow.counterclockwise") {
@@ -721,6 +723,7 @@ private struct EpisodeRow: View {
             }
             .contentShape(.rect)
         }
+        .waitsToPlay(over: .episode(episode.id))
         .buttonStyle(.plain)
         .accessibilityHint("Plays this episode")
     }

@@ -184,14 +184,19 @@ struct ChartPage: View {
                     }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 380), spacing: 28, alignment: .top)], spacing: 4) {
-                    ForEach(shown, id: \.self) { ChartRow(title: $0, choose: choose) }
+                    if model.chart == nil, model.failure == nil {
+                        ForEach(0..<10, id: \.self) { _ in ChartRowPlaceholder() }
+                    } else {
+                        ForEach(shown, id: \.self) { ChartRow(title: $0, choose: choose) }
+                    }
                 }
             }
             .padding(Look.page)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollPosition($position)
-        .overlay { if model.chart == nil { Placeholder(isLoading: true, failure: model.failure) } }
+        .overlay { if model.chart == nil, model.failure != nil { Placeholder(isLoading: false, failure: model.failure) } }
+        .animation(Motion.appear, value: model.chart == nil)
         .overlay(alignment: .bottom) { QuickRequestBar() }
         .navigationTitle(model.summary.name)
         .animation(Motion.layout, value: hidesOwned)
@@ -215,6 +220,21 @@ struct ChartPage: View {
         case "sheet": choose(title)
         default: break
         }
+    }
+}
+
+/// A top list's row while the list comes, in the row's own shape: its place's width, its poster and two lines.
+private struct ChartRowPlaceholder: View {
+    var body: some View {
+        HStack(spacing: 14) {
+            Color.clear.frame(width: 40, height: 1)
+            RoundedRectangle(cornerRadius: Picture.radius(56), style: .continuous).fill(.quaternary).frame(width: 56, height: 84)
+            PendingLines(widths: [180, 60], tops: [0, 3], line: 18)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .accessibilityHidden(true)
     }
 }
 

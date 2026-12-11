@@ -25,9 +25,12 @@ What is in this repository:
 
 The window has no sidebar. Its screens are tabs in the middle of the toolbar: Home, Discover, Movies, TV Shows, Books
 and Downloads (⌘1–⌘6). A page opened from a screen (a title, a book, a person, Explore, a top list) slides in over it,
-and Back (or ⌘[) returns. The round search button on the right of the toolbar (⌘F) searches the screen on show. Beside
-it, the server's capsule says how fast the server is downloading, Idle, or Offline when it isn't answering, with an
-amber dot while something needs attention. A click opens its popover: download and upload speeds with a graph of the
+and Back returns, as in Safari: ⌘[, the mouse's back button or a swipe to the right with two fingers on the trackpad
+(as System Settings' "Swipe between pages" says; over a row of posters the row scrolls to its end first). Forward (⌘],
+the mouse's forward button, a swipe to the left) opens again the pages gone back from, until another page or screen is
+opened. With the reader in front, ⌘[ and ⌘] turn its chapters instead. The round search button on the right of the toolbar (⌘F) searches the screen on show. Beside
+it, the server's capsule says how fast the server is downloading, Idle, Offline when it isn't answering, or Docker
+Stopped when the server answers but its containers can't, with an amber dot while something needs attention. A click opens its popover: download and upload speeds with a graph of the
 last ten minutes, the speed limit, the VPN's country, the media drive's free space, anything that needs attention, and
 Server Details. The window follows the Mac's light or dark appearance.
 
@@ -60,7 +63,8 @@ Server Details. The window follows the Mac's light or dark appearance.
   A download that didn't import says why, with Search Again, which drops that copy and looks for another. On This Mac
   lists the movies, episodes and books kept on this Mac, and the finished downloads the server still lists are folded
   away at the foot.
-- **The player** is a window of its own. A movie or episode plays with Apple's controls, a picture of the title above
+- **The player** is a window of its own, opened once the server starts the stream, with a spinner on the Play pressed
+  until then (a Play the server refuses says why where it was pressed, on iPhone and iPad too). A movie or episode plays with Apple's controls, a picture of the title above
   the timeline, and Chapters, Audio, Subtitles and Quality menus. Audio starts in the title's original language unless
   Settings asks for another, and subtitles come on by themselves when the audio isn't in your language, and again when
   you choose another audio, unless you picked subtitles. With Jellyfin's Intro Skipper plugin, Skip Intro and Skip Recap
@@ -83,11 +87,13 @@ Server Details. The window follows the Mac's light or dark appearance.
 ### The menu bar item
 
 The menu bar item shows the download speed while something is downloading, an exclamation mark while something needs
-attention, and a dotted circle while the server isn't answering. Its menu starts with any device asking to connect
+attention or the downloads can't be read, and a dotted circle while the server isn't answering. Its menu starts with any device asking to connect
 (Allow and Don't Allow), then what needs attention and what is downloading, with Pause or Resume under each, the speed
 limit, Open Prism, Settings… and Quit. While it is on, closing the window leaves the app running there; with it off,
-closing the window quits the app. Open at Login (in Settings → General) is offered only to a copy in an `Applications`
-folder.
+closing the window quits the app. While Prism is setting up a server on its Mac (see
+[A server of your own](#a-server-of-your-own)), the item is on show even when turned off: it shows a server symbol and
+how far setup has got, and its menu starts with Setting up and the server's name, Show Setup and Stop Setup. Open at
+Login (in Settings → General) is offered only to a copy in an `Applications` folder.
 
 ### The iPhone and iPad app
 
@@ -95,6 +101,7 @@ The app in `ios/` is laid out as Apple's TV and Books apps. On an iPhone its tab
 Shows), Books, Downloads and Discover, which is also the search tab, with Settings behind Home's gear. An iPad at full
 width has the Mac's tabs in iPadOS's floating tab bar, the server's button at the end of each toolbar (the same popover
 as the Mac's capsule), and the Mac's pages: Home, Discover, the walls of posters, title and book pages, and Downloads.
+With a keyboard, ⌘[ and ⌘] go back and forward through the tab's pages, as on the Mac.
 Narrower than that, in Slide Over or a narrow Split View, it has the iPhone's layout.
 
 Movies and episodes play in Apple's own player, with Picture in Picture, AirPlay and its subtitle menu. They download to
@@ -129,7 +136,8 @@ To answer quickly, the helper keeps what comes from the internet or takes a whil
 Discover's rows, the genres, each title's ratings, the movies' logos and the book library. A screen asks for everything
 it opens with in one `screen` request, and the front door has the helper read ahead every ten minutes. Pages open filled
 in too: after a screen's reply the app asks `abouts` for the ratings the helper read ahead for the library and
-Discover's rows, and a Discover title's sheet opens with its Request button's state and its seasons in place. The
+Discover's rows, a Discover title's sheet opens with its Request button's state and its seasons in place, and a book
+from Books' Discover opens with its title, subtitle and author in place, as each card carries its subtitle. The
 library, the downloads and the episodes are always read live. Ratings come from Seerr (IMDb and Rotten Tomatoes for
 movies), IMDb's daily ratings file (for shows), and Letterboxd's page for each film; the top lists are read in the
 background at most once a day. Pictures come from `image.tmdb.org`, `artworks.thetvdb.com` and `covers.openlibrary.org`,
@@ -258,13 +266,20 @@ running Linux, in one line:
 curl -fsSL https://raw.githubusercontent.com/chetangoel01/prism/main/setup.sh | sh
 ```
 
-or, from a copy of this repository, `sh setup.sh`.
+or, from a copy of this repository, `sh setup.sh`. On a Mac, Prism can run it for you: Make This Mac the Server, under
+Connect, opens Prism's setup window. **Set It Up for Me** asks the same three questions there and runs setup with no
+Terminal (see [How Prism's setup window runs setup](#how-prisms-setup-window-runs-setup)); **Show Me the Commands**
+gives the line above, and the window ticks off each step as setup goes. Either way the window can be closed: setup keeps
+going, and the menu bar item shows it. A run that stopped or failed opens the window again at Prism's next launch, with
+Carry On or Try Again.
 
 It is safe to run again: a run that stopped carries on where it left off, and a run on a working server keeps its
 password, keys and settings and changes only what changed.
 
-- **What it needs first.** About 10 GB free, with your media on top. On a Mac, Homebrew; setup installs Homebrew's
-  Python, Tailscale and the rest itself, and asks for the Mac's password once, for Tailscale and the VPN. On Linux:
+- **What it needs first.** About 10 GB free, with your media on top. On a Mac, Homebrew, unless Prism's setup window
+  runs setup, which installs Apple's command line tools and Homebrew too; setup installs Homebrew's Python, Tailscale
+  and the rest itself, and asks for the Mac's password once, only when something needs root (Tailscale's service and the
+  VPN, and from Prism the command line tools and Homebrew). On Linux:
   Python 3.10 or later, Docker Engine that you can use without sudo (in the `docker` group, after logging in again), and
   Tailscale signed in (`sudo tailscale up --operator=<you>`). `setup.sh` names each one that is missing and where its
   install is. Compose comes with the server's image, so Docker Engine alone is enough, and setup never needs sudo on
@@ -307,15 +322,55 @@ password, keys and settings and changes only what changed.
 
 - **The password.** One password signs in as admin to every service's web page. Setup shows it once, at the end, and
   keeps it in your login Keychain as "Media Manager" on a Mac, or in `~/media-server/password` (mode 600) on Linux.
+  Prism's setup window never writes it to the log: its last page shows it from the Keychain.
 - **What is left to do.** Add an indexer in Prowlarr at http://127.0.0.1:9696, so Radarr and Sonarr can find what you
   request. That address is the server's own; on a Linux server without a screen, reach it from another computer with
   `ssh -L 9696:127.0.0.1:9696 <server>`, then open http://127.0.0.1:9696 there. Then pair your iPhone with the code
-  setup shows last (see [Connecting](#connecting)).
+  setup shows last (see [Connecting](#connecting)). Prism's setup window ends on a page with these, a pairing code that
+  renews itself, and automatic login when it's off.
 - **Updates.** On a Mac, a weekly LaunchAgent (`setup.py --update`) moves Radarr, Sonarr and Prowlarr to their newest
   releases within the major version setup installed, and Bazarr within its minor version. On Linux the images are pinned
   and move only when setup is updated and run again.
 
 The optional parts in [Optional parts](#optional-parts) that setup doesn't install are added to `settings.json` by hand.
+
+### How Prism's setup window runs setup
+
+Set Up writes the answers to `~/media-server/state/setup-answers.json` (mode 600): `media`, the folder's full path,
+`name`, and `vpn`, the path of the app's copy of the WireGuard file, `~/media-server/state/setup-vpn.conf` (mode 600,
+deleted once the tunnel has its own), or null. The app makes `movies`, `shows`, `books` and `downloads` in the folder,
+so setup never touches it and macOS asks only about the programs that use it. It copies its own `setup.sh` and `server/`
+to `~/media-server/source`, so an update to the app can't change them mid-run, and starts
+`sh ~/media-server/source/setup.sh --answers <answers file>` as the LaunchAgent `local.media-manager.setup`, loaded
+with `launchctl bootstrap` from `~/media-server/state/setup-agent.plist`, so it never runs at login; its output goes to
+setup's log.
+
+`setup.sh --answers` checks the Mac, the free space, setup's ports and any Jellyfin it didn't install, then does
+everything that needs root in one step, `server/as-root.sh`, through macOS's own password dialog, which names what
+needs it this time. Root copies `as-root.sh`, `install-vpn.sh` and `vpn.py` into a folder only it can change and runs
+them only once each matches the SHA-256 that `build.sh` put in the app's signed `Info.plist` (`SetupRootSHA256`),
+passed in the job's `MEDIA_MANAGER_ROOT_SHA256`. Homebrew comes from its `.pkg`, installed only when
+`pkgutil --check-signature` names Homebrew's Developer ID. Tailscale's service runs as root with you as its operator,
+so the sign-in and `tailscale serve` that follow need no root. Then setup.sh becomes `setup.py --answers`, which takes
+the answers from the file and asks nothing. Stop sends SIGINT to setup.py; Carry On starts the job again with the same
+answers.
+
+Both ways, from Prism and in Terminal, setup writes its progress to `~/media-server/state/setup-progress.jsonl`, which
+the window follows: setup.sh starts the file at each run, and `as-root.sh` and setup.py append to it. Each line is one
+JSON event:
+
+- `t`, `step`, `state` (running, done, skipped, asking, failed or stopped) and `detail`, a sentence; `error` on a
+  failure.
+- From setup.py, `progress` (0 to 1) and `left` (seconds), from each step's time on a base Mac.
+- By step: `run` carries the run's `mode` (`app` or `terminal`) and `pid`, setup.py's own once it starts, which Stop
+  signals; `tailscale` asking carries the sign-in's `link`; `allow.<program>` (helper, jellyfin, radarr, sonarr,
+  qbittorrent, audiobookshelf, bazarr) carries `listed`, the program as macOS names it, and `pane`, its Files & Folders
+  setting, or one `allow` skipped stands for them all when the folder is on this Mac's own disk outside Documents,
+  Desktop and Downloads; `ready` carries the server's `name` and `todo`: `indexer` (with `url`), `vpn`, `autologin`
+  and `password`.
+- The other steps are `checks`, `questions`, `password`, `clt`, `homebrew`, `vpn`, `jellyfin`, `radarr`, `sonarr`,
+  `prowlarr`, `bazarr`, `seerr`, `audiobookshelf`, `qbittorrent` and `frontdoor`. A run ends with `run` done, failed or
+  stopped; one with no end whose process is gone stopped with its Terminal or the Mac. `setup.py --update` writes none.
 
 ### The front door's own ssh key
 
@@ -375,6 +430,8 @@ Server:
 - **Scan Code** reads a pairing code's QR code, and the Camera app opens its link too.
 - **Enter Address** takes the server's tailnet address and port 4172, which needs no name lookup, or its ts.net name,
   which needs Tailscale's DNS on the device and HTTPS certificates on the tailnet.
+
+Under them, one line says how to get a server: Prism on a Mac, or [setup's one line](#a-server-of-your-own).
 
 A server picked opens Connect: its name and owner, its newest posters, and Connect, which asks to join and shows a
 4-digit number until another device answers. Allow it on any device already connected (or on the server Mac, in Settings
@@ -443,10 +500,14 @@ name the numbers they check.
 tests/preview.sh
 ```
 
-This opens the built app on the stand-in. `tests/preview.sh idle` (every download finished, every request fulfilled, no
-shows in the library), `warning`, `offline`, `trouble` (settings warnings, a failed VPN change, services and indexers
-that need attention, failed book downloads, Hardcover not answering, and playing refused), `changing` (a VPN change
-running), `down` (Docker, Prowlarr, Radarr and Audiobookshelf not answering) and `empty` (no books) show those states.
+This opens the built app on the stand-in. `tests/setup-screens.py` photographs Prism's setup window in each state, light
+and dark, into `results/setup-screens/`, from made-up progress events in a folder of its own: in that mode the app never
+starts, stops or copies anything. With `MEDIA_MANAGER_SETUP_HEIGHT=640` it takes them in a window that short, as a 1024
+by 768 screen leaves it, where each page's buttons must still show. `tests/preview.sh idle` (every download finished,
+every request fulfilled, no shows in the library), `warning`, `offline`, `trouble` (settings warnings, a failed VPN
+change, services and indexers that need attention, failed book downloads, Hardcover not answering, and playing refused),
+`changing` (a VPN change running), `down` (Docker not running: downloads, the library, requests and books fail as the
+helper's do, while the server answers) and `empty` (no books) show those states.
 
 ### The helper and the front door
 
@@ -471,7 +532,7 @@ running), `down` (Docker, Prowlarr, Radarr and Audiobookshelf not answering) and
 - `tests/book-discover.py` checks Books' Discover against a fake Hardcover, Shelfmark and Wikidata: the copy Get sends
   (other volumes, packs, languages, formats and listed zeros must lose), a book already on its way, one card per series,
   Next in Your Series, the top lists' winners (joint winners, pen names, another author's book of the same title),
-  genres, and that no token or password shows. It takes about four minutes, as Wikidata is asked a minute apart.
+  genres, each card's subtitle (null when it has none), and that no token or password shows. It takes about four minutes, as Wikidata is asked a minute apart.
 - `tests/text-subtitles.py` checks picture-based subtitles read into text, with no server (it needs Xcode's Swift
   compiler and Jellyfin's ffmpeg): it draws made-up lines as a DVD's VobSub and a Blu-ray's PGS, and checks the helper's
   decoder and Vision reader give each line's text and timing to the millisecond. Against a made-up Jellyfin it checks
@@ -532,12 +593,22 @@ tests/vm.py docker [CONFIG]    # setup.sh on a clean Ubuntu 24.04, the Docker in
 tests/vm.py drive              # whether programs launchd starts can read and write the media
 tests/vm.py vpn CONFIG         # the native VPN tunnel
 tests/vm.py tailscale          # setup with the real Tailscale, up to its sign-in link
+tests/vm.py app                # setup as Prism's setup window runs it, media in Documents
+MACOS=27 tests/vm.py prism [CONFIG]  # Set Up pressed in the built Prism itself, which needs macOS 27
 ```
 
 `setup` and `docker` serve this checkout inside the VM and run setup as a person would, with a stand-in for Tailscale
 (`tests/fixture/tailscale`). They check that every service's web page takes the password and refuses a wrong one, that
 the helper and the front door answer and a phone pairs, that Audiobookshelf finds a book, that running setup again
-changes nothing, and that everything answers after a restart. `MACOS=26 tests/vm.py setup` runs on macOS 26. CONFIG is a
+changes nothing, and that everything answers after a restart. Before the restart, `setup` also runs setup as Prism's
+setup window does, `setup.sh --answers` as the app's LaunchAgent, with root's copies checked against hashes made from
+this checkout: a changed `as-root.sh` runs nothing as root, the root step runs, Stop stops it, and Carry On ends in
+ready. The progress file's events are checked in each mode's order. The clone's authorizationdb gives the admin right
+without the password dialog, so the root step runs with nobody at the VM; `vm.py` refuses that change anywhere but a
+clone it made. `app` runs the setup window's run on a clean macOS with the media in Documents, so each program has its
+own allow events. `prism` runs the real app, `build/Prism.app`, in a clean macOS 27 VM: the answers file fills its
+questions, its click word presses Set Up, and the run ends at ready with the app asking this Mac's helper for a pairing
+code. `MACOS=26 tests/vm.py setup` runs on macOS 26. CONFIG is a
 Proton VPN WireGuard config with port forwarding on; it goes into the VM only, on standard input. With it, `vpn`,
 `setup` and `docker` also check that downloads go through the tunnel and nothing leaves outside it. The results, in
 `results/vm-*.json`, name no address, port or key. `tart delete media-manager-vm-base` removes the base VM that `drive`

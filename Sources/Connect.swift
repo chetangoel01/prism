@@ -7,6 +7,8 @@ import SystemConfiguration
     static let shared = Connection()
 
     private(set) var pairing = Helper.pairing
+    /// Whether this Mac is the server, as Helper last worked out.
+    private(set) var isLocal = Helper.isLocal
     /// Why this Mac isn't connected any more, said quietly on Connect.
     var notice: String?
 
@@ -15,7 +17,14 @@ import SystemConfiguration
     /// offline while the server sleeps.
     var isNeeded: Bool {
         if Preview.word("connect") != nil { return pairing == nil }     // tests/screens.py, on the stand-in.
-        return !Helper.isLocal && pairing == nil && Reach.shared.since == nil && !Reach.shared.isOnline && Reach.shared.hasChecked
+        return !isLocal && pairing == nil && Reach.shared.since == nil && !Reach.shared.isOnline
+            && Reach.shared.hasChecked
+    }
+
+    /// Setup finished on this Mac: its helper is there now, so the window leaves Connect.
+    func lookAgain() {
+        Helper.lookAgain()
+        isLocal = Helper.isLocal
     }
 
     func paired() {
@@ -43,6 +52,7 @@ struct ConnectPage: View {
     }
 
     @Environment(Store.self) private var store
+    @Environment(\.openWindow) private var openWindow
     @State private var connection = Connection.shared
     /// Nil while it is read; `.missing` when this Mac has no Tailscale.
     @State private var tailnet: Tailnet?
@@ -81,6 +91,11 @@ struct ConnectPage: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.top, 12)
+                    // A link's height, so the page still fits its budget in the smallest window.
+                    Button("Make This Mac the Server") { openWindow(id: "setup") }
+                        .buttonStyle(.link)
+                        .font(.system(size: 13))
+                        .padding(.top, 10)
                     Spacer(minLength: 32)
                 }
                 .frame(maxWidth: 540)
@@ -295,7 +310,7 @@ extension CheckRow where Trailing == EmptyView {
 }
 
 /// The app's icon, drawn, as on the iPhone's Connect.
-private struct AppMark: View {
+struct AppMark: View {
     var body: some View {
         Image(systemName: "play.tv.fill")
             .font(.system(size: 30, weight: .medium))

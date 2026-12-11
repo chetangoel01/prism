@@ -1,0 +1,399 @@
+import SwiftUI
+
+/// B2 and B3: setup going on as the app started it, one row per program, then macOS asking about the media folder.
+struct SetupInstall: View {
+    let changeAnswers: () -> Void
+    @State private var setup = Setup.shared
+
+    /// B2's rows: the name, and the steps that drive it.
+    static let rows: [(name: String, steps: [String])] = [
+        ("Apple’s command line tools", ["clt"]), ("Homebrew", ["homebrew"]), ("Tailscale", ["tailscale"]),
+        ("VPN tunnel", ["vpn"]), ("Jellyfin", ["jellyfin"]), ("Radarr and Sonarr", ["radarr", "sonarr"]),
+        ("Prowlarr", ["prowlarr"]), ("Seerr", ["seerr"]), ("Audiobookshelf", ["audiobookshelf"]),
+        ("qBittorrent", ["qbittorrent"]), ("Bazarr", ["bazarr"]), ("Prism", ["frontdoor"]),
+    ]
+    /// The steps A2 counts as Installing.
+    static let services = ["vpn", "jellyfin", "radarr", "sonarr", "prowlarr", "bazarr", "seerr", "audiobookshelf",
+                           "qbittorrent", "frontdoor"]
+    /// Each program macOS asks about the media folder, in the order setup asks.
+    static let programs: [(id: String, name: String)] = [
+        ("helper", "Prism"), ("jellyfin", "Jellyfin"), ("radarr", "Radarr"), ("sonarr", "Sonarr"),
+        ("qbittorrent", "qBittorrent"), ("audiobookshelf", "Audiobookshelf"), ("bazarr", "Bazarr"),
+    ]
+
+    private var skipsAllow: Bool { setup.latest("allow")?.state == "skipped" }
+    /// allow.helper asks early and the rest near the end, so B3 comes, gives way to B2, and comes back.
+    private var isAllowing: Bool { !skipsAllow && setup.current?.step.hasPrefix("allow.") == true }
+
+    var body: some View {
+        if setup.ready != nil {
+            SetupReady()
+        } else if isAllowing {
+            allow
+        } else {
+            install
+        }
+    }
+
+    private var install: some View {
+        SetupPage(step: 1, skipsAllow: skipsAllow, title: "Setting up \(setup.name ?? "this Mac")",
+                  subtitle: setup.sentence ?? timeLeft) {
+            VStack(alignment: .leading, spacing: 14) {
+                if setup.ending == nil { ProgressView(value: setup.progress) }
+                if setup.isGoing, setup.latest("password")?.state == "asking" {
+                    Note(symbol: "lock.fill", text: "Enter your Mac’s password in the dialog.")
+                }
+                if setup.isGoing, let tailscale = setup.latest("tailscale"), tailscale.state == "asking" {
+                    Note(symbol: "person.badge.key.fill", text: "Sign in to Tailscale in your browser.") {
+                        if let link = tailscale.link.flatMap(URL.init(string:)) {
+                            Button("Open Again") { NSWorkspace.shared.open(link) }
+                        }
+                    }
+                }
+                // Two columns, so every row is in sight in a window of a usual size.
+                HStack(alignment: .top, spacing: -20) {
+                    ForEach([Self.rows.prefix(6), Self.rows.suffix(6)], id: \.first?.name) { column in
+                        Form {
+                            ForEach(column, id: \.name) { row in
+                                let events = row.steps.compactMap(setup.latest)
+                                let state = Self.state(events, of: row.steps.count, ended: setup.ending != nil)
+                                // A row setup stopped in says nothing it was doing.
+                                StateRow(state: state, title: row.name,
+                                         line: state == "stopped" ? nil : events.max { $0.t < $1.t }?.detail.nonEmpty)
+                            }
+                        }
+                        .formStyle(.grouped)
+                        .scrollContentBackground(.hidden)
+                    }
+                }
+                .padding(.horizontal, -20)
+                .padding(.top, -20)
+            }
+        } footer: {
+            SetupFooter(changeAnswers: changeAnswers)
+        }
+    }
+
+    private var allow: some View {
+        let events = Self.programs.map { (program: $0, event: setup.latest("allow." + $0.id)) }
+        // In the order macOS asks; the ones still to come after.
+        let ordered = events.filter { $0.event != nil }.sorted { $0.event!.t < $1.event!.t }
+            + events.filter { $0.event == nil }
+        let refused = events.contains { $0.event?.state == "failed" }
+        return SetupPage(step: 2, title: "Let each service use \(volume)",
+                         subtitle: setup.sentence
+                             ?? "macOS asks once for each program that reads your media. Choose Allow each time.") {
+            Form {
+                ForEach(ordered, id: \.program.id) { program, event in
+                    let state = event?.state ?? "waiting"
+                    StateRow(state: state == "done" ? "done" : state, title: program.name,
+                             line: event.map { event in
+                                 switch event.state {
+                                 case "done": "Allowed"
+                                 // macOS's question names the program as it is on disk, which can differ.
+                                 case "asking": event.listed.map { $0 == program.name ? "macOS is asking now." : "macOS is asking now, for “\($0)”." }
+                                     ?? "macOS is asking now."
+                                 case "failed": Self.refusal(event)
+                                 default: event.detail.nonEmpty ?? ""
+                                 }
+                             }, isAsking: state == "asking")
+                }
+            }
+            .setupForm()
+        } footer: {
+            SetupFooter(changeAnswers: changeAnswers, opensSettings: refused)
+        }
+    }
+
+    /// "About 6 minutes left.", and that the window can close.
+    private var timeLeft: String {
+        let rest = "You can close this window. Setup keeps going, and the menu bar shows it."
+        guard let left = setup.left else { return rest }
+        let minutes = Int((left / 60).rounded())
+        let time = minutes < 1 ? "Less than a minute left." : minutes == 1 ? "About a minute left."
+            : "About \(minutes) minutes left."
+        return time + " " + rest
+    }
+
+    /// The media folder's drive, else the folder.
+    private var volume: String {
+        guard let media = setup.answers["media"] else { return "your media folder" }
+        let parts = URL(filePath: media).pathComponents
+        return parts.count > 2 && parts[1] == "Volumes" ? parts[2] : URL(filePath: media).lastPathComponent
+    }
+
+    /// Radarr and Sonarr share a row: done when both are, failed when either is.
+    private static func state(_ events: [Setup.Event], of steps: Int, ended: Bool) -> String {
+        if events.isEmpty { return "waiting" }
+        if events.contains(where: { $0.state == "failed" }) { return "failed" }
+        if events.allSatisfy(\.isOver) && events.count == steps { return "done" }
+        return ended ? "stopped" : "running"
+    }
+
+    /// What to turn on, where: the row of a program macOS was told not to allow.
+    static func refusal(_ event: Setup.Event) -> String {
+        "Turn on \(event.pane ?? "access") for \(event.listed ?? "it") in Privacy & Security, Files & Folders."
+    }
+
+    static func openFilesAndFolders() {
+        NSWorkspace.shared.open(
+            URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
+    }
+}
+
+extension View {
+    /// A grouped form whose sections line up with the page's title.
+    func setupForm() -> some View {
+        formStyle(.grouped).scrollContentBackground(.hidden).padding(.horizontal, -20).padding(.top, -20)
+    }
+}
+
+/// One program: done, going, asking, waiting, failed or stopped, with setup's line for it.
+private struct StateRow: View {
+    let state: String
+    let title: String
+    let line: String?
+    var isAsking = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                switch state {
+                case "done", "skipped": Image(systemName: "checkmark.circle.fill").foregroundStyle(.white, .green)
+                case "running": ProgressView().controlSize(.small)
+                case "asking": Image(systemName: "hand.raised.circle.fill").foregroundStyle(.white, Color.accentColor)
+                case "failed": Image(systemName: "xmark.circle.fill").foregroundStyle(.white, .red)
+                default: Image(systemName: "circle").foregroundStyle(.tertiary)
+                }
+            }
+            .font(.system(size: 20))
+            .frame(width: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).foregroundStyle(state == "waiting" ? .secondary : .primary)
+                if let line, !line.isEmpty {
+                    Text(line).font(.callout).foregroundStyle(isAsking ? Color.accentColor : .secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.vertical, 1)
+        .listRowBackground(isAsking ? Color.accentColor.opacity(0.12) : nil)
+    }
+}
+
+/// What the person has to do now, above the rows.
+private struct Note<Trailing: View>: View {
+    let symbol: String
+    let text: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Label(text, systemImage: symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(.tint)
+            Spacer()
+            trailing
+        }
+        .padding(12)
+        .background(.tint.opacity(0.1), in: .rect(cornerRadius: 10, style: .continuous))
+    }
+}
+
+extension Note where Trailing == EmptyView {
+    init(symbol: String, text: String) { self.init(symbol: symbol, text: text) { EmptyView() } }
+}
+
+/// Show Details with the end of setup.log, and Stop, or Carry On or Try Again once setup stopped or failed.
+private struct SetupFooter: View {
+    let changeAnswers: () -> Void
+    /// A program was refused the media folder: where to turn it on.
+    var opensSettings = false
+    @State private var setup = Setup.shared
+    @State private var failure: String?
+    @State private var isWorking = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let failure { Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            details
+        }
+    }
+
+    // The log as wide as the page, with the buttons on Show Details' line.
+    private var details: some View {
+        DisclosureGroup("Show Details", isExpanded: $setup.showsDetails) {
+            ScrollView {
+                Text(setup.logTail.isEmpty ? " " : setup.logTail)
+                    .font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            }
+            .defaultScrollAnchor(.bottom)
+            .frame(height: 140)
+            .background(.fill.quaternary, in: .rect(cornerRadius: 8))
+            .padding(.top, 14)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 12) { buttons }.offset(y: -6)
+        }
+    }
+
+    private var buttons: some View {
+        Group {
+            if opensSettings { Button("Open Settings") { SetupInstall.openFilesAndFolders() } }
+            switch setup.ending {
+            case .failed?:
+                // A program macOS was told not to allow needs its setting, not other answers.
+                if !opensSettings { Button("Change Answers", action: changeAnswers) }
+                Button("Try Again", action: carryOn).buttonStyle(.borderedProminent).disabled(isWorking)
+            case .stopped?, .interrupted?:
+                Button("Carry On", action: carryOn).buttonStyle(.borderedProminent).disabled(isWorking)
+            default:
+                Button(setup.isStopping ? "Stopping…" : "Stop") { setup.stop() }.disabled(!setup.canStop)
+            }
+        }
+        .controlSize(.large)
+    }
+
+    private func carryOn() {
+        isWorking = true
+        failure = nil
+        Task {
+            do { try await setup.carryOn() } catch { failure = error.localizedDescription }
+            isWorking = false
+        }
+    }
+}
+
+/// B4: the server is ready. A code for the first iPhone or iPad, from the helper's `pairingCode` as Settings › Devices
+/// has it, new when one is used or ten minutes pass; and what's left for the person.
+struct SetupReady: View {
+    @State private var setup = Setup.shared
+    @State private var code: PairingCode?
+    @State private var password: String?
+
+    var body: some View {
+        SetupPage(step: 4, skipsAllow: setup.latest("allow")?.state == "skipped",
+                  title: "\(setup.name ?? "Your server") is ready", subtitle: "Add your other devices.") {
+            HStack(alignment: .top, spacing: 32) {
+                VStack(alignment: .leading, spacing: 16) {
+                    device("iphone", "iPhone or iPad", "Scan this code with its Camera.")
+                    device("laptopcomputer", "Another Mac", "Open Prism there and choose Connect.")
+                    let todo = setup.ready?.todo ?? []
+                    if !todo.isEmpty {
+                        GroupBox {
+                            VStack(spacing: 0) {
+                                ForEach(Array(todo.enumerated()), id: \.element) { index, item in
+                                    if index > 0 { Divider() }
+                                    row(item)
+                                }
+                            }
+                        } label: {
+                            Text("Left for you").font(.headline)
+                        }
+                        .padding(.top, 8)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                GroupBox {
+                    VStack(spacing: 10) {
+                        if let code, let image = PairingCode.qr(code.link) {
+                            Image(nsImage: image).interpolation(.none).resizable()
+                                .frame(width: 168, height: 168)
+                                .padding(10)
+                                .background(.white, in: .rect(cornerRadius: 10))
+                                .accessibilityLabel("Pairing code")
+                            Text(code.code).font(.system(size: 20, weight: .semibold, design: .monospaced))
+                                .textSelection(.enabled)
+                        } else {
+                            ProgressView().frame(width: 188, height: 188)
+                        }
+                        Text("Add an iPhone or iPad").font(.headline)
+                    }
+                    .padding(12)
+                }
+                .frame(width: 236)
+            }
+        }
+        .task { await keepCode() }
+    }
+
+    private func device(_ symbol: String, _ title: String, _ line: String) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(line).foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.tint)
+        }
+        .font(.system(size: 14))
+    }
+
+    @ViewBuilder private func row(_ item: Setup.Event.Todo) -> some View {
+        switch item.id {
+        case "indexer":
+            todo("magnifyingglass", "Add a search site in Prowlarr", "Downloads find nothing until it has one.") {
+                if let url = item.url.flatMap(URL.init(string:)) {
+                    Button("Open Prowlarr") { NSWorkspace.shared.open(url) }
+                }
+            }
+        case "password":
+            todo("key", "One password for every service’s page", password ?? "Saved in your Keychain as Media Manager.",
+                 isSecret: password != nil) {
+                if password == nil {
+                    Button("Show") { Task { password = await Setup.password() } }
+                } else {
+                    Button("Hide") { password = nil }
+                }
+            }
+        case "vpn":
+            todo("lock.shield", "Downloads are off", "Set up again with your VPN’s WireGuard file to turn them on.") {
+                EmptyView()
+            }
+        case "autologin":
+            todo("person.badge.clock", "Turn on automatic login",
+                 "So the server comes back by itself after a power cut. It’s in Users & Groups.") {
+                Button("Open Settings") {
+                    NSWorkspace.shared.open(
+                        URL(string: "x-apple.systempreferences:com.apple.Users-Groups-Settings.extension")!)
+                }
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func todo<Action: View>(_ symbol: String, _ title: String, _ line: String, isSecret: Bool = false,
+                                    @ViewBuilder action: () -> Action) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).font(.title3).foregroundStyle(.tint).frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(line).font(isSecret ? .body.monospaced() : .callout)
+                    .foregroundStyle(isSecret ? .primary : .secondary)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            action()
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 4)
+    }
+
+    /// A code at once, then a new one when it runs out or the list of devices grows, as a device used it.
+    private func keepCode() async {
+        if !Reach.shared.isOnline { await Reach.shared.check() }
+        var known: Int?
+        while !Task.isCancelled {
+            let devices: Devices? = try? await Helper.call("devices")
+            let count = devices?.devices.count
+            if code == nil || Date.now.timeIntervalSince1970 > code!.expires || (known != nil && count ?? 0 > known!) {
+                code = (try? await Helper.call("pairingCode")) ?? code
+            }
+            known = count ?? known
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+}

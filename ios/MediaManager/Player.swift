@@ -34,6 +34,19 @@ import SwiftUI
     /// What was asked for, from the moment it was: its cover shows while it starts.
     private(set) var playing: Playable?
     private(set) var failure: String?
+    /// Why a Play didn't start (`play`), for the app to say over the screen it was pressed on.
+    var unstarted: String?
+    /// A Play pressed where the player isn't on show, while the server is asked to start it: its button shows a
+    /// spinner and presses on it do nothing, and the other Play buttons are disabled (`waitsToPlay`).
+    private(set) var waiting: Playable?
+
+    /// A show's Play, which looks up the episode once pressed, asks with no ID and its show's picture (`Playable.show`).
+    func isWaiting(for playable: Playable?) -> Bool {
+        guard let waiting, let playable, waiting.kind == playable.kind else { return false }
+        return waiting.id == playable.id || playable.id.isEmpty && playable.picture != nil && waiting.picture == playable.picture
+    }
+    /// Another Play waits: this one is disabled.
+    func isBusy(besides playable: Playable?) -> Bool { waiting != nil && !isWaiting(for: playable) }
     var isShowingBook = false
     private(set) var isPaused = true
     /// The chapter playing, as an index into the playback's chapters.
@@ -130,9 +143,21 @@ import SwiftUI
 
     /// Ends what plays, then starts this: a book behind Now Playing (or under the reader's text), anything else in
     /// Apple's player. From where the person left it, or from `position`, as a book's chapter does.
+    /// The player shows once the server answers, and meanwhile the Play pressed waits (`waiting`); a refusal goes to
+    /// `unstarted`, for the screen Play was pressed on, rather than a player opened just to say so.
     func play(_ playable: Playable, fromStart: Bool, at position: Double? = nil, inReader: Bool = false) async {
+        let wasShown = inReader || (playable.kind == .book ? isShowingBook : VideoController.isOnScreen)
+        // Pressed where the player isn't on show, nothing of it is set as playing until the server answers: no mini
+        // player or cover anywhere, and nothing to take back on a refusal. A start in the player replaces one that waits.
+        if !wasShown {
+            if isWaiting(for: playable) { return }
+            waiting = playable
+        } else {
+            waiting = nil
+        }
         await end(then: playable)
-        if playable.kind == .book { isShowingBook = !inReader } else { VideoController.present() }
+        let isCurrent = { wasShown ? self.playing == playable : self.waiting == playable }
+        if inReader { isShowingBook = false }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: playable.kind == .book ? .spokenAudio : .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         quality = Quality(rawValue: UserDefaults.standard.object(forKey: qualityKey) as? Int ?? -1) ?? .automatic
@@ -144,7 +169,11 @@ import SwiftUI
                 try await Helper.call("play", fields(playable, fromStart: fromStart), timeout: 60)
             }
             // Closed or replaced while it started: that session ends at once.
-            if playing == playable {
+            if isCurrent() {
+                if !wasShown {
+                    playing = playable
+                    if playable.kind == .book { isShowingBook = true } else { VideoController.present() }
+                }
                 player.defaultRate = reply.isBook ? bookSpeed : 1
                 begin(reply, at: Preview.number("at").map(Double.init) ?? position ?? reply.position)
                 Task { await keepAudio(in: reply) }
@@ -152,8 +181,11 @@ import SwiftUI
                 send(reply, position: reply.position, done: true)
             }
         } catch where !(error is CancellationError) {
-            if playing == playable { failure = error.localizedDescription }
+            if isCurrent() {
+                if wasShown { failure = error.localizedDescription } else { unstarted = error.localizedDescription }
+            }
         } catch {}
+        if waiting == playable { waiting = nil }
     }
 
     func retry() async {
@@ -174,7 +206,10 @@ import SwiftUI
         let wasKept = playback?.isKept == true
         player.pause()
         player.replaceCurrentItem(with: nil)
-        (playback, playing, failure, isOpen, hasSwitched, burn, audioChoice) = (nil, next, nil, false, false, -1, -1)
+        // A Play that waits for the server (`waiting`) is set as playing only once it answers; ending what plays
+        // ends one that waits.
+        if next == nil { waiting = nil }
+        (playback, playing, failure, isOpen, hasSwitched, burn, audioChoice) = (nil, waiting == nil ? next : nil, nil, false, false, -1, -1)
         (chapter, upNext, keepsToThis, skippable, notice, listened, artwork, isPaused) = (nil, nil, false, nil, "", 0, nil, true)
         (drawn, cues, line, menuLanguage, skipped) = (nil, [], "", "", [])
         if next?.kind != .book { isShowingBook = false }

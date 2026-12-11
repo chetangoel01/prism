@@ -80,6 +80,8 @@ nonisolated struct Playable: Hashable {
     static func movie(_ tmdb: Int, picture: String? = nil) -> Playable { Playable(kind: .movie, id: String(tmdb), picture: picture) }
     static func episode(_ id: String, picture: String? = nil) -> Playable { Playable(kind: .episode, id: id, picture: picture) }
     static func book(_ id: String, picture: String? = nil) -> Playable { Playable(kind: .book, id: id, picture: picture) }
+    /// Whichever episode of the show with this picture plays, for its Play's spinner before the episode is known.
+    static func show(picture: String?) -> Playable { Playable(kind: .episode, id: "", picture: picture) }
 }
 
 /// Where the person is in a movie or an episode, as Jellyfin keeps it.
@@ -137,6 +139,20 @@ nonisolated struct Episodes: Codable {
     private(set) var playback: Playback?
     private(set) var isStarting = false
     private(set) var failure: String?
+    /// Why a Play pressed outside the player didn't start, for the main window to say: the player window opens only
+    /// once the server answers, so a refusal doesn't open a window just to show it.
+    var unstarted: String?
+    /// A Play pressed outside the player, while the server is asked to start it: its button shows a spinner and
+    /// presses on it do nothing; the other Play buttons are disabled (`waitsToPlay`).
+    private(set) var waiting: Playable?
+
+    /// A show's Play, which looks up the episode once pressed, asks with no ID and its show's picture (`Playable.show`).
+    func isWaiting(for playable: Playable?) -> Bool {
+        guard let waiting, let playable, waiting.kind == playable.kind else { return false }
+        return waiting.id == playable.id || playable.id.isEmpty && playable.picture != nil && waiting.picture == playable.picture
+    }
+    /// Another Play waits: this one is disabled.
+    func isBusy(besides playable: Playable?) -> Bool { waiting != nil && !isWaiting(for: playable) }
     /// The subtitles chosen, the line on show, and a word about subtitles that didn't load.
     private(set) var subtitles: Playback.Subtitles?
     private(set) var isLoadingSubtitles = false
@@ -237,9 +253,22 @@ nonisolated struct Episodes: Codable {
     }
 
     /// Ends what plays, then starts this: from where the person left it, or from `position`, as a book's chapter does.
-    func play(_ playable: Playable, fromStart: Bool = false, at position: Double? = nil, from seat: Seat = .player) async {
+    /// With `opening`, the player window opens once the server answers; a refusal goes to `unstarted` instead, unless
+    /// the window is already on show.
+    func play(_ playable: Playable, fromStart: Bool = false, at position: Double? = nil, from seat: Seat = .player,
+              opening: OpenWindowAction? = nil) async {
         self.seat = seat
+        // Pressed outside the player, nothing of it is set as playing until the server answers: no starting state
+        // anywhere, and nothing to take back on a refusal. A start inside the player replaces one that waits.
+        if opening != nil {
+            if isWaiting(for: playable) { return }
+            waiting = playable
+        } else {
+            waiting = nil
+        }
         await stop(then: playable)
+        let isCurrent = { opening == nil ? self.playing == playable : self.waiting == playable }
+        let wasOpen = NSApp.windows.contains { $0.identifier?.rawValue.hasPrefix("player") == true && $0.isVisible }
         // Automatic starts with the original, and steps down within seconds if the link can't carry it.
         cap = quality == .automatic ? 0 : quality.rawValue
         (switchedAt, wasBetter) = (.distantPast, false)
@@ -251,7 +280,9 @@ nonisolated struct Episodes: Codable {
                 try await Helper.call("play", fields(playable, fromStart: fromStart), timeout: 60)
             }
             // Closed or replaced while it started: that session ends at once.
-            if playing == playable {
+            if isCurrent() {
+                if opening != nil { (playing, isStarting) = (playable, true) }
+                opening?(id: "player")
                 player.defaultRate = reply.isBook ? bookSpeed : 1
                 begin(reply, at: position ?? reply.position)
                 if !reply.isBook { Task { await keep(reply.show.map(remembered) ?? .init(), in: reply) } }
@@ -259,9 +290,16 @@ nonisolated struct Episodes: Codable {
                 send(reply, position: reply.position, done: true)
             }
         } catch {
-            if playing == playable { failure = error.localizedDescription }
+            if isCurrent() {
+                if opening == nil || wasOpen {
+                    (playing, failure) = (playable, error.localizedDescription)
+                } else {
+                    unstarted = error.localizedDescription
+                }
+            }
         }
         if playing == playable { isStarting = false }
+        if waiting == playable { waiting = nil }
     }
 
     func retry() async {
@@ -286,7 +324,11 @@ nonisolated struct Episodes: Codable {
         let report = isOpen ? playback.map { send($0, position: position, done: true) } : nil
         player.pause()
         player.replaceCurrentItem(with: nil)
-        (playback, playing, failure, isStarting, isOpen, burn, audioChoice) = (nil, next, nil, next != nil, false, -1, -1)
+        // A Play that waits for the server (`waiting`) is set as playing only once it answers; ending what plays
+        // ends one that waits.
+        let starting = waiting == nil ? next : nil
+        if next == nil { waiting = nil }
+        (playback, playing, failure, isStarting, isOpen, burn, audioChoice) = (nil, starting, nil, starting != nil, false, -1, -1)
         (subtitles, isLoadingSubtitles, cues, line, notice, chapter, listened) = (nil, false, [], "", "", nil, 0)
         (menuOption, menuPicked, subtitlesPicked, transcribed) = (nil, nil, false, nil)
         (upNext, keepsToThis, skippable, artwork, subtitleDelay, skipped) = (nil, false, nil, nil, 0, [])
@@ -308,7 +350,13 @@ nonisolated struct Episodes: Codable {
     /// library's, which the audiobook's own item can lack when the ebook brought the cover.
     var bookCover: String? {
         guard let playing, playback?.isBook ?? (isStarting && playing.kind == .book) else { return nil }
-        return playing.picture ?? playback?.picture ?? "library:" + playing.id
+        return playing.picture ?? libraryBook?.picture ?? playback?.picture ?? "library:" + playing.id
+    }
+
+    /// The book playing, as the library has it, so its window names it while the stream is asked for.
+    var libraryBook: BookLibrary.Book? {
+        guard let playing, playing.kind == .book else { return nil }
+        return BookShelf.shared.books?.first { $0.audiobook?.item == playing.id }
     }
 
     /// For a book's own controls: paused as the player says it, so the button changes as soon as it does.
@@ -1087,8 +1135,8 @@ struct PlayerWindow: View {
             }
         }
         .frame(minWidth: 480, minHeight: 300)
-        .navigationTitle(playback?.title ?? "")
-        .navigationSubtitle(playback?.subtitle ?? "")
+        .navigationTitle(playback?.title ?? player.libraryBook?.title ?? "")
+        .navigationSubtitle(playback?.subtitle ?? player.libraryBook?.author ?? "")
         .toolbar {
             if let playback, !playback.chapters.isEmpty {
                 Menu {
@@ -1420,35 +1468,6 @@ private struct Caption: NSViewRepresentable {
             }
             words.draw(with: bounds, options: .usesLineFragmentOrigin)
         }
-    }
-}
-
-/// Opens the player window and plays. With a resume point, it resumes, and its menu starts over.
-struct PlayButton: View {
-    let playable: Playable
-    /// Words after "Play" or "Resume", such as "S1 E3".
-    var name = ""
-    var resumeAt: Double?
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        if resumeAt != nil {
-            Menu {
-                Button("Play from Beginning") { play(fromStart: true) }
-            } label: {
-                Label(["Resume", name].filter { !$0.isEmpty }.joined(separator: " "), systemImage: "play.fill")
-            } primaryAction: {
-                play(fromStart: false)
-            }
-            .fixedSize()
-        } else {
-            Button(["Play", name].filter { !$0.isEmpty }.joined(separator: " "), systemImage: "play.fill") { play(fromStart: false) }
-        }
-    }
-
-    private func play(fromStart: Bool) {
-        openWindow(id: "player")
-        Task { await Player.shared.play(playable, fromStart: fromStart) }
     }
 }
 

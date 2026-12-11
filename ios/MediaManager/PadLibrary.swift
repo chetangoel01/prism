@@ -121,6 +121,7 @@ struct PadLibrary: View {
             .libraryDestinations()
         }
         .environment(\.openTitle) { path.append($0) }
+        .pageHistory($path)
     }
 
     /// The filter and the order, quiet beside the title.

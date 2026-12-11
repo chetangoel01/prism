@@ -4,6 +4,49 @@ import SwiftUI
 // ten minutes of downloading; and how a page's picture stretches when the page is pulled down past its top. Compiled
 // into the Mac app and the phone app alike, so nothing here uses AppKit or UIKit.
 
+/// Whether the server answers, which the status, Home, the server button, Server Details and each screen's failure all
+/// go by. With Docker stopped the helper still answers, refusing every container's calls: that's not the server away.
+enum ServerState {
+    case answering, dockerDown, notAnswering
+
+    /// From the ping (Reach), the downloads list's last failure, and the stack's parts. Only a refusal is an answer.
+    init(downloads failure: (any Error)?, services: ServiceStatus?) {
+        guard Reach.shared.isOnline, let failure else {
+            self = Reach.shared.isOnline ? .answering : .notAnswering
+            return
+        }
+        guard case Helper.Failure.refused = failure else {
+            self = .notAnswering
+            return
+        }
+        self = services?.docker == false ? .dockerDown : .answering
+    }
+
+    /// What a screen says in place of what it couldn't read.
+    var title: String {
+        switch self {
+        case .answering: "Couldn’t Load"
+        case .dockerDown: "Docker Isn’t Running"
+        case .notAnswering: "\(Helper.serverName) Isn’t Answering"
+        }
+    }
+
+    /// The server button's words for it, short enough beside the tabs. Nothing while it answers: its speed or Idle.
+    var status: String? {
+        switch self {
+        case .answering: nil
+        case .dockerDown: "Docker Stopped"
+        case .notAnswering: "Offline"
+        }
+    }
+
+    /// A failure's words, when they say more than that the server isn't answering.
+    static func detail(_ failure: (any Error)?) -> String? {
+        if let failure, case Helper.Failure.noAnswer = failure { return nil }
+        return failure?.localizedDescription
+    }
+}
+
 /// Something that needs the person, and where it gets sorted out.
 struct Problem: Identifiable {
     enum Place { case downloads, server }
@@ -18,8 +61,8 @@ struct Problem: Identifiable {
     var badges = true
 
     /// Downloads that didn't import, titles the selector stopped looking for and the list's warnings, then the stack's
-    /// parts and indexers. Pass nothing while the server isn't answering, and offline (Reach) there is nothing: old
-    /// states would look current.
+    /// parts and indexers. Pass no list while its last read failed, and offline (Reach) there is nothing: old states
+    /// would look current.
     static func all(downloads: DownloadList?, services: ServiceStatus?) -> [Problem] {
         guard Reach.shared.isOnline else { return [] }
         var found: [Problem] = []

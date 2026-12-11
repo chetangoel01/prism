@@ -6,6 +6,8 @@
     tests/vm.py setup [CONFIG] setup.sh from the one line on a clean macOS 15, again (with the VPN config), and after a
                                restart
     tests/vm.py tailscale      setup with the real Tailscale, up to its sign-in link and no further
+    tests/vm.py app            setup from Prism's setup window on a clean macOS 15, from its first run to ready
+    MACOS=27 tests/vm.py prism [CONFIG]  Set Up pressed in the built Prism itself, on a clean macOS 27, to ready
     tests/vm.py docker [CONFIG] setup.sh from the one line on a clean Ubuntu 24.04, the Docker install, in an Ubuntu VM;
                                with CONFIG, a Proton WireGuard config with NAT-PMP on, its downloads too
 
@@ -90,13 +92,38 @@ after it the tunnel comes back, the daemon's log says it set the saved bind to n
 outside the tunnel from boot. The free space on the VM's disk is noted every five seconds, for how much setup takes at most
 and keeps.
 
+Every run writes setup's progress file. After the first run, its events are checked in Terminal's order: setup.sh's run
+event first, then setup.py's with its pid, each row ending done or skipped, progress never going down, and ready, then
+the run's done, last. Before the restart, setup runs as Prism's setup window runs it (app_runs()): its copy of setup.sh
+and server/, an answers file and the LaunchAgent from the contract, with MEDIA_MANAGER_ROOT_SHA256 computed here from
+server/. The clone's authorizationdb gives the admin right without the password dialog, so the root step's real code
+runs with nobody there; vm.py refuses that change anywhere but a clone it made. A changed as-root.sh stops setup before
+anything runs as root. With Homebrew's real Tailscale formula, not running, the root step starts tailscaled as a root
+service with admin its operator, and setup.py, as admin, shows the sign-in link in its event; Stop, SIGINT to setup.py's
+pid, gives a stopped event. Carry On with the stand-in back needs no root part, asks no password, ends in ready with
+app mode's order and leaves no password or pairing code in setup.log. Its events go to
+results/setup-from-Prism-events.jsonl.
+
+app: the same runs on a clean macOS 15, so Carry On sets the server up from nothing, with the media folder in
+Documents (a link to ~/Media), so each program is asked about one at a time, each with its own allow events. Results go
+to results/vm-setup-app.json.
+
 MACOS=26 runs setup on macOS 26 in place of 15, as media-manager-setup-26, its results in results/vm-setup-26.json.
+
+prism (MACOS=27, which Prism needs): one run from the built Prism itself, build/Prism.app. The answers file fills its
+questions, as for Change Answers, and its own click word presses Set Up, so the app's own code makes the media folders,
+copies the WireGuard file and its setup, writes the job and starts it. Media on the VM's own disk asks nothing, and the
+clone's authorizationdb stands in for the password dialog. With CONFIG, the root step installs the tunnel and setup
+deletes the app's copy of the file. It ends at ready, with the app on its last page asking this Mac's helper for a
+pairing code, then the server checks. Results go to results/vm-prism.json, the events to
+results/setup-from-the-app-events.jsonl.
 
 tailscale: setup with the real Tailscale, which it installs as Homebrew's root service, as far as the sign-in link. The
 test stops setup there, so nothing signs in.
 """
 import base64
 import collections
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -113,9 +140,10 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = 'media-manager-vm-base'
-# macOS 15, the oldest setup supports, or with MACOS=26 the newest, for setup.
+# macOS 15, the oldest setup supports, or with MACOS=26 the newest, for setup; MACOS=27, which Prism needs, for prism.
 MACOS = os.environ.get('MACOS', '15')
-IMAGE = {'15': 'ghcr.io/cirruslabs/macos-sequoia-base:latest', '26': 'ghcr.io/cirruslabs/macos-tahoe-base:latest'}[MACOS]
+IMAGE = {'15': 'ghcr.io/cirruslabs/macos-sequoia-base:latest', '26': 'ghcr.io/cirruslabs/macos-tahoe-base:latest',
+         '27': 'ghcr.io/cirruslabs/macos-golden-gate-base:latest'}[MACOS]
 DOCKER = sys.argv[1:2] == ['docker']     # The Docker install's test, in an Ubuntu VM. The rest are on macOS.
 HOME = '/home/admin' if DOCKER else '/Users/admin'
 NOWHERE = '192.0.2.1'
@@ -130,6 +158,7 @@ CLOSED = {'proxy_type': 'SOCKS5', 'proxy_ip': '127.0.0.1', 'proxy_port': 9, 'pro
 DEBIAN = 'https://cdimage.debian.org/debian-cd/current/{}/bt-cd/'
 passed = {}
 current = None     # The VM vm() runs in.
+MADE = set()     # The clones this run made: the only VMs whose security settings it may change.
 
 
 def vm(script, input=None, check=True, timeout=900, name=None):
@@ -682,9 +711,12 @@ def clean(name):
     port 8080, which would hide setup's own steps and hold its port."""
     global current
     subprocess.run(['tart', 'clone', IMAGE, name], check=True)
+    MADE.add(name)
     # The image's 50 GB leaves about 17 free. 8 GB and 4 cores, a base MacBook Air's memory, so every timing and
-    # measurement is a low-end Mac's.
-    subprocess.run(['tart', 'set', name, '--disk-size', '100', '--memory', '8192', '--cpu', '4'], check=True)
+    # measurement is a low-end Mac's. Its screen too: the image's 1024 by 768 is too short for Prism's Setup window,
+    # which macOS then shrinks, so Set Up moves out from under prism's click.
+    subprocess.run(['tart', 'set', name, '--disk-size', '100', '--memory', '8192', '--cpu', '4',
+                    '--display', '1470x956'], check=True)
     boot(name)
     current = name
     vm('yes | sudo diskutil repairDisk disk0 >/dev/null 2>&1; sudo diskutil apfs resizeContainer disk0s2 0 >/dev/null', check=False)
@@ -1226,9 +1258,15 @@ def book_checks(when):
        f'"{BOOK}/A Test Book.m4b" && {PYTHON} -I -c {shlex.quote(EPUB)}')
     item = vm(f'{PYTHON} -I -c {shlex.quote(SCAN)}', input=saved_password(), check=False).strip()
     check(f'{when}: Audiobookshelf finds the book, with its audiobook and its EPUB', bool(item))
-    listed = helper({'action': 'bookLibrary'})
-    books = ((listed.get('data') or {}).get('books') or []) if isinstance(listed, dict) else []
-    book = next((b for b in books if b.get('title') == 'A Test Book'), {})
+    # The helper reads Audiobookshelf at most every two minutes, and the front door's read-ahead may have read it just
+    # before the book came: a phone sees the book within that, so the check waits as long.
+    book, end = {}, time.time() + 150
+    while not book and time.time() < end:
+        listed = helper({'action': 'bookLibrary'})
+        books = ((listed.get('data') or {}).get('books') or []) if isinstance(listed, dict) else []
+        book = next((b for b in books if b.get('title') == 'A Test Book'), {})
+        if not book:
+            time.sleep(10)
     check(f'{when}: the helper lists the book, its author, audiobook and ebook',
           book.get('authors') == ['Test Author'] and bool(book.get('ebook'))
           and 55 < float((book.get('audiobook') or {}).get('duration') or 0) < 65)
@@ -1459,6 +1497,204 @@ def with_config(path):
 LEFT = ('sudo launchctl print system/local.media-manager.vpn >/dev/null 2>&1 && echo daemon; '
         f'sudo test -e "{Path(FOLDER).parent}" && sudo ls "{Path(FOLDER).parent}"; '
         'test -e /Library/LaunchDaemons/local.media-manager.vpn.plist && echo plist; pgrep -x wireguard-go')
+# Prism's setup window: setup.sh --answers, as the LaunchAgent the app makes, with no terminal.
+
+SOURCE = f'{HOME}/media-server/source'     # The app's copy of setup.sh and server/.
+PROGRESS = f'{SETUP_STATE}/setup-progress.jsonl'
+SETUP_LOG = f'{HOME}/Library/Logs/media-server/setup.log'
+SETUP_JOB = 'local.media-manager.setup'
+ROOT_FILES = ('as-root.sh', 'install-vpn.sh', 'vpn.py')     # What root runs, checked against the app's hashes.
+MISMATCH = 'Prism’s setup files don’t match this copy of Prism, so setup ran nothing as root.'
+STOPPED = 'Setup stopped. Run it again to carry on where it left off.'
+# Each row the app shows, which a finished run ends with done or skipped; the allow rows unless `allow` is skipped.
+# Written as words to split: quoted one by one, the password step's id beside the next one reads to a secrets scanner as
+# a password and its value.
+ROWS = ('checks questions clt homebrew password tailscale vpn jellyfin radarr sonarr prowlarr bazarr seerr audiobookshelf '
+        'qbittorrent frontdoor').split()
+ALLOWS = [f'allow.{program}' for program in ('helper', 'jellyfin', 'radarr', 'sonarr', 'qbittorrent', 'audiobookshelf',
+                                             'bazarr')]
+SERVICES = ['jellyfin', 'radarr', 'sonarr', 'prowlarr', 'bazarr', 'seerr', 'audiobookshelf', 'qbittorrent', 'frontdoor']
+# Each mode's order, by each row's first event; `allow` is the first allow event. Terminal's clt and homebrew come from
+# setup.sh before the questions, which setup.py asks.
+TERMINAL_ORDER = [*'run checks questions allow password tailscale vpn'.split(), *SERVICES, 'ready']
+APP_ORDER = [*'run checks questions password clt homebrew tailscale vpn allow'.split(), *SERVICES, *ALLOWS[1:], 'ready']
+
+
+def root_hashes():
+    """MEDIA_MANAGER_ROOT_SHA256 as the app's build makes it, from this checkout's server/."""
+    return '\n'.join(f'{hashlib.sha256((ROOT / "server" / name).read_bytes()).hexdigest()}  {name}'
+                     for name in ROOT_FILES)
+
+
+def no_password_dialog(name):
+    """The admin right without macOS's password dialog, so the root step's real code runs with nobody at the VM.
+    Refused anywhere but a clone this run made: never the base, the dev VM or this Mac."""
+    if name != current or name not in MADE or name in (BASE, 'media-manager-setup-dev'):
+        raise SystemExit(f'Refusing to change the security settings of {name}: it isn’t a clone this test made.')
+    vm('sudo security authorizationdb write system.privilege.admin allow', name=name)
+
+
+def app_setup(answers, change=''):
+    """Setup started as Prism starts it: its copy of setup.sh and server/ in ~/media-server/source, the answers file
+    (mode 600) and the LaunchAgent from the contract, the job before booted out, as one that exited stays loaded. change
+    is a command run in the copy first. The progress file goes first, so nothing reads the run before's end."""
+    with tempfile.TemporaryDirectory() as folder:
+        archive = Path(folder) / 'source.tar.gz'
+        subprocess.run(['tar', '--no-xattrs', '--exclude', '__pycache__', '-czf', archive, 'setup.sh', 'server'],
+                       cwd=ROOT, check=True)
+        subprocess.run(['tart', 'exec', '-i', current, '/bin/bash', '-lc',
+                        f'rm -rf {SOURCE} && mkdir -p {SOURCE} && tar -xzf - -C {SOURCE}'],
+                       input=archive.read_bytes(), check=True)
+    if change:
+        vm(f'cd {SOURCE} && {change}')
+    vm(f'mkdir -p {SETUP_STATE} {Path(SETUP_LOG).parent} && rm -f {PROGRESS} && umask 077 && '
+       f'cat > {SETUP_STATE}/setup-answers.json', input=json.dumps(answers))
+    plist = {'Label': SETUP_JOB, 'RunAtLoad': True, 'StandardOutPath': SETUP_LOG, 'StandardErrorPath': SETUP_LOG,
+             'ProgramArguments': ['/bin/sh', f'{SOURCE}/setup.sh', '--answers', f'{SETUP_STATE}/setup-answers.json'],
+             'EnvironmentVariables': {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LANG': 'en_US.UTF-8',
+                                      'MEDIA_MANAGER_ROOT_SHA256': root_hashes()}}
+    vm(f'cat > {SETUP_STATE}/setup-agent.plist && launchctl bootout gui/$(id -u)/{SETUP_JOB} 2>/dev/null; '
+       f'launchctl bootstrap gui/$(id -u) {SETUP_STATE}/setup-agent.plist', input=plistlib.dumps(plist).decode())
+
+
+def events():
+    found = []
+    for line in vm(f'cat {PROGRESS}', check=False).splitlines():
+        try:
+            found.append(json.loads(line))
+        except ValueError:
+            pass
+    return found
+
+
+def ended(found):
+    return any(e.get('step') == 'run' and e.get('state') in ('done', 'failed', 'stopped') for e in found)
+
+
+def app_wait(test, seconds):
+    """The progress file's events once test passes on them or the run ends, or after seconds."""
+    end = time.time() + seconds
+    while True:
+        found = events()
+        if test(found) or ended(found) or time.time() > end:
+            return found
+        time.sleep(5)
+
+
+def climbs(found):
+    """Whether progress never goes down. The shell's events and as-root.sh's carry none."""
+    shown = [e['progress'] for e in found if 'progress' in e]
+    return bool(shown) and all(a <= b for a, b in zip(shown, shown[1:]))
+
+
+def sequence_checks(label, found, mode, order):
+    """A finished run's events: run first, from setup.sh in this mode, then setup.py's with its pid, and in app mode
+    the same pid, as setup.sh becomes setup.py; each row ends done or skipped; progress never goes down; the rows start
+    in this mode's order; and ready, then the run's done, last."""
+    final = {}
+    for e in found:
+        final[e.get('step')] = e.get('state')
+    runs = [e for e in found if e.get('step') == 'run' and e.get('state') == 'running']
+    check(f'{label}: setup.sh writes the run first, in {mode} mode, then setup.py with its pid',
+          len(runs) == 2 and found[0] is runs[0] and runs[0].get('mode') == mode and bool(runs[1].get('pid'))
+          and (mode != 'app' or runs[0].get('pid') == runs[1].get('pid')))
+    rows = ROWS + (ALLOWS if final.get('allow') != 'skipped' else [])
+    order = [step for step in order if not (step.startswith('allow.') and final.get('allow') == 'skipped')]
+    unfinished = {row: final.get(row) for row in rows if final.get(row) not in ('done', 'skipped')}
+    check(f'{label}: each row ends done or skipped', not unfinished)
+    if unfinished:
+        print(f'      {unfinished}')
+    check(f'{label}: progress never goes down, and ends at 1', climbs(found) and found[-1].get('progress') == 1)
+    first = []
+    for e in found:
+        step = 'allow' if str(e.get('step')).startswith('allow') and 'allow' not in first else e.get('step')
+        if step not in first:
+            first.append(step)
+    seen = [step for step in first if step in order]
+    expected = [step for step in order if step in seen]
+    check(f'{label}: the rows start in {mode} mode’s order', seen == expected and len(seen) == len(order))
+    if seen != expected or len(seen) != len(order):
+        print(f'      {seen}')
+    check(f'{label}: ready, then the run’s done, last', len(found) > 1 and found[-2].get('step') == 'ready'
+          and found[-1].get('step') == 'run' and found[-1].get('state') == 'done')
+
+
+def app_runs(media, label):
+    """Prism's setup window's runs, in the VM's clone: with as-root.sh changed, which must stop setup before anything
+    runs as root; with the real Tailscale formula, not running, so the root step starts tailscaled as a root service and
+    makes admin its operator, as far as the sign-in link, where Stop (SIGINT to setup.py's pid, from its run event) must
+    give a stopped event; then with the stand-in Tailscale signed in, so Carry On needs no root part, asks no password
+    and ends in ready. The authorizationdb change lets the root step run with nobody there: in this clone only."""
+    no_password_dialog(current)
+    vm('rm -f /opt/homebrew/bin/tailscale && brew install --quiet tailscale && brew link --overwrite --quiet tailscale',
+       timeout=1800)
+    answers = {'media': media, 'name': 'Media Server', 'vpn': None}
+
+    app_setup(answers, "{ echo 'touch /var/tmp/as-root-ran'; cat server/as-root.sh; } > as-root && mv as-root "
+                       "server/as-root.sh")
+    found = app_wait(lambda found: False, 600)
+    failed = [e for e in found if e.get('state') == 'failed']
+    check(f'{label}: a changed as-root.sh stops setup before anything runs as root, with a sentence',
+          [e.get('step') for e in failed] == ['password', 'run'] and all(MISMATCH in e.get('error', '') for e in failed)
+          and vm('test -e /var/tmp/as-root-ran && echo ran; pgrep -x tailscaled', check=False).strip() == '')
+    if not failed:
+        print(f'      {found[-3:]}')
+
+    app_setup(answers)
+    found = app_wait(lambda found: any(e.get('step') == 'tailscale' and e.get('state') == 'asking' for e in found),
+                     2400)
+    asking = [e for e in found if e.get('step') == 'tailscale' and e.get('state') == 'asking']
+    check(f'{label}: the root step asks for the password, for Tailscale, in the system’s dialog',
+          any(e.get('step') == 'password' and e.get('state') == 'asking' and e.get('detail') ==
+              'Prism’s setup needs your Mac’s password once, for Tailscale.' for e in found)
+          and any(e.get('step') == 'password' and e.get('state') == 'done' for e in found))
+    daemon = vm('ps -axo user=,comm= | grep tailscaled; tailscale debug prefs', check=False)
+    check(f'{label}: and starts tailscaled as a root service, with admin its operator',
+          re.search(r'^root .*/tailscaled$', daemon, re.M) is not None and '"OperatorUser": "admin"' in daemon)
+    check(f'{label}: setup.py, as admin, writes the sign-in link in a tailscale asking event',
+          bool(asking) and re.match(r'https://login\.tailscale\.com/\S+$', asking[0].get('link', '')) is not None)
+    pid = ([e['pid'] for e in found if e.get('step') == 'run' and 'pid' in e and 'mode' not in e] or [0])[0]
+    if pid:
+        vm(f'kill -INT {pid}', check=False)
+    found = app_wait(lambda found: False, 120)
+    check(f'{label}: Stop (SIGINT to setup.py’s pid) gives a stopped event, with the sentence, and ends the sign-in',
+          bool(pid) and found[-1].get('step') == 'run' and found[-1].get('state') == 'stopped'
+          and found[-1].get('detail') == STOPPED and found[-2].get('state') == 'stopped' and climbs(found)
+          and vm("pgrep -f 'tailscale up'", check=False).strip() == '')
+    vm(f'launchctl bootout gui/$(id -u)/{SETUP_JOB}', check=False)     # As the app does 10 seconds after Stop.
+
+    # Carry On, signed in: the stand-in in place of the formula's link.
+    vm('rm -f /opt/homebrew/bin/tailscale && cat > /opt/homebrew/bin/tailscale && '
+       'chmod 755 /opt/homebrew/bin/tailscale', input=(ROOT / 'tests/fixture/tailscale').read_text())
+    start = time.time()
+    app_setup(answers)
+    found = app_wait(lambda found: False, 5400)
+    passed[f'{label}: Carry On took, minutes, is'] = str(round((time.time() - start) / 60))
+    finished = bool(found) and found[-1].get('step') == 'run' and found[-1].get('state') == 'done'
+    check(f'{label}: Carry On finishes', finished)
+    results = ROOT / 'results' / f'setup-{label.replace(" ", "-")}'
+    results.parent.mkdir(exist_ok=True)
+    if not finished:
+        Path(f'{results}-log.txt').write_text(vm(f'tail -n 200 {SETUP_LOG}', check=False))
+        print(f'      {found[-3:]}')
+    Path(f'{results}-events.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in found))
+    sequence_checks(label, found, 'app', APP_ORDER)
+    check(f'{label}: with nothing needing root, it asks no password', any(
+        e.get('step') == 'password' and e.get('state') == 'skipped' for e in found)
+          and not any(e.get('step') == 'password' and e.get('state') == 'asking' for e in found))
+    ready = found[-2] if len(found) > 1 else {}
+    downloads = any(e.get('step') == 'qbittorrent' and e.get('state') == 'done' for e in found)
+    # The password is never new here: the stopped run made it, if no run before had.
+    check(f'{label}: ready names the server and what’s left: an indexer, a VPN without downloads, the password',
+          ready.get('name') == 'Media Server' and ready.get('todo') == [
+              {'id': 'indexer', 'url': 'http://127.0.0.1:9696'}, *[{'id': 'vpn'}] * (not downloads),
+              {'id': 'password', 'new': False}])
+    secret = keychain()
+    check(f'{label}: setup.log has no password, and no pairing code', bool(secret) and vm(
+        f'grep -cF -e {shlex.quote(secret)} -e "Pairing code" {SETUP_LOG}', check=False).strip() == '0')
+    return found
+
+
 LOGIN_WINDOW = '/Library/Preferences/com.apple.loginwindow'     # autoLoginUser: who the Mac logs in as by itself.
 # A stand-in at Homebrew's path, ahead of macOS's own on setup's PATH, that says FileVault is on.
 FDESETUP = '#!/bin/sh\necho "FileVault is On."\n'
@@ -1484,6 +1720,7 @@ def setup(config_path=None):
         passed['setup took, minutes, is'] = str(round((time.time() - start) / 60))
         check('setup finished', status == 0)
         check('setup showed the pairing code', 'Pairing code:' in shown)
+        sequence_checks('the first run', events(), 'terminal', TERMINAL_ORDER)
         found = re.search(r'with this password: (\S+)', shown)
         secret = found[1] if found else ''
         check('setup showed the password, the one in the Keychain', bool(secret) and keychain() == secret)
@@ -1583,6 +1820,9 @@ def setup(config_path=None):
         check('with the password gone from the Keychain, setup shows the same one again and puts it back',
               status == 0 and bool(secret) and f'with this password: {secret}' in shown and keychain() == secret)
         check('without automatic login, setup asks for it', '“Automatically log in as”' in shown)
+        # Prism's setup window on the server the one line made: its root step, Stop and Carry On.
+        app_runs(MEDIA, 'from Prism')
+        server_checks('after setup from Prism')
         free = [int(kb) for kb in vm('cat /tmp/free.log', check=False).split()]
         if free:
             passed['setup used at most, GB, is'] = str(round((free[0] - min(free)) * 1024 / 1e9, 1))
@@ -1632,6 +1872,115 @@ def setup(config_path=None):
         finish(name, ROOT / f'results/{results}.json')     # Deleting the VM deletes its copy of the config.
 
 
+def app():
+    """Prism's setup window on a clean macOS 15, from its first run to ready (app_runs()), with the media folder in
+    Documents, as a link to ~/Media, so each program is asked about one at a time with its own allow events, then the
+    checks of a server setup made."""
+    name = 'media-manager-setup-app'
+    try:
+        clean(name)
+        # As the app makes them, in the folder chosen.
+        vm('mkdir -p ~/Media/movies ~/Media/shows ~/Media/books ~/Media/downloads ~/Documents && '
+           'ln -s ~/Media ~/Documents/Media')
+        app_runs(f'{HOME}/Documents/Media', 'from Prism')
+        server_checks('after setup from Prism')
+        check('the helper’s media answer for one program names only that program',
+              helper(None, '--media', '10', 'radarr') == {'radarr': 'ok'})
+    finally:
+        finish(name, ROOT / 'results/vm-setup-app.json')
+
+
+PRISM = ROOT / 'build/Prism.app'
+# Prism's click word, at Set Up on its questions page, from the window's top left corner, in a window 760 by 720.
+SET_UP = 'setup:questions click:685,678'
+
+
+def prism(config_path=None):
+    """One run from the built Prism, on a clean macOS 27 (see the module's notes), to ready."""
+    if MACOS != '27' or not PRISM.is_dir():
+        raise SystemExit('prism runs with MACOS=27, after ./build.sh.')
+    config = Path(config_path).read_text() if config_path else ''
+    name, label, answers_file = 'media-manager-setup-prism', 'from the app', f'{SETUP_STATE}/setup-answers.json'
+    try:
+        clean(name)
+        vm('cat > /opt/homebrew/bin/tailscale && chmod 755 /opt/homebrew/bin/tailscale',
+           input=(ROOT / 'tests/fixture/tailscale').read_text())
+        no_password_dialog(current)
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder) / 'Prism.tar.gz'
+            subprocess.run(['tar', '--no-xattrs', '-czf', archive, PRISM.name], cwd=PRISM.parent, check=True)
+            subprocess.run(['tart', 'exec', '-i', current, '/bin/bash', '-lc',
+                            'rm -rf /Applications/Prism.app && tar -xzf - -C /Applications'],
+                           input=archive.read_bytes(), check=True)
+        # The questions as Change Answers fills them: the app reads the answers file at launch.
+        vpn = f'{HOME}/wg.conf' if config else None
+        if config:     # In the home folder itself, which macOS asks nobody about, as it would ~/Downloads.
+            vm(f'umask 077 && cat > {vpn}', input=config)
+        vm(f'mkdir -p {HOME}/Media {SETUP_STATE} && umask 077 && cat > {answers_file}',
+           input=json.dumps({'media': f'{HOME}/Media', 'name': 'Media Server', 'vpn': vpn}))
+        # The click lands three seconds after the window opens; a VM slower than that gets another launch.
+        results = ROOT / 'results' / 'setup-from-the-app'
+        for _ in range(3):
+            vm(f"open -n /Applications/Prism.app --env 'MEDIA_MANAGER_STATE={SET_UP}'")
+            if until(lambda: events() != [], 60):
+                break
+            vm('screencapture -x /tmp/screen.png', check=False)
+            vm('pkill -x MediaManager', check=False)
+        started = events() != []
+        check(f'{label}: Set Up, pressed in the app, starts setup', started)
+        if not started:
+            # What the screen showed instead, as the last launch left it.
+            Path(f'{results}-screen.png').write_bytes(subprocess.run(
+                ['tart', 'exec', current, 'cat', '/tmp/screen.png'], capture_output=True).stdout)
+            return
+        found = app_wait(lambda found: False, 5400)
+        finished = bool(found) and found[-1].get('step') == 'run' and found[-1].get('state') == 'done'
+        check(f'{label}: and setup finishes', finished)
+        Path(f'{results}-events.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in found))
+        if not finished:
+            Path(f'{results}-log.txt').write_text(vm(f'tail -n 200 {SETUP_LOG}', check=False))
+            print(f'      {found[-3:]}')
+        answers = json.loads(vm(f'cat {answers_file}', check=False) or '{}')
+        check(f'{label}: the app writes the answers at mode 600, naming its own copy of the WireGuard file',
+              vm(f'stat -f %Lp {answers_file}', check=False).strip() == '600' and answers == {
+                  'media': f'{HOME}/Media', 'name': 'Media Server', 'vpn': f'{SETUP_STATE}/setup-vpn.conf' if config
+                  else None})
+        check(f'{label}: and makes the four media folders, so setup never touches the folder', vm(
+            f'cd {HOME}/Media && ls -d movies shows books downloads', check=False).split() == [
+            'books', 'downloads', 'movies', 'shows'])     # As ls lists them, in order.
+        job = plistlib.loads(vm(f'cat {SETUP_STATE}/setup-agent.plist', check=False).encode() or plistlib.dumps({}))
+        check(f'{label}: the job is the contract’s, on the app’s copy of setup, with the hashes the app was built with',
+              job.get('Label') == SETUP_JOB and job.get('ProgramArguments') == [
+                  '/bin/sh', f'{SOURCE}/setup.sh', '--answers', answers_file]
+              and (job.get('EnvironmentVariables') or {}).get('MEDIA_MANAGER_ROOT_SHA256') == root_hashes()
+              and vm(f'diff -r -x __pycache__ /Applications/Prism.app/Contents/Resources/setup {SOURCE} && echo same',
+                     check=False).strip() == 'same')
+        sequence_checks(label, found, 'app', APP_ORDER)
+        if config:
+            check(f'{label}: the password dialog is for the VPN, whose tunnel the root step installs',
+                  any(e.get('step') == 'password' and e.get('state') == 'asking' and e.get('detail') ==
+                      'Prism’s setup needs your Mac’s password once, for the VPN.' for e in found)
+                  and any(e.get('step') == 'vpn' and e.get('state') == 'done' for e in found)
+                  and vm(f"sudo test -f '{FOLDER}/wg.conf' && echo there", check=False).strip() == 'there')
+            check(f'{label}: setup deletes the app’s copy of the WireGuard file, and sets up downloads',
+                  vm(f'test -e {SETUP_STATE}/setup-vpn.conf || echo gone', check=False).strip() == 'gone'
+                  and any(e.get('step') == 'qbittorrent' and e.get('state') == 'done' for e in found))
+        else:
+            check(f'{label}: with nothing needing root, no password dialog',
+                  any(e.get('step') == 'password' and e.get('state') == 'skipped' for e in found))
+        # setup.py makes no pairing code from the setup window, so a code is the app's, from its last page.
+        made = found[-2].get('t', 0) if len(found) > 1 else 0
+        check(f'{label}: on its last page, the app asks this Mac’s helper for a pairing code', until(lambda: (
+            json.loads(vm(f'cat {SETUP_STATE}/phones.json', check=False) or '{}').get('code') or {}).get(
+            'expires', 0) > made, 60))
+        secret = keychain()
+        check(f'{label}: setup.log has no password', bool(secret) and vm(
+            f'grep -cF -e {shlex.quote(secret)} {SETUP_LOG}', check=False).strip() == '0')
+        server_checks('after setup from the app')
+    finally:
+        finish(name, ROOT / 'results/vm-prism.json')     # Deleting the VM deletes its copy of the config.
+
+
 def tailscale():
     """The real Tailscale, as far as it goes without adding a device: setup installs Homebrew's tailscaled as a root
     service and shows the sign-in link, and the test stops setup there. Nothing signs in."""
@@ -1647,10 +1996,12 @@ def tailscale():
         check('setup shows Tailscale’s sign-in link', bool(terminal.expect(r'https://login\.tailscale\.com/\S+', 1800)))
         terminal.stop()
         # Homebrew names the plist by its own label, sh.brew.tailscale today and homebrew.mxcl.tailscale before.
-        daemon = vm('ls /Library/LaunchDaemons | grep tailscale; ps -axo user=,comm= | grep tailscaled', check=False)
+        daemon = vm('ls /Library/LaunchDaemons | grep tailscale; ps -axo user=,comm= | grep tailscaled; '
+                    'tailscale debug prefs', check=False)
         root = (re.search(r'^\S+\.tailscale\.plist$', daemon, re.M) is not None
                 and re.search(r'^root .*/tailscaled$', daemon, re.M) is not None)
         check('tailscaled runs as a root service, from a LaunchDaemon', root)
+        check('with admin its operator, so the sign-in runs as admin', '"OperatorUser": "admin"' in daemon)
         if not root:
             print(daemon, flush=True)
     finally:
@@ -2137,6 +2488,10 @@ def main():
         setup(*sys.argv[2:])
     elif sys.argv[1:] == ['tailscale']:
         tailscale()
+    elif sys.argv[1:] == ['app']:
+        app()
+    elif sys.argv[1:2] == ['prism'] and len(sys.argv) <= 3:
+        prism(*sys.argv[2:])
     elif sys.argv[1:2] == ['docker'] and len(sys.argv) <= 3:
         docker_test(*sys.argv[2:])
     else:

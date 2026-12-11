@@ -209,6 +209,11 @@ struct AppTabs: View {
         } message: {
             Text(downloads.failure ?? "")
         }
+        .alert("Couldn’t Play This", isPresented: Binding(get: { player.unstarted != nil }, set: { if !$0 { player.unstarted = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(player.unstarted ?? "")
+        }
         .sheet(isPresented: Binding(get: { player.isShowingBook }, set: { player.isShowingBook = $0 })) {
             NowPlayingScreen()
         }

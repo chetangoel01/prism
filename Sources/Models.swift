@@ -895,6 +895,9 @@ nonisolated struct BookDownloads: Codable {
 nonisolated struct BookCard: Codable, Hashable, Identifiable {
     let hardcover: Int
     let title: String
+    /// "" when the book has none; nil when the card doesn't say (from an older helper, or a row kept from before), when
+    /// its page keeps room for a line until the details come.
+    let subtitle: String?
     let authors: [String]
     let year: Int?
     let score: Double?
@@ -923,12 +926,33 @@ nonisolated struct BookCard: Codable, Hashable, Identifiable {
     func has(_ format: BookFormat) -> Bool { requested?.contains(format.rawValue) == true }
 }
 
+nonisolated extension BookCard {
+    /// The helper sends `subtitle` null for a book without one, and older cards leave it out.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        hardcover = try container.decode(Int.self, forKey: .hardcover)
+        title = try container.decode(String.self, forKey: .title)
+        subtitle = container.contains(.subtitle) ? try container.decodeIfPresent(String.self, forKey: .subtitle) ?? "" : nil
+        authors = try container.decode([String].self, forKey: .authors)
+        year = try container.decodeIfPresent(Int.self, forKey: .year)
+        score = try container.decodeIfPresent(Double.self, forKey: .score)
+        votes = try container.decodeIfPresent(Int.self, forKey: .votes)
+        picture = try container.decodeIfPresent(String.self, forKey: .picture)
+        series = try container.decodeIfPresent(String.self, forKey: .series)
+        position = try container.decodeIfPresent(Double.self, forKey: .position)
+        count = try container.decodeIfPresent(Int.self, forKey: .count)
+        library = try container.decodeIfPresent(String.self, forKey: .library)
+        requested = try container.decodeIfPresent([String].self, forKey: .requested)
+        after = try container.decodeIfPresent(String.self, forKey: .after)
+        awarded = try container.decodeIfPresent(Int.self, forKey: .awarded)
+    }
+}
+
 /// The helper's `bookDetails` reply, and Discover's featured books: a card with what a book's page shows. Featured ones
 /// carry their place in the month's trending.
 nonisolated struct BookDetails: Decodable {
     let card: BookCard
     let rank: Int?
-    let subtitle: String?
     let pages: Int?
     let description: String?
     let genres: [String]?
@@ -937,13 +961,12 @@ nonisolated struct BookDetails: Decodable {
     let ratings: BookRatings?
     let seriesBooks: [BookCard]?
 
-    private enum CodingKeys: String, CodingKey { case rank, subtitle, pages, description, genres, moods, isbn, ratings, seriesBooks }
+    private enum CodingKeys: String, CodingKey { case rank, pages, description, genres, moods, isbn, ratings, seriesBooks }
 
     init(from decoder: any Decoder) throws {
         card = try BookCard(from: decoder)
         let container = try decoder.container(keyedBy: CodingKeys.self)
         rank = try container.decodeIfPresent(Int.self, forKey: .rank)
-        subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle)
         pages = try container.decodeIfPresent(Int.self, forKey: .pages)
         description = try container.decodeIfPresent(String.self, forKey: .description)
         genres = try container.decodeIfPresent([String].self, forKey: .genres)
@@ -1163,7 +1186,9 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
 @Observable final class Store {
     private(set) var list: DownloadList?
     private(set) var updated: Date?
-    private(set) var failure: String?
+    /// Why the list's last read failed: ServerState tells a refusal from no answer.
+    private(set) var downloadsError: (any Error)?
+    var failure: String? { downloadsError?.localizedDescription }
     private(set) var isChanging = false
     /// Changes when the screen on show should load again.
     private(set) var reloads = 0
@@ -1175,6 +1200,7 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
         didSet {
             guard section != oldValue else { return }
             if !pages.isEmpty { pages = NavigationPath() }
+            ahead = []
             arrival = Arrival(number: arrival.number + 1, way: .tab)
         }
     }
@@ -1182,8 +1208,22 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
     var pages = NavigationPath() {
         didSet {
             guard pages.count != oldValue.count else { return }
+            // Going back keeps the stack it left, for Forward; a page opened anew forgets them.
+            if pages.count < oldValue.count { ahead.append(oldValue) } else if !isGoingForward { ahead = [] }
             arrival = Arrival(number: arrival.number + 1, way: pages.count > oldValue.count ? .forward : .back)
         }
+    }
+    /// The stacks gone back from, the last one first for Forward.
+    private(set) var ahead: [NavigationPath] = []
+    private var isGoingForward = false
+
+    func goBack() { if !pages.isEmpty { pages.removeLast() } }
+
+    func goForward() {
+        guard let next = ahead.popLast() else { return }
+        isGoingForward = true
+        pages = next
+        isGoingForward = false
     }
     /// How what fills the window last changed, set in the same moment as the change, so the content's arrival
     /// (`Arriving`) starts on the frame it shows.
@@ -1306,9 +1346,10 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
         case .success(let new):
             if failure != nil {     // It is answering again.
                 reloads += 1
+                Task { await readServices() }     // Or Docker stopped would still show.
                 Task { await Downloaded.shared.sendPlaces() }
             }
-            (list, updated, failure) = (new, .now, nil)
+            (list, updated, downloadsError) = (new, .now, nil)
             Notifier.shared.notice(new)
             history.append((.now, new.downloadSpeed))
             history.removeAll { $0.time.timeIntervalSinceNow < -600 }
@@ -1316,7 +1357,9 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
         case .failure(let error):
             // Unanswered: the failure waits for the ping, so a window going offline never shows it for a moment first.
             if case Helper.Failure.noAnswer = error, Reach.shared.isOnline { await Reach.shared.check() }
-            failure = error.localizedDescription
+            // Refused for the first time: the stack's parts at once, so Docker stopped shows as that without waiting.
+            if downloadsError == nil, case Helper.Failure.refused = error { Task { await readServices() } }
+            downloadsError = error
         }
     }
 

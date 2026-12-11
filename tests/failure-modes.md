@@ -123,7 +123,7 @@ Services
     becomes part of a command. **E2E**
 63. Restart is sent twice, or to a service that is already restarting. **E2E** (with `restart`)
 64. A stopped, unhealthy or missing container, or Docker itself not running, looks healthy; or one failed read makes
-    every service look down. **E2E** (against Docker; Docker down is checked by reading the code)
+    every service look down; or Docker not running reads as the server not answering (ServerState, in Glance.swift). **E2E** (against Docker; Docker down is checked by reading the code)
 65. An indexer that is switched off on purpose looks like a failure, or a failing one looks fine.
 66. The media selector has stopped or is held, and the screen says nothing.
 67. Any new action lets the app reach a gate the stack depends on: Seerr's `preventSearch`, Prowlarr's automatic search
@@ -1495,3 +1495,70 @@ as "Media Manager".
 580. KOReader on the Kindle offers a place "from device Media Manager", the app's name before it was Prism. (Places are
      saved as device "Prism"; the device id is made as before, so a device's earlier places stay its own, and a place
      saved as "Media Manager" is still named by the device that saved it, else "Prism".) **E2E**
+
+Setup from Prism's setup window (Dec 10, written with the code: `setup.sh --answers`, `server/as-root.sh`, setup's
+progress file and `helper.py --media SECONDS PROGRAM`). `tests/vm.py setup` and `tests/vm.py app` prove the ones marked
+**E2E (VM)**; the clone's authorizationdb stands in for the person at the password dialog, and its image enforces none
+of macOS's Files & Folders questions.
+
+581. The password reaches setup.log, which the app's Show Details shows, or the progress file. (From the setup window
+     setup never says it: the end names the Keychain, and the app shows it from there. No pairing code is made either.)
+     **E2E (VM)** (setup.log checked)
+582. Root runs a file that the person, or any program running as them, changed after the app copied it. (Root copies
+     as-root.sh, install-vpn.sh and vpn.py into a folder only root can change and runs them only once each matches the
+     hash the app was built with; a list that doesn't name all three, or a mismatch, runs nothing and stops setup.)
+     **E2E (VM)** (as-root.sh changed: nothing ran as root)
+583. Root's folder is made in the person's own temporary folder, which `do shell script` passes on as TMPDIR, so they
+     could swap the folder between the check and the run. (mktemp makes it in /tmp, where nobody else can rename it.)
+584. as-root.sh, running as root, appends its events through a link put where the progress file was. (It appends them as
+     the person, with `sudo -u`, so the file stays theirs.)
+585. Homebrew's .pkg isn't the one Homebrew signed. (`pkgutil --check-signature` must say a Developer ID issued by
+     Apple, with Homebrew's team ID, pinned, on the first certificate; otherwise nothing is installed.) Checked against
+     a real download in a clone; the VM test's image already has Homebrew, so the install itself isn't run there.
+586. The password dialog comes every time, or for nothing. (setup.sh shows it only when a part is needed, and names what
+     for: the command line tools, Homebrew, Tailscale's service or a waiting VPN file.) **E2E (VM)** (for Tailscale,
+     then none on Carry On)
+587. Cancel in the dialog leaves setup waiting, or says nothing the app can show. (osascript's cancel stops setup with
+     "Setup needs your Mac’s password to go on." as the password row's error.)
+588. Stop leaves a child running, such as Tailscale's sign-in, or reads as a failure. (SIGINT to setup.py gives a
+     stopped event for the step and the run; the sign-in's `tailscale up` is ended, and each other command dies with
+     setup's wait for it.) **E2E (VM)**
+589. The weekly update writes into the progress file, so the app shows a finished setup as failed. (`setup.py --update`
+     writes no events.)
+590. Carry On after the tunnel took the VPN file stops on the file setup deleted, or turns downloads off. (A waiting
+     file that's gone while the tunnel has its own copy counts as the one given before.)
+591. Progress goes backwards, as checks run in setup.sh and again in setup.py. (A step once done stays done, and a
+     skipped one leaves the total.) **E2E (VM)**
+592. A row waits forever because nothing wrote its end. (Whoever decides a row writes it done or skipped: setup.sh the
+     parts the root step leaves out, setup.py the rest.) **E2E (VM)** (every row, in each mode's order)
+593. A port another program holds, or a Jellyfin setup didn't install, shows up only after the password dialog.
+     (setup.sh checks the fixed ports and Jellyfin.app before it, skipping each port of a service setup.json says setup
+     installed.)
+594. Setup itself touches the media folder from the setup window, so macOS asks about python3 too. (The app makes the
+     four folders; setup works out the Files & Folders pane from the path and the mount table alone.)
+595. Setup says macOS is asking about one program while macOS asks about another. (`helper.py --media 120 PROGRAM`
+     probes one program at a time, with that program's allow event before.) **E2E (VM)** (each program's events, and one
+     program's answer naming only it)
+596. The root step leaves root's files in the person's Homebrew cache and breaks their next brew. (`brew services` runs
+     with root's own HOME and the person's cache, as Homebrew asks for root services; the person's next brew rewrites
+     what root left there. Checked in a clone.)
+597. The sign-in runs as root and leaves Tailscale needing root for `serve`. (Root makes the person tailscaled's
+     operator before any sign-in, and `tailscale up` runs as them.) **E2E (VM)** (in both modes, with `tests/vm.py
+     tailscale` for Terminal: operator set, link shown, nothing signed in)
+598. The answers file or the app's copy of the VPN file can be read by other people on the Mac. (Both are written at
+     mode 600 in the state folder; setup deletes the VPN copy once the tunnel has its own.)
+599. Starting again fails because the job just booted out is still going away. (The app bootstraps up to five times, a
+     second apart, and says so if macOS still doesn't start it.)
+600. Setup ends without an end event (killed, or setup.sh stopping outside its own stop()), and the window shows it
+     going forever, as the job stays loaded after its run. (Only a job launchd says is running counts; otherwise the
+     run's pid must still be setup.)
+601. The Terminal window is closed mid-run. (No end event and the run's process gone: the window says setup stopped
+     before it finished, and to run the command again.)
+602. The Mac restarts mid-run. (The job isn't loaded again at login: at launch the window opens with "Setup stopped when
+     this Mac restarted" and Carry On.)
+603. Stop signals another process that has setup.py's old pid, or the root step's. (Stop is off until setup.py's own run
+     event, and sends SIGINT only once that pid's command line is setup.py's.)
+604. An update to the app mid-run changes setup's files under it. (Each start copies the app's own setup to
+     ~/media-server/source, and the hashes root checks come from the same bundle.)
+605. Once setup is done, the window still treats this Mac as one that has to connect to a server. (At ready the app
+     works out the helper's route again and reads everything from this Mac.)

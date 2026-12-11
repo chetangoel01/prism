@@ -92,7 +92,7 @@ struct HomeScreen: View {
         }
         if let status = store.services {
             if !status.docker {
-                found.append(Problem(id: "docker", title: "Docker Isn’t Running", detail: ServerParts.shared.has("books") ? "Downloads, requests and books are stopped." : "Downloads and requests are stopped.",
+                found.append(Problem(id: "docker", title: ServerState.dockerDown.title, detail: ServerParts.shared.has("books") ? "Downloads, requests and books are stopped." : "Downloads and requests are stopped.",
                                      symbol: "shippingbox"))
             }
             for service in status.services where service.running == false || service.health == "unhealthy" || service.problem != nil {
@@ -174,6 +174,7 @@ struct HomeScreen: View {
                                           subtitle: total > 0 ? length(total - at) + " left" : "", symbol: "film",
                                           progress: total > 0 ? at / total : nil)
                             }
+                            .waitsToPlay(over: .movie(movie.tmdbId))
                             .buttonStyle(.plain)
                             .frame(width: 300)
                             .contextMenu { NavigationLink("Go to Movie", value: movie) }
@@ -188,6 +189,7 @@ struct HomeScreen: View {
                                           symbol: "tv",
                                           progress: episode.position > 0 && episode.runtime > 0 ? episode.position / Double(episode.runtime) : nil)
                             }
+                            .waitsToPlay(over: .episode(episode.id))
                             .buttonStyle(.plain)
                             .frame(width: 300)
                             .contextMenu { NavigationLink("Go to Show", value: next.show) }
@@ -207,6 +209,7 @@ struct HomeScreen: View {
                                               .joined(separator: " · "),
                                           symbol: isMovie ? "film" : "tv", progress: title.place / max(title.kept.duration, 1))
                             }
+                            .waitsToPlay(over: title.playable)
                             .buttonStyle(.plain)
                             .frame(width: 300)
                         }
@@ -231,6 +234,7 @@ struct HomeScreen: View {
                                 PosterCell(picture: book.picture, title: book.title, subtitle: downloads.left(audiobook), symbol: "headphones",
                                            progress: (downloads.resumeAt(audiobook) ?? 0) / max(audiobook.duration, 1), aspect: 1)
                             }
+                            .waitsToPlay(over: .book(audiobook.item))
                             .buttonStyle(.plain)
                             .frame(width: 150)
                             .contextMenu { NavigationLink("Go to Book", value: book) }
@@ -269,6 +273,7 @@ struct HomeScreen: View {
                             PosterCell(picture: title.picture, title: title.kept.title, subtitle: title.kept.subtitle,
                                        symbol: title.playable.kind.symbol, progress: place)
                         }
+                        .waitsToPlay(over: title.playable)
                         .buttonStyle(.plain)
                         .frame(width: 128)
                         .contextMenu {

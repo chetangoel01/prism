@@ -166,8 +166,12 @@ struct ChartPage: View {
             VStack(alignment: .leading, spacing: 18) {
                 header
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 24, alignment: .top)], spacing: 0) {
-                    ForEach(shown, id: \.self) { title in
-                        ChartRow(title: title, choose: choose)
+                    if model.chart == nil, model.failure == nil {
+                        ForEach(0..<8, id: \.self) { _ in ChartRowPlaceholder(rank: 34, poster: 54, spacing: 12) }
+                    } else {
+                        ForEach(shown, id: \.self) { title in
+                            ChartRow(title: title, choose: choose)
+                        }
                     }
                 }
                 .padding(.horizontal)
@@ -176,15 +180,12 @@ struct ChartPage: View {
         }
         .scrollPosition($position)
         .overlay {
-            if model.chart == nil {
-                if let failure = model.failure {
-                    EmptyScreen(title: "Couldn’t Load This List", symbol: "exclamationmark.triangle", message: failure,
-                                action: ("Try Again", { Task { await model.load() } }))
-                } else {
-                    ProgressView()
-                }
+            if model.chart == nil, let failure = model.failure {
+                EmptyScreen(title: "Couldn’t Load This List", symbol: "exclamationmark.triangle", message: failure,
+                            action: ("Try Again", { Task { await model.load() } }))
             }
         }
+        .animation(.easeOut(duration: 0.2), value: model.chart == nil)
         .overlay(alignment: .bottom) { QuickRequestBar() }
         .navigationTitle(model.summary.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -230,6 +231,24 @@ struct ChartPage: View {
             }
         }
         .padding(.horizontal)
+    }
+}
+
+/// A top list's row while the list comes, in the row's own shape: its place's width, its poster and two lines.
+struct ChartRowPlaceholder: View {
+    let rank: CGFloat
+    let poster: CGFloat
+    let spacing: CGFloat
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            Color.clear.frame(width: rank, height: 1)
+            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.primary.opacity(0.08)).frame(width: poster, height: poster * 1.5)
+            PendingLines(widths: [180, 60], tops: [0, 3], line: 20)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 8)
+        .accessibilityHidden(true)
     }
 }
 

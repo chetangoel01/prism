@@ -37,7 +37,7 @@ struct RequestsView: View {
     /// The rows are on their way, with a picture on top: its space is kept from the first frame, so Your Requests and
     /// the rest don't move down when it comes.
     private var awaitingHero: Bool {
-        results == nil && discovery == nil && !rowsFailed && store.failure == nil && Reach.shared.isOnline
+        results == nil && discovery == nil && !rowsFailed && store.server == .answering
     }
     /// Leaves room under the picture for Your Requests and the names of the rows below.
     private var heroHeight: CGFloat { max(height - 392, 400) }
@@ -53,14 +53,17 @@ struct RequestsView: View {
         }
             // The pages go on the window's stack (`store.pages`), over whichever screen is on show.
             .navigationDestination(for: Page.self) { page in
-                switch page {
-                case .person(let person):
-                    PersonPage(person: person, refresh: quick.sent, choose: open)
-                case .explore(let choice):
-                    ExplorePage(choice: choice, services: discovery?.services ?? [], refresh: quick.sent, choose: open)
-                case .chart(let chart):
-                    ChartPage(summary: chart, choose: open)
+                Group {
+                    switch page {
+                    case .person(let person):
+                        PersonPage(person: person, refresh: quick.sent, choose: open)
+                    case .explore(let choice):
+                        ExplorePage(choice: choice, services: discovery?.services ?? [], refresh: quick.sent, choose: open)
+                    case .chart(let chart):
+                        ChartPage(summary: chart, choose: open)
+                    }
                 }
+                .arrivesAsPage()
             }
             .deletes($deleting)
             .whileOnShow(id: store.reloads) { await requests.load(for: [store.reloads], unlessReadIn: 30) }
@@ -95,7 +98,7 @@ struct RequestsView: View {
                     Hero(backdrop: nil, height: heroHeight) { EmptyView() }.accessibilityHidden(true)
                 }
                 // The banner above already says when the server is not answering.
-                if let problem = failure ?? requests.failure, store.failure == nil, results != nil || requests.list != nil {
+                if let problem = failure ?? requests.failure, store.server == .answering, results != nil || requests.list != nil {
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
                         .symbolRenderingMode(.multicolor)
                         .padding(.horizontal, Look.page)

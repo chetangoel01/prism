@@ -7,6 +7,15 @@ nonisolated struct PairingCode: Codable, Identifiable {
     let code, server, link: String
     let expires: Double
     var id: String { code }
+
+    static func qr(_ text: String) -> NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage,
+              let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        return NSImage(cgImage: image, size: output.extent.size)
+    }
 }
 
 /// Settings → Devices: a device asking to connect, with its number, Don't Allow and Allow; the server and every device
@@ -24,7 +33,7 @@ struct DeviceSettings: View {
 
     var body: some View {
         Section("Devices") {
-            if let failure, store.failure == nil {
+            if let failure, store.server == .answering {
                 Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
             }
             ForEach(asking) { request in
@@ -353,7 +362,7 @@ private struct PairingSheet: View {
     var body: some View {
         VStack(spacing: 14) {
             Text("Add iPhone or iPad").font(.title2.bold())
-            if let image = Self.qr(code.link) {
+            if let image = PairingCode.qr(code.link) {
                 Image(nsImage: image)
                     .interpolation(.none)
                     .resizable()
@@ -380,14 +389,5 @@ private struct PairingSheet: View {
         }
         .padding(24)
         .frame(width: 400)
-    }
-
-    private static func qr(_ text: String) -> NSImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage,
-              let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
-        return NSImage(cgImage: image, size: output.extent.size)
     }
 }

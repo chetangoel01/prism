@@ -4,11 +4,15 @@ import SwiftUI
 /// The menu bar draws only an image and a text, as a template, so each state has its own symbol.
 struct MenuBarLabel: View {
     @Environment(Store.self) private var store
+    @State private var setup = Setup.shared
 
     var body: some View {
-        let text = Self.text(list: store.list, failure: store.failure)
+        // While setup goes on, how far it has got.
+        let text = setup.isGoing ? setup.progress?.formatted(.percent.precision(.fractionLength(0))) ?? ""
+            : Self.text(list: store.list, failure: store.failure)
         HStack(spacing: 4) {
-            Image(systemName: Self.symbol(list: store.list, failure: store.failure, alert: store.alert))
+            Image(systemName: setup.isGoing ? "server.rack"
+                  : Self.symbol(list: store.list, server: store.server, failure: store.failure, alert: store.alert))
             if !text.isEmpty { Text(text).monospacedDigit() }
         }
         .accessibilityLabel(["Prism", text].filter { !$0.isEmpty }.joined(separator: ", "))
@@ -23,11 +27,11 @@ struct MenuBarLabel: View {
         return speed(list.downloadSpeed)
     }
 
-    /// Dotted while the server is not answering, an exclamation mark while something needs attention or a
-    /// change was refused, filled while something downloads.
-    static func symbol(list: DownloadList?, failure: String?, alert: String?) -> String {
-        if failure != nil { return "arrow.down.circle.dotted" }
-        guard let list else { return "arrow.down.circle" }
+    /// Dotted while the server is not answering, an exclamation mark while something needs attention, a change was
+    /// refused or the list can't be read, filled while something downloads.
+    static func symbol(list: DownloadList?, server: ServerState, failure: String?, alert: String?) -> String {
+        if server == .notAnswering, failure != nil { return "arrow.down.circle.dotted" }
+        guard let list, failure == nil else { return failure == nil ? "arrow.down.circle" : "exclamationmark.circle" }
         if alert != nil || !list.warnings.isEmpty || list.downloads.contains(where: { $0.group == .problem }) || !list.stoppedLooking.isEmpty {
             return "exclamationmark.circle"
         }
@@ -41,10 +45,21 @@ struct MenuBarMenu: View {
     @Environment(Store.self) private var store
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @State private var setup = Setup.shared
 
     // Only dividers, each after something: a Section puts a separator on both its sides, and two in a row
     // may both be drawn.
     var body: some View {
+        if setup.isGoing {
+            let percent = setup.progress.map { ": " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? ""
+            Text("Setting up \(setup.name ?? "this Mac")" + percent)
+            Button("Show Setup") {
+                openWindow(id: "setup")
+                NSApp.activate()
+            }
+            if setup.mode == "app" { Button("Stop Setup") { setup.stop() }.disabled(!setup.canStop) }
+            Divider()
+        }
         // A device asking to connect, first: it waits five minutes at most.
         let asking = (store.list?.joining ?? []).filter(\.isCurrent)
         ForEach(asking) { request in
@@ -65,7 +80,7 @@ struct MenuBarMenu: View {
             Button("Dismiss") { store.alert = nil }
             Divider()
         }
-        if let failure = store.failure {
+        if let failure = store.server == .dockerDown ? store.server.title : store.failure {
             Text(failure)
         } else if let list = store.list {
             let listed = Self.listed(list), here = Downloaded.shared.waiting.first

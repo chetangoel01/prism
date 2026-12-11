@@ -858,6 +858,8 @@ struct BookChartPage: View {
         do {
             chart = try await Helper.call("bookChart", ["list": summary.id], timeout: 40)
             failure = nil
+            // Its first books' pages, as Discover's rows read theirs.
+            Screens.shared.readAhead("bookDetails", "hardcover", (chart?.books ?? []).prefix(6).map(\.hardcover))
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
         }
@@ -884,6 +886,7 @@ struct BookGenrePage: View {
             let seen = Set((asked == 1 ? [] : books ?? []).map(\.hardcover))
             books = (asked == 1 ? [] : books ?? []) + found.books.filter { !seen.contains($0.hardcover) }
             (page, more, failure) = (asked, found.more, nil)
+            if asked == 1 { Screens.shared.readAhead("bookDetails", "hardcover", found.books.prefix(6).map(\.hardcover)) }
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
             more = false

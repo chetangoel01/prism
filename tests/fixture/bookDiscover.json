@@ -5,6 +5,7 @@
    {
     "hardcover": 446681,
     "title": "Dungeon Crawler Carl",
+    "subtitle": "A LitRPG/Gamelit Adventure",
     "authors": [
      "Matt Dinniman"
     ],
@@ -47,6 +48,7 @@
    {
     "hardcover": 88639,
     "title": "The Hunger Games",
+    "subtitle": "Illustrated Edition",
     "authors": [
      "Suzanne Collins"
     ],
@@ -88,6 +90,7 @@
    {
     "hardcover": 900205,
     "title": "The War of the Worlds",
+    "subtitle": null,
     "authors": [
      "H. G. Wells"
     ],
@@ -125,6 +128,7 @@
    {
     "hardcover": 427473,
     "title": "Red Rising",
+    "subtitle": "Sons of Ares #1",
     "authors": [
      "Pierce Brown"
     ],
@@ -167,6 +171,7 @@
    {
     "hardcover": 379760,
     "title": "1984",
+    "subtitle": "The Facsimile of the Extant Manuscript",
     "authors": [
      "George Orwell"
     ],
@@ -206,6 +211,7 @@
    {
     "hardcover": 446681,
     "title": "Dungeon Crawler Carl",
+    "subtitle": "A LitRPG/Gamelit Adventure",
     "authors": [
      "Matt Dinniman"
     ],
@@ -220,6 +226,7 @@
    {
     "hardcover": 88639,
     "title": "The Hunger Games",
+    "subtitle": "Illustrated Edition",
     "authors": [
      "Suzanne Collins"
     ],
@@ -234,6 +241,7 @@
    {
     "hardcover": 900205,
     "title": "The War of the Worlds",
+    "subtitle": null,
     "authors": [
      "H. G. Wells"
     ],
@@ -248,6 +256,7 @@
    {
     "hardcover": 427473,
     "title": "Red Rising",
+    "subtitle": "Sons of Ares #1",
     "authors": [
      "Pierce Brown"
     ],
@@ -262,6 +271,7 @@
    {
     "hardcover": 379760,
     "title": "1984",
+    "subtitle": "The Facsimile of the Extant Manuscript",
     "authors": [
      "George Orwell"
     ],
@@ -276,6 +286,7 @@
    {
     "hardcover": 428290,
     "title": "A Court of Thorns and Roses",
+    "subtitle": null,
     "authors": [
      "Sarah J. Maas"
     ],
@@ -290,6 +301,7 @@
    {
     "hardcover": 356467,
     "title": "Animal Farm",
+    "subtitle": "Animal Farm",
     "authors": [
      "George Orwell"
     ],
@@ -304,6 +316,7 @@
    {
     "hardcover": 328491,
     "title": "Harry Potter and the Philosopher's Stone",
+    "subtitle": "The Illustrated Edition",
     "authors": [
      "J.K. Rowling"
     ],
@@ -318,6 +331,7 @@
    {
     "hardcover": 312460,
     "title": "Dune",
+    "subtitle": "Teacher's Book",
     "authors": [
      "Frank Herbert"
     ],
@@ -332,6 +346,7 @@
    {
     "hardcover": 175280,
     "title": "Piranesi",
+    "subtitle": null,
     "authors": [
      "Susanna Clarke"
     ],
@@ -346,6 +361,7 @@
    {
     "hardcover": 369692,
     "title": "Mistborn: The Final Empire",
+    "subtitle": "The Final Empire",
     "authors": [
      "Brandon Sanderson"
     ],
@@ -360,6 +376,7 @@
    {
     "hardcover": 455735,
     "title": "There Is No Antimemetics Division",
+    "subtitle": "A Novel",
     "authors": [
      "qntm"
     ],
@@ -374,6 +391,7 @@
    {
     "hardcover": 266084,
     "title": "The Stranger",
+    "subtitle": "The Original Unabridged and Complete Edition",
     "authors": [
      "Albert Camus"
     ],
@@ -388,6 +406,7 @@
    {
     "hardcover": 427971,
     "title": "All Systems Red",
+    "subtitle": "The Murderbot Diaries",
     "authors": [
      "Martha Wells"
     ],
@@ -402,6 +421,7 @@
    {
     "hardcover": 714600,
     "title": "Fourth Wing",
+    "subtitle": null,
     "authors": [
      "Rebecca Yarros"
     ],
@@ -416,6 +436,7 @@
    {
     "hardcover": 1941363,
     "title": "Yesteryear",
+    "subtitle": null,
     "authors": [
      "Caro Claire Burke"
     ],
@@ -430,6 +451,7 @@
    {
     "hardcover": 431713,
     "title": "The Metamorphosis",
+    "subtitle": "A New Translation by Susan Bernofsky",
     "authors": [
      "Franz Kafka"
     ],
@@ -444,6 +466,7 @@
    {
     "hardcover": 436502,
     "title": "A Short Stay in Hell",
+    "subtitle": null,
     "authors": [
      "Steven L. Peck"
     ],
@@ -460,6 +483,7 @@
    {
     "hardcover": 900204,
     "title": "The Valley of Fear",
+    "subtitle": null,
     "authors": [
      "Arthur Conan Doyle"
     ],
@@ -533,6 +557,7 @@
      {
       "hardcover": 1817542,
       "title": "A Parade of Horribles",
+      "subtitle": "Dungeon Crawler Carl, Book 8",
       "authors": [
        "Matt Dinniman"
       ],
@@ -547,6 +572,7 @@
      {
       "hardcover": 1941363,
       "title": "Yesteryear",
+      "subtitle": null,
       "authors": [
        "Caro Claire Burke"
       ],
@@ -561,6 +587,7 @@
      {
       "hardcover": 1989398,
       "title": "Platform Decay",
+      "subtitle": null,
       "authors": [
        "Martha Wells"
       ],
@@ -575,6 +602,7 @@
      {
       "hardcover": 1896373,
       "title": "Operation Bounce House",
+      "subtitle": null,
       "authors": [
        "Matt Dinniman"
       ],
@@ -589,6 +617,7 @@
      {
       "hardcover": 2769384,
       "title": "Threshing Day",
+      "subtitle": "The Empyrean",
       "authors": [
        "Rebecca Yarros"
       ],
@@ -603,6 +632,7 @@
      {
       "hardcover": 1989375,
       "title": "The Faith of Beasts",
+      "subtitle": null,
       "authors": [
        "James S. A. Corey"
       ],
@@ -617,6 +647,7 @@
      {
       "hardcover": 1255177,
       "title": "A Trade of Blood",
+      "subtitle": null,
       "authors": [
        "Robert Jackson Bennett"
       ],
@@ -631,6 +662,7 @@
      {
       "hardcover": 430559,
       "title": "A Court of Splintered Harmony",
+      "subtitle": "A Court of Thorns and Roses 6",
       "authors": [
        "Sarah J. Maas"
       ],
@@ -645,6 +677,7 @@
      {
       "hardcover": 482466,
       "title": "Twelve Months",
+      "subtitle": null,
       "authors": [
        "Jim Butcher"
       ],
@@ -659,6 +692,7 @@
      {
       "hardcover": 503225,
       "title": "The Epic of Gilgamesh",
+      "subtitle": null,
       "authors": [
        "Anonymous"
       ],
@@ -673,6 +707,7 @@
      {
       "hardcover": 1892886,
       "title": "My Husband's Wife",
+      "subtitle": null,
       "authors": [
        "Alice Feeney"
       ],
@@ -687,6 +722,7 @@
      {
       "hardcover": 2034493,
       "title": "Dear Debbie",
+      "subtitle": null,
       "authors": [
        "Freida McFadden"
       ],
@@ -701,6 +737,7 @@
      {
       "hardcover": 2189587,
       "title": "The Fires of December",
+      "subtitle": null,
       "authors": [
        "Brandon Sanderson"
       ],
@@ -715,6 +752,7 @@
      {
       "hardcover": 2045249,
       "title": "Half His Age",
+      "subtitle": null,
       "authors": [
        "Jennette McCurdy"
       ],
@@ -729,6 +767,7 @@
      {
       "hardcover": 1974594,
       "title": "Children of Strife",
+      "subtitle": null,
       "authors": [
        "Adrian Tchaikovsky"
       ],
@@ -743,6 +782,7 @@
      {
       "hardcover": 2638880,
       "title": "The Infinite Extent",
+      "subtitle": null,
       "authors": [
        "Dennis E. Taylor"
       ],
@@ -757,6 +797,7 @@
      {
       "hardcover": 1940346,
       "title": "The Poet Empress",
+      "subtitle": null,
       "authors": [
        "Shen Tao"
       ],
@@ -771,6 +812,7 @@
      {
       "hardcover": 2153361,
       "title": "Rites of the Starling",
+      "subtitle": null,
       "authors": [
        "Devney Perry"
       ],
@@ -785,6 +827,7 @@
      {
       "hardcover": 1814296,
       "title": "This Kingdom Will Not Kill Me",
+      "subtitle": null,
       "authors": [
        "Ilona Andrews"
       ],
@@ -799,6 +842,7 @@
      {
       "hardcover": 2460032,
       "title": "Scion",
+      "subtitle": null,
       "authors": [
        "James Islington"
       ],
@@ -813,6 +857,7 @@
      {
       "hardcover": 2073053,
       "title": "London Falling: A Mysterious Death in a Gilded City and a Family's Search for Truth",
+      "subtitle": null,
       "authors": [
        "Patrick Radden Keefe"
       ],
@@ -827,6 +872,7 @@
      {
       "hardcover": 1988433,
       "title": "The Night We Met",
+      "subtitle": null,
       "authors": [
        "Abby Jimenez"
       ],
@@ -841,6 +887,7 @@
      {
       "hardcover": 2329841,
       "title": "Strangers: A Memoir of Marriage",
+      "subtitle": null,
       "authors": [
        "Belle Burden"
       ],
@@ -855,6 +902,7 @@
      {
       "hardcover": 2094499,
       "title": "Game On",
+      "subtitle": null,
       "authors": [
        "Navessa Allen"
       ],
@@ -869,6 +917,7 @@
      {
       "hardcover": 874677,
       "title": "The Last Contract of Isako",
+      "subtitle": null,
       "authors": [
        "Fonda Lee"
       ],
@@ -883,6 +932,7 @@
      {
       "hardcover": 2319835,
       "title": "Fruit Fly",
+      "subtitle": null,
       "authors": [
        "Josh Silver"
       ],
@@ -897,6 +947,7 @@
      {
       "hardcover": 2646584,
       "title": "The Reverse Centaur’s Guide to Life After AI: How to Think About Artificial Intelligence Before It’s Too Late",
+      "subtitle": null,
       "authors": [
        "Cory Doctorow"
       ],
@@ -911,6 +962,7 @@
      {
       "hardcover": 2196720,
       "title": "The Midnight Train",
+      "subtitle": null,
       "authors": [
        "Matt Haig"
       ],
@@ -925,6 +977,7 @@
      {
       "hardcover": 1998048,
       "title": "Agnes Aubert's Mystical Cat Shelter",
+      "subtitle": null,
       "authors": [
        "Heather Fawcett"
       ],
@@ -939,6 +992,7 @@
      {
       "hardcover": 2028332,
       "title": "The Caretaker",
+      "subtitle": null,
       "authors": [
        "Marcus Kliewer"
       ],
@@ -961,6 +1015,7 @@
      {
       "hardcover": 1768096,
       "title": "The Everlasting",
+      "subtitle": null,
       "authors": [
        "Alix E. Harrow"
       ],
@@ -976,6 +1031,7 @@
      {
       "hardcover": 772009,
       "title": "The Tainted Cup",
+      "subtitle": null,
       "authors": [
        "Robert Jackson Bennett"
       ],
@@ -991,6 +1047,7 @@
      {
       "hardcover": 455976,
       "title": "Nettle & Bone",
+      "subtitle": null,
       "authors": [
        "T. Kingfisher"
       ],
@@ -1006,6 +1063,7 @@
      {
       "hardcover": 1377550,
       "title": "A Desolation Called Peace",
+      "subtitle": null,
       "authors": [
        "Arkady Martine"
       ],
@@ -1021,6 +1079,7 @@
      {
       "hardcover": 440171,
       "title": "Network Effect",
+      "subtitle": null,
       "authors": [
        "Martha Wells"
       ],
@@ -1036,6 +1095,7 @@
      {
       "hardcover": 92482,
       "title": "A Memory Called Empire",
+      "subtitle": null,
       "authors": [
        "Arkady Martine"
       ],
@@ -1051,6 +1111,7 @@
      {
       "hardcover": 186438,
       "title": "The Calculating Stars",
+      "subtitle": null,
       "authors": [
        "Mary Robinette Kowal"
       ],
@@ -1066,6 +1127,7 @@
      {
       "hardcover": 427884,
       "title": "The Stone Sky",
+      "subtitle": null,
       "authors": [
        "N. K. Jemisin"
       ],
@@ -1081,6 +1143,7 @@
      {
       "hardcover": 427868,
       "title": "The Obelisk Gate",
+      "subtitle": null,
       "authors": [
        "N. K. Jemisin"
       ],
@@ -1096,6 +1159,7 @@
      {
       "hardcover": 427825,
       "title": "The Fifth Season",
+      "subtitle": null,
       "authors": [
        "N. K. Jemisin"
       ],
@@ -1111,6 +1175,7 @@
      {
       "hardcover": 208339,
       "title": "The Three-Body Problem",
+      "subtitle": null,
       "authors": [
        "Cixin Liu"
       ],
@@ -1126,6 +1191,7 @@
      {
       "hardcover": 95034,
       "title": "Ancillary Justice",
+      "subtitle": null,
       "authors": [
        "Ann Leckie"
       ],
@@ -1141,6 +1207,7 @@
      {
       "hardcover": 336161,
       "title": "Redshirts",
+      "subtitle": null,
       "authors": [
        "John Scalzi"
       ],
@@ -1156,6 +1223,7 @@
      {
       "hardcover": 365637,
       "title": "Among Others",
+      "subtitle": null,
       "authors": [
        "Jo Walton"
       ],
@@ -1171,6 +1239,7 @@
      {
       "hardcover": 341802,
       "title": "Blackout",
+      "subtitle": null,
       "authors": [
        "Connie Willis"
       ],
@@ -1186,6 +1255,7 @@
      {
       "hardcover": 438690,
       "title": "The City & The City",
+      "subtitle": null,
       "authors": [
        "China Miéville"
       ],
@@ -1201,6 +1271,7 @@
      {
       "hardcover": 270087,
       "title": "The Graveyard Book",
+      "subtitle": null,
       "authors": [
        "Neil Gaiman"
       ],
@@ -1216,6 +1287,7 @@
      {
       "hardcover": 377099,
       "title": "The Yiddish Policemen's Union",
+      "subtitle": null,
       "authors": [
        "Michael Chabon"
       ],
@@ -1231,6 +1303,7 @@
      {
       "hardcover": 430708,
       "title": "Rainbows End",
+      "subtitle": null,
       "authors": [
        "Vernor Vinge"
       ],
@@ -1246,6 +1319,7 @@
      {
       "hardcover": 383752,
       "title": "Spin",
+      "subtitle": null,
       "authors": [
        "Robert Charles Wilson"
       ],
@@ -1261,6 +1335,7 @@
      {
       "hardcover": 212183,
       "title": "Jonathan Strange & Mr Norrell",
+      "subtitle": null,
       "authors": [
        "Susanna Clarke"
       ],
@@ -1276,6 +1351,7 @@
      {
       "hardcover": 381205,
       "title": "Paladin of Souls",
+      "subtitle": null,
       "authors": [
        "Lois McMaster Bujold"
       ],
@@ -1291,6 +1367,7 @@
      {
       "hardcover": 469082,
       "title": "Hominids",
+      "subtitle": null,
       "authors": [
        "Robert J. Sawyer"
       ],
@@ -1306,6 +1383,7 @@
      {
       "hardcover": 657,
       "title": "American Gods",
+      "subtitle": null,
       "authors": [
        "Neil Gaiman"
       ],
@@ -1321,6 +1399,7 @@
      {
       "hardcover": 383236,
       "title": "Harry Potter and the Goblet of Fire",
+      "subtitle": "The Illustrated Edition",
       "authors": [
        "J.K. Rowling"
       ],
@@ -1336,6 +1415,7 @@
      {
       "hardcover": 430652,
       "title": "A Deepness in the Sky",
+      "subtitle": null,
       "authors": [
        "Vernor Vinge"
       ],
@@ -1351,6 +1431,7 @@
      {
       "hardcover": 216723,
       "title": "To Say Nothing of the Dog",
+      "subtitle": null,
       "authors": [
        "Connie Willis"
       ],
@@ -1366,6 +1447,7 @@
      {
       "hardcover": 322159,
       "title": "Forever Peace",
+      "subtitle": null,
       "authors": [
        "Joe Haldeman"
       ],
@@ -1381,6 +1463,7 @@
      {
       "hardcover": 167439,
       "title": "Blue Mars",
+      "subtitle": null,
       "authors": [
        "Kim Stanley Robinson"
       ],
@@ -1396,6 +1479,7 @@
      {
       "hardcover": 82662,
       "title": "The Diamond Age: Or, A Young Lady's Illustrated Primer",
+      "subtitle": null,
       "authors": [
        "Neal Stephenson"
       ],
@@ -1411,6 +1495,7 @@
      {
       "hardcover": 442049,
       "title": "Mirror Dance",
+      "subtitle": null,
       "authors": [
        "Lois McMaster Bujold"
       ],
@@ -1426,6 +1511,7 @@
      {
       "hardcover": 8533,
       "title": "Green Mars",
+      "subtitle": null,
       "authors": [
        "Kim Stanley Robinson"
       ],
@@ -1441,6 +1527,7 @@
      {
       "hardcover": 427468,
       "title": "A Fire Upon the Deep",
+      "subtitle": null,
       "authors": [
        "Vernor Vinge"
       ],
@@ -1456,6 +1543,7 @@
      {
       "hardcover": 458046,
       "title": "Barrayar",
+      "subtitle": null,
       "authors": [
        "Lois McMaster Bujold"
       ],
@@ -1471,6 +1559,7 @@
      {
       "hardcover": 458118,
       "title": "The Vor Game",
+      "subtitle": null,
       "authors": [
        "Lois McMaster Bujold"
       ],
@@ -1486,6 +1575,7 @@
      {
       "hardcover": 427460,
       "title": "Hyperion",
+      "subtitle": null,
       "authors": [
        "Dan Simmons"
       ],
@@ -1501,6 +1591,7 @@
      {
       "hardcover": 438103,
       "title": "Cyteen",
+      "subtitle": null,
       "authors": [
        "C. J. Cherryh"
       ],
@@ -1516,6 +1607,7 @@
      {
       "hardcover": 135234,
       "title": "The Uplift War",
+      "subtitle": null,
       "authors": [
        "David Brin"
       ],
@@ -1531,6 +1623,7 @@
      {
       "hardcover": 50772,
       "title": "Speaker for the Dead",
+      "subtitle": null,
       "authors": [
        "Orson Scott Card"
       ],
@@ -1546,6 +1639,7 @@
      {
       "hardcover": 158268,
       "title": "Ender's Game",
+      "subtitle": null,
       "authors": [
        "Orson Scott Card"
       ],
@@ -1561,6 +1655,7 @@
      {
       "hardcover": 313448,
       "title": "Neuromancer",
+      "subtitle": null,
       "authors": [
        "William Gibson"
       ],
@@ -1576,6 +1671,7 @@
      {
       "hardcover": 117734,
       "title": "Startide Rising",
+      "subtitle": null,
       "authors": [
        "David Brin"
       ],
@@ -1591,6 +1687,7 @@
      {
       "hardcover": 46423,
       "title": "Foundation's Edge",
+      "subtitle": null,
       "authors": [
        "Isaac Asimov"
       ],
@@ -1606,6 +1703,7 @@
      {
       "hardcover": 441102,
       "title": "Downbelow Station",
+      "subtitle": null,
       "authors": [
        "C. J. Cherryh"
       ],
@@ -1621,6 +1719,7 @@
      {
       "hardcover": 445458,
       "title": "The Snow Queen",
+      "subtitle": null,
       "authors": [
        "Joan D. Vinge"
       ],
@@ -1636,6 +1735,7 @@
      {
       "hardcover": 14254,
       "title": "The Fountains of Paradise",
+      "subtitle": null,
       "authors": [
        "Arthur C. Clarke"
       ],
@@ -1651,6 +1751,7 @@
      {
       "hardcover": 50133,
       "title": "Dreamsnake",
+      "subtitle": null,
       "authors": [
        "Vonda N. McIntyre"
       ],
@@ -1666,6 +1767,7 @@
      {
       "hardcover": 97435,
       "title": "Gateway",
+      "subtitle": null,
       "authors": [
        "Frederik Pohl"
       ],
@@ -1681,6 +1783,7 @@
      {
       "hardcover": 243782,
       "title": "Where Late the Sweet Birds Sang",
+      "subtitle": null,
       "authors": [
        "Kate Wilhelm"
       ],
@@ -1696,6 +1799,7 @@
      {
       "hardcover": 427389,
       "title": "The Forever War",
+      "subtitle": null,
       "authors": [
        "Joe Haldeman"
       ],
@@ -1711,6 +1815,7 @@
      {
       "hardcover": 267204,
       "title": "The Dispossessed",
+      "subtitle": null,
       "authors": [
        "Ursula K. Le Guin"
       ],
@@ -1726,6 +1831,7 @@
      {
       "hardcover": 4720,
       "title": "Rendezvous with Rama",
+      "subtitle": null,
       "authors": [
        "Arthur C. Clarke"
       ],
@@ -1741,6 +1847,7 @@
      {
       "hardcover": 53731,
       "title": "The Gods Themselves",
+      "subtitle": null,
       "authors": [
        "Isaac Asimov"
       ],
@@ -1756,6 +1863,7 @@
      {
       "hardcover": 266851,
       "title": "To Your Scattered Bodies Go",
+      "subtitle": null,
       "authors": [
        "Philip José Farmer"
       ],
@@ -1771,6 +1879,7 @@
      {
       "hardcover": 427450,
       "title": "Ringworld",
+      "subtitle": null,
       "authors": [
        "Larry Niven"
       ],
@@ -1786,6 +1895,7 @@
      {
       "hardcover": 377842,
       "title": "The Left Hand of Darkness",
+      "subtitle": null,
       "authors": [
        "Ursula K. Le Guin"
       ],
@@ -1801,6 +1911,7 @@
      {
       "hardcover": 234907,
       "title": "Stand on Zanzibar",
+      "subtitle": null,
       "authors": [
        "John Brunner"
       ],
@@ -1816,6 +1927,7 @@
      {
       "hardcover": 109204,
       "title": "Lord of Light",
+      "subtitle": null,
       "authors": [
        "Roger Zelazny"
       ],
@@ -1831,6 +1943,7 @@
      {
       "hardcover": 374771,
       "title": "The Moon Is a Harsh Mistress",
+      "subtitle": null,
       "authors": [
        "Robert A. Heinlein"
       ],
@@ -1846,6 +1959,7 @@
      {
       "hardcover": 312460,
       "title": "Dune",
+      "subtitle": "Teacher's Book",
       "authors": [
        "Frank Herbert"
       ],
@@ -1861,6 +1975,7 @@
      {
       "hardcover": 469081,
       "title": "The Wanderer",
+      "subtitle": null,
       "authors": [
        "Fritz Leiber"
       ],
@@ -1876,6 +1991,7 @@
      {
       "hardcover": 439866,
       "title": "Way Station",
+      "subtitle": null,
       "authors": [
        "Clifford D. Simak"
       ],
@@ -1891,6 +2007,7 @@
      {
       "hardcover": 66330,
       "title": "The Man in the High Castle",
+      "subtitle": null,
       "authors": [
        "Philip K. Dick"
       ],
@@ -1906,6 +2023,7 @@
      {
       "hardcover": 52407,
       "title": "Stranger in a Strange Land",
+      "subtitle": null,
       "authors": [
        "Robert A. Heinlein"
       ],
@@ -1921,6 +2039,7 @@
      {
       "hardcover": 361784,
       "title": "A Canticle for Leibowitz",
+      "subtitle": null,
       "authors": [
        "Walter M. Miller Jr."
       ],
@@ -1936,6 +2055,7 @@
      {
       "hardcover": 379327,
       "title": "Starship Troopers",
+      "subtitle": null,
       "authors": [
        "Robert A. Heinlein"
       ],
@@ -1951,6 +2071,7 @@
      {
       "hardcover": 469084,
       "title": "A Case of Conscience",
+      "subtitle": null,
       "authors": [
        "James Blish"
       ],
@@ -1966,6 +2087,7 @@
      {
       "hardcover": 469070,
       "title": "The Big Time",
+      "subtitle": null,
       "authors": [
        "Fritz Leiber"
       ],
@@ -1981,6 +2103,7 @@
      {
       "hardcover": 215074,
       "title": "Double Star",
+      "subtitle": null,
       "authors": [
        "Robert A. Heinlein"
       ],
@@ -1996,6 +2119,7 @@
      {
       "hardcover": 49818,
       "title": "They'd Rather Be Right",
+      "subtitle": null,
       "authors": [
        "Mark Clifton",
        "Frank Riley"
@@ -2012,6 +2136,7 @@
      {
       "hardcover": 32296,
       "title": "The Demolished Man",
+      "subtitle": null,
       "authors": [
        "Alfred Bester"
       ],
@@ -2035,6 +2160,7 @@
      {
       "hardcover": 2524754,
       "title": "The End of Everything",
+      "subtitle": null,
       "authors": [
        "M. John Harrison"
       ],
@@ -2050,6 +2176,7 @@
      {
       "hardcover": 775856,
       "title": "Orbital",
+      "subtitle": null,
       "authors": [
        "Samantha Harvey"
       ],
@@ -2065,6 +2192,7 @@
      {
       "hardcover": 809083,
       "title": "Prophet Song",
+      "subtitle": null,
       "authors": [
        "Paul Lynch"
       ],
@@ -2080,6 +2208,7 @@
      {
       "hardcover": 558737,
       "title": "The Seven Moons of Maali Almeida",
+      "subtitle": null,
       "authors": [
        "Shehan Karunatilaka"
       ],
@@ -2095,6 +2224,7 @@
      {
       "hardcover": 222352,
       "title": "The Promise",
+      "subtitle": null,
       "authors": [
        "Damon Galgut"
       ],
@@ -2110,6 +2240,7 @@
      {
       "hardcover": 375414,
       "title": "Shuggie Bain",
+      "subtitle": null,
       "authors": [
        "Douglas Stuart"
       ],
@@ -2125,6 +2256,7 @@
      {
       "hardcover": 427917,
       "title": "The Testaments",
+      "subtitle": null,
       "authors": [
        "Margaret Atwood"
       ],
@@ -2140,6 +2272,7 @@
      {
       "hardcover": 191013,
       "title": "Milkman",
+      "subtitle": null,
       "authors": [
        "Anna Burns"
       ],
@@ -2155,6 +2288,7 @@
      {
       "hardcover": 377416,
       "title": "Lincoln in the Bardo",
+      "subtitle": null,
       "authors": [
        "George Saunders"
       ],
@@ -2170,6 +2304,7 @@
      {
       "hardcover": 13309,
       "title": "The Sellout",
+      "subtitle": null,
       "authors": [
        "Paul Beatty"
       ],
@@ -2185,6 +2320,7 @@
      {
       "hardcover": 431417,
       "title": "A Brief History of Seven Killings",
+      "subtitle": null,
       "authors": [
        "Marlon James"
       ],
@@ -2200,6 +2336,7 @@
      {
       "hardcover": 481542,
       "title": "The Narrow Road to the Deep North",
+      "subtitle": null,
       "authors": [
        "Richard Flanagan"
       ],
@@ -2215,6 +2352,7 @@
      {
       "hardcover": 24970,
       "title": "The Luminaries",
+      "subtitle": null,
       "authors": [
        "Eleanor Catton"
       ],
@@ -2230,6 +2368,7 @@
      {
       "hardcover": 374087,
       "title": "Bring Up the Bodies",
+      "subtitle": null,
       "authors": [
        "Hilary Mantel"
       ],
@@ -2245,6 +2384,7 @@
      {
       "hardcover": 381584,
       "title": "The Sense of an Ending",
+      "subtitle": null,
       "authors": [
        "Julian Barnes"
       ],
@@ -2260,6 +2400,7 @@
      {
       "hardcover": 586198,
       "title": "The Finkler Question",
+      "subtitle": null,
       "authors": [
        "Howard Jacobson"
       ],
@@ -2275,6 +2416,7 @@
      {
       "hardcover": 153901,
       "title": "Wolf Hall",
+      "subtitle": null,
       "authors": [
        "Hilary Mantel"
       ],
@@ -2290,6 +2432,7 @@
      {
       "hardcover": 429555,
       "title": "The White Tiger",
+      "subtitle": null,
       "authors": [
        "Aravind Adiga"
       ],
@@ -2305,6 +2448,7 @@
      {
       "hardcover": 435837,
       "title": "The Gathering",
+      "subtitle": null,
       "authors": [
        "Anne Enright"
       ],
@@ -2320,6 +2464,7 @@
      {
       "hardcover": 378866,
       "title": "The Inheritance of Loss",
+      "subtitle": null,
       "authors": [
        "Kiran Desai"
       ],
@@ -2335,6 +2480,7 @@
      {
       "hardcover": 442458,
       "title": "The Sea",
+      "subtitle": null,
       "authors": [
        "John Banville"
       ],
@@ -2350,6 +2496,7 @@
      {
       "hardcover": 384153,
       "title": "The Line of Beauty",
+      "subtitle": null,
       "authors": [
        "Alan Hollinghurst"
       ],
@@ -2365,6 +2512,7 @@
      {
       "hardcover": 432479,
       "title": "Vernon God Little",
+      "subtitle": null,
       "authors": [
        "D.B.C. Pierre"
       ],
@@ -2380,6 +2528,7 @@
      {
       "hardcover": 259662,
       "title": "Life of Pi",
+      "subtitle": null,
       "authors": [
        "Yann Martel"
       ],
@@ -2395,6 +2544,7 @@
      {
       "hardcover": 456918,
       "title": "True History of the Kelly Gang",
+      "subtitle": null,
       "authors": [
        "Peter Carey"
       ],
@@ -2410,6 +2560,7 @@
      {
       "hardcover": 338637,
       "title": "The Blind Assassin",
+      "subtitle": null,
       "authors": [
        "Margaret Atwood"
       ],
@@ -2425,6 +2576,7 @@
      {
       "hardcover": 383730,
       "title": "Disgrace",
+      "subtitle": null,
       "authors": [
        "J. M. Coetzee"
       ],
@@ -2440,6 +2592,7 @@
      {
       "hardcover": 263466,
       "title": "Amsterdam",
+      "subtitle": null,
       "authors": [
        "Ian McEwan"
       ],
@@ -2455,6 +2608,7 @@
      {
       "hardcover": 719,
       "title": "The God of Small Things",
+      "subtitle": null,
       "authors": [
        "Arundhati Roy"
       ],
@@ -2470,6 +2624,7 @@
      {
       "hardcover": 797730,
       "title": "Last Orders",
+      "subtitle": null,
       "authors": [
        "Graham Swift"
       ],
@@ -2485,6 +2640,7 @@
      {
       "hardcover": 231057,
       "title": "The Ghost Road",
+      "subtitle": null,
       "authors": [
        "Pat Barker"
       ],
@@ -2500,6 +2656,7 @@
      {
       "hardcover": 664646,
       "title": "How Late It Was, How Late",
+      "subtitle": null,
       "authors": [
        "James Kelman"
       ],
@@ -2515,6 +2672,7 @@
      {
       "hardcover": 42169,
       "title": "Paddy Clarke Ha Ha Ha",
+      "subtitle": null,
       "authors": [
        "Roddy Doyle"
       ],
@@ -2530,6 +2688,7 @@
      {
       "hardcover": 331159,
       "title": "The English Patient",
+      "subtitle": null,
       "authors": [
        "Michael Ondaatje"
       ],
@@ -2545,6 +2704,7 @@
      {
       "hardcover": 447466,
       "title": "The Famished Road",
+      "subtitle": null,
       "authors": [
        "Ben Okri"
       ],
@@ -2560,6 +2720,7 @@
      {
       "hardcover": 117910,
       "title": "Possession",
+      "subtitle": null,
       "authors": [
        "A.S. Byatt"
       ],
@@ -2575,6 +2736,7 @@
      {
       "hardcover": 136692,
       "title": "The Remains of the Day",
+      "subtitle": null,
       "authors": [
        "Kazuo Ishiguro"
       ],
@@ -2590,6 +2752,7 @@
      {
       "hardcover": 458694,
       "title": "Oscar and Lucinda",
+      "subtitle": null,
       "authors": [
        "Peter Carey"
       ],
@@ -2605,6 +2768,7 @@
      {
       "hardcover": 511237,
       "title": "Moon Tiger",
+      "subtitle": null,
       "authors": [
        "Penelope Lively"
       ],
@@ -2620,6 +2784,7 @@
      {
       "hardcover": 442459,
       "title": "The Old Devils",
+      "subtitle": null,
       "authors": [
        "Kingsley Amis"
       ],
@@ -2635,6 +2800,7 @@
      {
       "hardcover": 204733,
       "title": "The Bone People",
+      "subtitle": null,
       "authors": [
        "Keri Hulme"
       ],
@@ -2650,6 +2816,7 @@
      {
       "hardcover": 170456,
       "title": "Hotel du Lac",
+      "subtitle": null,
       "authors": [
        "Anita Brookner"
       ],
@@ -2665,6 +2832,7 @@
      {
       "hardcover": 1213919,
       "title": "Life & Times of Michael K",
+      "subtitle": null,
       "authors": [
        "J. M. Coetzee"
       ],
@@ -2680,6 +2848,7 @@
      {
       "hardcover": 290592,
       "title": "Schindler's Ark",
+      "subtitle": null,
       "authors": [
        "Thomas Keneally"
       ],
@@ -2695,6 +2864,7 @@
      {
       "hardcover": 234994,
       "title": "Midnight's Children",
+      "subtitle": null,
       "authors": [
        "Salman Rushdie"
       ],
@@ -2710,6 +2880,7 @@
      {
       "hardcover": 177837,
       "title": "Rites of Passage",
+      "subtitle": null,
       "authors": [
        "William Golding"
       ],
@@ -2725,6 +2896,7 @@
      {
       "hardcover": 588683,
       "title": "Offshore",
+      "subtitle": null,
       "authors": [
        "Penelope Fitzgerald"
       ],
@@ -2740,6 +2912,7 @@
      {
       "hardcover": 467821,
       "title": "The Sea, the Sea",
+      "subtitle": null,
       "authors": [
        "Iris Murdoch"
       ],
@@ -2755,6 +2928,7 @@
      {
       "hardcover": 729430,
       "title": "Saville",
+      "subtitle": null,
       "authors": [
        "David Storey"
       ],
@@ -2770,6 +2944,7 @@
      {
       "hardcover": 639471,
       "title": "Heat and Dust",
+      "subtitle": null,
       "authors": [
        "Ruth Prawer Jhabvala"
       ],
@@ -2785,6 +2960,7 @@
      {
       "hardcover": 470276,
       "title": "The Conservationist",
+      "subtitle": null,
       "authors": [
        "Nadine Gordimer"
       ],
@@ -2800,6 +2976,7 @@
      {
       "hardcover": 483686,
       "title": "The Siege of Krishnapur",
+      "subtitle": null,
       "authors": [
        "J.G. Farrell"
       ],
@@ -2815,6 +2992,7 @@
      {
       "hardcover": 843817,
       "title": "G.",
+      "subtitle": null,
       "authors": [
        "John Berger"
       ],
@@ -2830,6 +3008,7 @@
      {
       "hardcover": 4328,
       "title": "In a Free State",
+      "subtitle": null,
       "authors": [
        "V.S. Naipaul"
       ],
@@ -2845,6 +3024,7 @@
      {
       "hardcover": 442383,
       "title": "Troubles",
+      "subtitle": null,
       "authors": [
        "J.G. Farrell"
       ],
@@ -2860,6 +3040,7 @@
      {
       "hardcover": 858492,
       "title": "Something to Answer For",
+      "subtitle": null,
       "authors": [
        "P.H. Newby"
       ],
@@ -2883,6 +3064,7 @@
      {
       "hardcover": 512106,
       "title": "Demon Copperhead",
+      "subtitle": null,
       "authors": [
        "Barbara Kingsolver"
       ],
@@ -2898,6 +3080,7 @@
      {
       "hardcover": 455433,
       "title": "The Netanyahus",
+      "subtitle": null,
       "authors": [
        "Joshua Cohen"
       ],
@@ -2913,6 +3096,7 @@
      {
       "hardcover": 432398,
       "title": "The Night Watchman",
+      "subtitle": null,
       "authors": [
        "Louise Erdrich"
       ],
@@ -2928,6 +3112,7 @@
      {
       "hardcover": 430515,
       "title": "The Nickel Boys",
+      "subtitle": null,
       "authors": [
        "Colson Whitehead"
       ],
@@ -2943,6 +3128,7 @@
      {
       "hardcover": 243129,
       "title": "The Overstory",
+      "subtitle": null,
       "authors": [
        "Richard Powers"
       ],
@@ -2958,6 +3144,7 @@
      {
       "hardcover": 32587,
       "title": "Less",
+      "subtitle": null,
       "authors": [
        "Andrew Sean Greer"
       ],
@@ -2973,6 +3160,7 @@
      {
       "hardcover": 1487609,
       "title": "The Underground Railroad",
+      "subtitle": null,
       "authors": [
        "Colson Whitehead"
       ],
@@ -2988,6 +3176,7 @@
      {
       "hardcover": 432357,
       "title": "The Sympathizer",
+      "subtitle": null,
       "authors": [
        "Viet Thanh Nguyen"
       ],
@@ -3003,6 +3192,7 @@
      {
       "hardcover": 478556,
       "title": "All the Light We Cannot See",
+      "subtitle": null,
       "authors": [
        "Anthony Doerr"
       ],
@@ -3018,6 +3208,7 @@
      {
       "hardcover": 381936,
       "title": "The Goldfinch",
+      "subtitle": null,
       "authors": [
        "Donna Tartt"
       ],
@@ -3033,6 +3224,7 @@
      {
       "hardcover": 105179,
       "title": "The Orphan Master's Son",
+      "subtitle": null,
       "authors": [
        "Adam Johnson"
       ],
@@ -3048,6 +3240,7 @@
      {
       "hardcover": 10099,
       "title": "A Visit from the Goon Squad",
+      "subtitle": null,
       "authors": [
        "Jennifer Egan"
       ],
@@ -3063,6 +3256,7 @@
      {
       "hardcover": 432218,
       "title": "Tinkers",
+      "subtitle": null,
       "authors": [
        "Paul Harding"
       ],
@@ -3078,6 +3272,7 @@
      {
       "hardcover": 263963,
       "title": "Olive Kitteridge",
+      "subtitle": null,
       "authors": [
        "Elizabeth Strout"
       ],
@@ -3093,6 +3288,7 @@
      {
       "hardcover": 375620,
       "title": "The Brief Wondrous Life of Oscar Wao",
+      "subtitle": null,
       "authors": [
        "Junot Díaz"
       ],
@@ -3108,6 +3304,7 @@
      {
       "hardcover": 36087,
       "title": "The Road",
+      "subtitle": null,
       "authors": [
        "Cormac McCarthy"
       ],
@@ -3123,6 +3320,7 @@
      {
       "hardcover": 93917,
       "title": "March",
+      "subtitle": null,
       "authors": [
        "Geraldine Brooks"
       ],
@@ -3138,6 +3336,7 @@
      {
       "hardcover": 247430,
       "title": "Gilead",
+      "subtitle": null,
       "authors": [
        "Marilynne Robinson"
       ],
@@ -3153,6 +3352,7 @@
      {
       "hardcover": 1968427,
       "title": "The Known World",
+      "subtitle": null,
       "authors": [
        "Edward P. Jones"
       ],
@@ -3168,6 +3368,7 @@
      {
       "hardcover": 89970,
       "title": "Middlesex",
+      "subtitle": null,
       "authors": [
        "Jeffrey Eugenides"
       ],
@@ -3183,6 +3384,7 @@
      {
       "hardcover": 432262,
       "title": "Empire Falls",
+      "subtitle": null,
       "authors": [
        "Richard Russo"
       ],
@@ -3198,6 +3400,7 @@
      {
       "hardcover": 467910,
       "title": "The Amazing Adventures of Kavalier & Clay",
+      "subtitle": null,
       "authors": [
        "Michael Chabon"
       ],
@@ -3213,6 +3416,7 @@
      {
       "hardcover": 431161,
       "title": "Interpreter of Maladies",
+      "subtitle": null,
       "authors": [
        "Jhumpa Lahiri"
       ],
@@ -3228,6 +3432,7 @@
      {
       "hardcover": 97761,
       "title": "The Hours",
+      "subtitle": null,
       "authors": [
        "Michael Cunningham"
       ],
@@ -3243,6 +3448,7 @@
      {
       "hardcover": 114901,
       "title": "American Pastoral",
+      "subtitle": null,
       "authors": [
        "Philip Roth"
       ],
@@ -3258,6 +3464,7 @@
      {
       "hardcover": 286272,
       "title": "Martin Dressler",
+      "subtitle": null,
       "authors": [
        "Steven Millhauser"
       ],
@@ -3273,6 +3480,7 @@
      {
       "hardcover": 332211,
       "title": "Independence Day",
+      "subtitle": null,
       "authors": [
        "Richard Ford"
       ],
@@ -3288,6 +3496,7 @@
      {
       "hardcover": 132953,
       "title": "The Stone Diaries",
+      "subtitle": null,
       "authors": [
        "Carol Shields"
       ],
@@ -3303,6 +3512,7 @@
      {
       "hardcover": 148073,
       "title": "The Shipping News",
+      "subtitle": null,
       "authors": [
        "Annie Proulx"
       ],
@@ -3318,6 +3528,7 @@
      {
       "hardcover": 432377,
       "title": "A Good Scent from a Strange Mountain",
+      "subtitle": null,
       "authors": [
        "Robert Olen Butler"
       ],
@@ -3333,6 +3544,7 @@
      {
       "hardcover": 175986,
       "title": "A Thousand Acres",
+      "subtitle": null,
       "authors": [
        "Jane Smiley"
       ],
@@ -3348,6 +3560,7 @@
      {
       "hardcover": 177149,
       "title": "Rabbit at Rest",
+      "subtitle": null,
       "authors": [
        "John Updike"
       ],
@@ -3363,6 +3576,7 @@
      {
       "hardcover": 432387,
       "title": "The Mambo Kings Play Songs of Love",
+      "subtitle": null,
       "authors": [
        "Oscar Hijuelos"
       ],
@@ -3378,6 +3592,7 @@
      {
       "hardcover": 432367,
       "title": "Breathing Lessons",
+      "subtitle": null,
       "authors": [
        "Anne Tyler"
       ],
@@ -3393,6 +3608,7 @@
      {
       "hardcover": 374373,
       "title": "Beloved",
+      "subtitle": null,
       "authors": [
        "Toni Morrison"
       ],
@@ -3408,6 +3624,7 @@
      {
       "hardcover": 432272,
       "title": "A Summons to Memphis",
+      "subtitle": null,
       "authors": [
        "Peter Taylor"
       ],
@@ -3423,6 +3640,7 @@
      {
       "hardcover": 221025,
       "title": "Lonesome Dove",
+      "subtitle": null,
       "authors": [
        "Larry McMurtry"
       ],
@@ -3438,6 +3656,7 @@
      {
       "hardcover": 365160,
       "title": "Foreign Affairs",
+      "subtitle": null,
       "authors": [
        "Alison Lurie"
       ],
@@ -3453,6 +3672,7 @@
      {
       "hardcover": 432382,
       "title": "Ironweed",
+      "subtitle": null,
       "authors": [
        "William Kennedy"
       ],
@@ -3468,6 +3688,7 @@
      {
       "hardcover": 166182,
       "title": "The Color Purple",
+      "subtitle": null,
       "authors": [
        "Alice Walker"
       ],
@@ -3483,6 +3704,7 @@
      {
       "hardcover": 106039,
       "title": "Rabbit Is Rich",
+      "subtitle": null,
       "authors": [
        "John Updike"
       ],
@@ -3498,6 +3720,7 @@
      {
       "hardcover": 385284,
       "title": "A Confederacy of Dunces",
+      "subtitle": null,
       "authors": [
        "John Kennedy Toole"
       ],
@@ -3513,6 +3736,7 @@
      {
       "hardcover": 178001,
       "title": "The Executioner's Song",
+      "subtitle": null,
       "authors": [
        "Norman Mailer"
       ],
@@ -3528,6 +3752,7 @@
      {
       "hardcover": 867488,
       "title": "The Stories of John Cheever",
+      "subtitle": null,
       "authors": [
        "John Cheever"
       ],
@@ -3543,6 +3768,7 @@
      {
       "hardcover": 432229,
       "title": "Elbow Room",
+      "subtitle": null,
       "authors": [
        "James Alan McPherson"
       ],
@@ -3558,6 +3784,7 @@
      {
       "hardcover": 432223,
       "title": "Humboldt's Gift",
+      "subtitle": null,
       "authors": [
        "Saul Bellow"
       ],
@@ -3573,6 +3800,7 @@
      {
       "hardcover": 200534,
       "title": "The Killer Angels: The Classic Novel of the Civil War",
+      "subtitle": null,
       "authors": [
        "Michael Shaara"
       ],
@@ -3588,6 +3816,7 @@
      {
       "hardcover": 149826,
       "title": "The Optimist's Daughter",
+      "subtitle": null,
       "authors": [
        "Eudora Welty"
       ],
@@ -3603,6 +3832,7 @@
      {
       "hardcover": 201771,
       "title": "Angle of Repose",
+      "subtitle": null,
       "authors": [
        "Wallace Stegner"
       ],
@@ -3618,6 +3848,7 @@
      {
       "hardcover": 432381,
       "title": "The Collected Stories of Jean Stafford",
+      "subtitle": null,
       "authors": [
        "Jean Stafford"
       ],
@@ -3633,6 +3864,7 @@
      {
       "hardcover": 432274,
       "title": "House Made of Dawn",
+      "subtitle": null,
       "authors": [
        "N. Scott Momaday"
       ],
@@ -3648,6 +3880,7 @@
      {
       "hardcover": 331363,
       "title": "The Confessions of Nat Turner",
+      "subtitle": null,
       "authors": [
        "William Styron"
       ],
@@ -3663,6 +3896,7 @@
      {
       "hardcover": 432379,
       "title": "The Fixer",
+      "subtitle": null,
       "authors": [
        "Bernard Malamud"
       ],
@@ -3678,6 +3912,7 @@
      {
       "hardcover": 655132,
       "title": "The Collected Stories of Katherine Anne Porter",
+      "subtitle": null,
       "authors": [
        "Katherine Anne Porter"
       ],
@@ -3693,6 +3928,7 @@
      {
       "hardcover": 432371,
       "title": "The Keepers of the House",
+      "subtitle": null,
       "authors": [
        "Shirley Ann Grau"
       ],
@@ -3708,6 +3944,7 @@
      {
       "hardcover": 432256,
       "title": "The Reivers",
+      "subtitle": null,
       "authors": [
        "William Faulkner"
       ],
@@ -3723,6 +3960,7 @@
      {
       "hardcover": 229304,
       "title": "The Edge of Sadness",
+      "subtitle": null,
       "authors": [
        "Edwin O'Connor"
       ],
@@ -3738,6 +3976,7 @@
      {
       "hardcover": 149361,
       "title": "To Kill A Mockingbird",
+      "subtitle": null,
       "authors": [
        "Harper Lee"
       ],
@@ -3753,6 +3992,7 @@
      {
       "hardcover": 59486,
       "title": "Advise and consent.",
+      "subtitle": null,
       "authors": [
        "Allen Drury"
       ],
@@ -3768,6 +4008,7 @@
      {
       "hardcover": 432276,
       "title": "The Travels of Jaimie McPheeters",
+      "subtitle": null,
       "authors": [
        "Robert Lewis Taylor"
       ],
@@ -3783,6 +4024,7 @@
      {
       "hardcover": 865183,
       "title": "A Death in the Family",
+      "subtitle": null,
       "authors": [
        "James Agee"
       ],
@@ -3798,6 +4040,7 @@
      {
       "hardcover": 288796,
       "title": "Andersonville",
+      "subtitle": null,
       "authors": [
        "MacKinlay Kantor"
       ],
@@ -3813,6 +4056,7 @@
      {
       "hardcover": 432384,
       "title": "A Fable",
+      "subtitle": null,
       "authors": [
        "William Faulkner"
       ],
@@ -3828,6 +4072,7 @@
      {
       "hardcover": 2459793,
       "title": "The Old Man and the Sea",
+      "subtitle": null,
       "authors": [
        "Ernest Hemingway"
       ],
@@ -3843,6 +4088,7 @@
      {
       "hardcover": 187378,
       "title": "The Caine Mutiny",
+      "subtitle": null,
       "authors": [
        "Herman Wouk"
       ],
@@ -3858,6 +4104,7 @@
      {
       "hardcover": 432221,
       "title": "The Town",
+      "subtitle": null,
       "authors": [
        "Conrad Richter"
       ],
@@ -3873,6 +4120,7 @@
      {
       "hardcover": 432281,
       "title": "The Way West",
+      "subtitle": null,
       "authors": [
        "A.B. Guthrie Jr."
       ],
@@ -3888,6 +4136,7 @@
      {
       "hardcover": 432323,
       "title": "Guard of Honor",
+      "subtitle": null,
       "authors": [
        "James Gould Cozzens"
       ],
@@ -3903,6 +4152,7 @@
      {
       "hardcover": 859112,
       "title": "Tales of the South Pacific",
+      "subtitle": null,
       "authors": [
        "James A. Michener"
       ],
@@ -3918,6 +4168,7 @@
      {
       "hardcover": 285691,
       "title": "A Bell for Adano",
+      "subtitle": null,
       "authors": [
        "John Hersey"
       ],
@@ -3938,6 +4189,7 @@
     {
      "hardcover": 900205,
      "title": "The War of the Worlds",
+     "subtitle": null,
      "authors": [
       "H. G. Wells"
      ],
@@ -3952,6 +4204,7 @@
     {
      "hardcover": 312460,
      "title": "Dune",
+     "subtitle": "Teacher's Book",
      "authors": [
       "Frank Herbert"
      ],
@@ -3966,6 +4219,7 @@
     {
      "hardcover": 175780,
      "title": "Catching Fire",
+     "subtitle": "Catching Fire",
      "authors": [
       "Suzanne Collins"
      ],
@@ -3980,6 +4234,7 @@
     {
      "hardcover": 446681,
      "title": "Dungeon Crawler Carl",
+     "subtitle": "A LitRPG/Gamelit Adventure",
      "authors": [
       "Matt Dinniman"
      ],
@@ -3994,6 +4249,7 @@
     {
      "hardcover": 427473,
      "title": "Red Rising",
+     "subtitle": "Sons of Ares #1",
      "authors": [
       "Pierce Brown"
      ],
@@ -4008,6 +4264,7 @@
     {
      "hardcover": 427971,
      "title": "All Systems Red",
+     "subtitle": "The Murderbot Diaries",
      "authors": [
       "Martha Wells"
      ],
@@ -4022,6 +4279,7 @@
     {
      "hardcover": 446680,
      "title": "Carl's Doomsday Scenario",
+     "subtitle": "Dungeon Crawler Carl Book 2",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4036,6 +4294,7 @@
     {
      "hardcover": 446730,
      "title": "The Dungeon Anarchist's Cookbook",
+     "subtitle": "Dungeon Crawler Carl, Book 3",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4050,6 +4309,7 @@
     {
      "hardcover": 446722,
      "title": "The Gate of the Feral Gods",
+     "subtitle": "Dungeon Crawler Carl, Book 4",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4064,6 +4324,7 @@
     {
      "hardcover": 378044,
      "title": "Golden Son",
+     "subtitle": null,
      "authors": [
       "Pierce Brown"
      ],
@@ -4078,6 +4339,7 @@
     {
      "hardcover": 637867,
      "title": "The Butcher's Masquerade",
+     "subtitle": "La Mascarade du boucher - Tome 5 : une aventure de LitRPG. Saga de science-fiction et fantasy post apocalyptique aux millions de lecteurs, Livre nouveauté 2026",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4092,6 +4354,7 @@
     {
      "hardcover": 427456,
      "title": "Morning Star",
+     "subtitle": "Book III of the Red Rising Trilogy",
      "authors": [
       "Pierce Brown"
      ],
@@ -4106,6 +4369,7 @@
     {
      "hardcover": 262039,
      "title": "The Giver",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4118,6 +4382,7 @@
     {
      "hardcover": 427393,
      "title": "Dune Messiah",
+     "subtitle": "Book Two in the Dune Chronicles",
      "authors": [
       "Frank Herbert"
      ],
@@ -4132,6 +4397,7 @@
     {
      "hardcover": 818989,
      "title": "The Eye of the Bedlam Bride",
+     "subtitle": "Dungeon Crawler Carl, Book 6",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4146,6 +4412,7 @@
     {
      "hardcover": 34693,
      "title": "The Colour Of Magic",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4158,6 +4425,7 @@
     {
      "hardcover": 1817542,
      "title": "A Parade of Horribles",
+     "subtitle": "Dungeon Crawler Carl, Book 8",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4172,6 +4440,7 @@
     {
      "hardcover": 427678,
      "title": "Iron Gold",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4184,6 +4453,7 @@
     {
      "hardcover": 455735,
      "title": "There Is No Antimemetics Division",
+     "subtitle": "A Novel",
      "authors": [
       "qntm"
      ],
@@ -4198,6 +4468,7 @@
     {
      "hardcover": 12666,
      "title": "The Glass Castle",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4210,6 +4481,7 @@
     {
      "hardcover": 383682,
      "title": "Prey",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4224,6 +4496,7 @@
     {
      "hardcover": 328491,
      "title": "Harry Potter and the Philosopher's Stone",
+     "subtitle": "The Illustrated Edition",
      "authors": [
       "J.K. Rowling"
      ],
@@ -4238,6 +4511,7 @@
     {
      "hardcover": 429306,
      "title": "Harry Potter and the Chamber of Secrets",
+     "subtitle": "The Illustrated Edition",
      "authors": [
       "J.K. Rowling"
      ],
@@ -4252,6 +4526,7 @@
     {
      "hardcover": 376219,
      "title": "Harry Potter and the Prisoner of Azkaban",
+     "subtitle": "The Illustrated, Collector's Edition",
      "authors": [
       "J.K. Rowling"
      ],
@@ -4266,6 +4541,7 @@
     {
      "hardcover": 383236,
      "title": "Harry Potter and the Goblet of Fire",
+     "subtitle": "The Illustrated Edition",
      "authors": [
       "J.K. Rowling"
      ],
@@ -4280,6 +4556,7 @@
     {
      "hardcover": 428465,
      "title": "Harry Potter and the Order of the Phoenix",
+     "subtitle": "es a Fonix Rendje",
      "authors": [
       "J.K. Rowling"
      ],
@@ -4294,6 +4571,7 @@
     {
      "hardcover": 428506,
      "title": "Harry Potter and the Half-Blood Prince",
+     "subtitle": "Harry Potter et le Prince de Sang-Mele [ Harry Potter and the Half-Blood Prince ] nouvelle edition",
      "authors": [
       "J.K. Rowling"
      ],
@@ -4308,6 +4586,7 @@
     {
      "hardcover": 139773,
      "title": "The Fellowship of the Ring",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4320,6 +4599,7 @@
     {
      "hardcover": 369692,
      "title": "Mistborn: The Final Empire",
+     "subtitle": "The Final Empire",
      "authors": [
       "Brandon Sanderson"
      ],
@@ -4334,6 +4614,7 @@
     {
      "hardcover": 446681,
      "title": "Dungeon Crawler Carl",
+     "subtitle": "A LitRPG/Gamelit Adventure",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4348,6 +4629,7 @@
     {
      "hardcover": 427473,
      "title": "Red Rising",
+     "subtitle": "Sons of Ares #1",
      "authors": [
       "Pierce Brown"
      ],
@@ -4362,6 +4644,7 @@
     {
      "hardcover": 427971,
      "title": "All Systems Red",
+     "subtitle": "The Murderbot Diaries",
      "authors": [
       "Martha Wells"
      ],
@@ -4376,6 +4659,7 @@
     {
      "hardcover": 446680,
      "title": "Carl's Doomsday Scenario",
+     "subtitle": "Dungeon Crawler Carl Book 2",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4390,6 +4674,7 @@
     {
      "hardcover": 103241,
      "title": "The Hero of Ages",
+     "subtitle": "Book Three of Mistborn",
      "authors": [
       "Brandon Sanderson"
      ],
@@ -4404,6 +4689,7 @@
     {
      "hardcover": 714600,
      "title": "Fourth Wing",
+     "subtitle": null,
      "authors": [
       "Rebecca Yarros"
      ],
@@ -4418,6 +4704,7 @@
     {
      "hardcover": 446730,
      "title": "The Dungeon Anarchist's Cookbook",
+     "subtitle": "Dungeon Crawler Carl, Book 3",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4432,6 +4719,7 @@
     {
      "hardcover": 428290,
      "title": "A Court of Thorns and Roses",
+     "subtitle": null,
      "authors": [
       "Sarah J. Maas"
      ],
@@ -4446,6 +4734,7 @@
     {
      "hardcover": 446722,
      "title": "The Gate of the Feral Gods",
+     "subtitle": "Dungeon Crawler Carl, Book 4",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4460,6 +4749,7 @@
     {
      "hardcover": 378044,
      "title": "Golden Son",
+     "subtitle": null,
      "authors": [
       "Pierce Brown"
      ],
@@ -4474,6 +4764,7 @@
     {
      "hardcover": 637867,
      "title": "The Butcher's Masquerade",
+     "subtitle": "La Mascarade du boucher - Tome 5 : une aventure de LitRPG. Saga de science-fiction et fantasy post apocalyptique aux millions de lecteurs, Livre nouveauté 2026",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4488,6 +4779,7 @@
     {
      "hardcover": 175280,
      "title": "Piranesi",
+     "subtitle": null,
      "authors": [
       "Susanna Clarke"
      ],
@@ -4502,6 +4794,7 @@
     {
      "hardcover": 427456,
      "title": "Morning Star",
+     "subtitle": "Book III of the Red Rising Trilogy",
      "authors": [
       "Pierce Brown"
      ],
@@ -4516,6 +4809,7 @@
     {
      "hardcover": 80378,
      "title": "The Song of Achilles",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4528,6 +4822,7 @@
     {
      "hardcover": 818989,
      "title": "The Eye of the Bedlam Bride",
+     "subtitle": "Dungeon Crawler Carl, Book 6",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4542,6 +4837,7 @@
     {
      "hardcover": 1464466,
      "title": "This Inevitable Ruin",
+     "subtitle": "Dungeon Crawler Carl, Book 7",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4556,6 +4852,7 @@
     {
      "hardcover": 34693,
      "title": "The Colour Of Magic",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4568,6 +4865,7 @@
     {
      "hardcover": 143390,
      "title": "The Ballad of Songbirds and Snakes",
+     "subtitle": "The Ballard of Songbirds and Snakes",
      "authors": [
       "Suzanne Collins"
      ],
@@ -4582,6 +4880,7 @@
     {
      "hardcover": 1389888,
      "title": "Sunrise on the Reaping",
+     "subtitle": "A Hunger Games Novel",
      "authors": [
       "Suzanne Collins"
      ],
@@ -4596,6 +4895,7 @@
     {
      "hardcover": 1817542,
      "title": "A Parade of Horribles",
+     "subtitle": "Dungeon Crawler Carl, Book 8",
      "authors": [
       "Matt Dinniman"
      ],
@@ -4610,6 +4910,7 @@
     {
      "hardcover": 427678,
      "title": "Iron Gold",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4622,6 +4923,7 @@
     {
      "hardcover": 455735,
      "title": "There Is No Antimemetics Division",
+     "subtitle": "A Novel",
      "authors": [
       "qntm"
      ],
@@ -4636,6 +4938,7 @@
     {
      "hardcover": 429795,
      "title": "The Bad Beginning",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4648,6 +4951,7 @@
     {
      "hardcover": 81913,
      "title": "A Memory of Light",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4660,6 +4964,7 @@
     {
      "hardcover": 436502,
      "title": "A Short Stay in Hell",
+     "subtitle": null,
      "authors": [
       "Steven L. Peck"
      ],
@@ -4674,6 +4979,7 @@
     {
      "hardcover": 461967,
      "title": "Season of Storms",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4686,6 +4992,7 @@
     {
      "hardcover": 2769384,
      "title": "Threshing Day",
+     "subtitle": "The Empyrean",
      "authors": [
       "Rebecca Yarros"
      ],
@@ -4700,6 +5007,7 @@
     {
      "hardcover": 430559,
      "title": "A Court of Splintered Harmony",
+     "subtitle": "A Court of Thorns and Roses 6",
      "authors": [
       "Sarah J. Maas"
      ],
@@ -4716,6 +5024,7 @@
     {
      "hardcover": 175280,
      "title": "Piranesi",
+     "subtitle": null,
      "authors": [
       "Susanna Clarke"
      ],
@@ -4730,6 +5039,7 @@
     {
      "hardcover": 375534,
      "title": "Murder on the Orient Express",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4745,6 +5055,7 @@
     {
      "hardcover": 714600,
      "title": "Fourth Wing",
+     "subtitle": null,
      "authors": [
       "Rebecca Yarros"
      ],
@@ -4759,6 +5070,7 @@
     {
      "hardcover": 428290,
      "title": "A Court of Thorns and Roses",
+     "subtitle": null,
      "authors": [
       "Sarah J. Maas"
      ],
@@ -4773,6 +5085,7 @@
     {
      "hardcover": 80378,
      "title": "The Song of Achilles",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4785,6 +5098,7 @@
     {
      "hardcover": 340654,
      "title": "The Seven Husbands of Evelyn Hugo",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4797,6 +5111,7 @@
     {
      "hardcover": 428472,
      "title": "Milk and Honey",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4809,6 +5124,7 @@
     {
      "hardcover": 2769384,
      "title": "Threshing Day",
+     "subtitle": "The Empyrean",
      "authors": [
       "Rebecca Yarros"
      ],
@@ -4823,6 +5139,7 @@
     {
      "hardcover": 430559,
      "title": "A Court of Splintered Harmony",
+     "subtitle": "A Court of Thorns and Roses 6",
      "authors": [
       "Sarah J. Maas"
      ],
@@ -4839,6 +5156,7 @@
     {
      "hardcover": 469437,
      "title": "The Diary of a Young Girl",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4851,6 +5169,7 @@
     {
      "hardcover": 467600,
      "title": "I'm Glad My Mom Died",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4863,6 +5182,7 @@
     {
      "hardcover": 44186,
      "title": "Educated: A Memoir",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4875,6 +5195,7 @@
     {
      "hardcover": 374018,
      "title": "Steve Jobs",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4887,6 +5208,7 @@
     {
      "hardcover": 35078,
      "title": "Night",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4899,6 +5221,7 @@
     {
      "hardcover": 368611,
      "title": "Into the Wild",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4911,6 +5234,7 @@
     {
      "hardcover": 375699,
      "title": "Born A Crime: Stories from a South African Childhood",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4923,6 +5247,7 @@
     {
      "hardcover": 81913,
      "title": "A Memory of Light",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4935,6 +5260,7 @@
     {
      "hardcover": 305395,
      "title": "Bossypants",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4947,6 +5273,7 @@
     {
      "hardcover": 361299,
      "title": "Tuesdays with Morrie: An Old Man, a Young Man and Life's Greatest Lesson",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4959,6 +5286,7 @@
     {
      "hardcover": 180214,
      "title": "On Writing: A Memoir of the Craft",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4971,6 +5299,7 @@
     {
      "hardcover": 428211,
      "title": "Crying in H Mart",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4983,6 +5312,7 @@
     {
      "hardcover": 427347,
      "title": "The Complete Maus",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -4995,6 +5325,7 @@
     {
      "hardcover": 265529,
      "title": "Kitchen Confidential: Adventures in the Culinary Underbelly",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5007,6 +5338,7 @@
     {
      "hardcover": 381825,
      "title": "When Breath Becomes Air",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5019,6 +5351,7 @@
     {
      "hardcover": 337,
      "title": "Becoming",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5031,6 +5364,7 @@
     {
      "hardcover": 1162890,
      "title": "Into Thin Air: A Personal Account of the Mt. Everest Disaster",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5043,6 +5377,7 @@
     {
      "hardcover": 429799,
      "title": "Fear and Loathing in Las Vegas: A Savage Journey to the Heart of the American Dream",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5055,6 +5390,7 @@
     {
      "hardcover": 383308,
      "title": "Between the World and Me",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5067,6 +5403,7 @@
     {
      "hardcover": 428153,
      "title": "Surely You're Joking, Mr. Feynman!: Adventures of a Curious Character",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5079,6 +5416,7 @@
     {
      "hardcover": 198672,
      "title": "Me Talk Pretty One Day",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5091,6 +5429,7 @@
     {
      "hardcover": 427490,
      "title": "The Anthropocene Reviewed: Essays on a human-centered planet",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5103,6 +5442,7 @@
     {
      "hardcover": 109507,
      "title": "Elon Musk: Tesla, SpaceX, and the Quest for a Fantastic Future",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5115,6 +5455,7 @@
     {
      "hardcover": 86365,
      "title": "We Should All Be Feminists",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5127,6 +5468,7 @@
     {
      "hardcover": 383895,
      "title": "What I Talk About When I Talk About Running",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5139,6 +5481,7 @@
     {
      "hardcover": 510471,
      "title": "The Immortal Life of Henrietta Lacks",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5151,6 +5494,7 @@
     {
      "hardcover": 12666,
      "title": "The Glass Castle",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5163,6 +5507,7 @@
     {
      "hardcover": 427618,
      "title": "Shoe Dog: A Memoir by the Creator of NIKE",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5175,6 +5520,7 @@
     {
      "hardcover": 1832979,
      "title": "Careless People",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5187,6 +5533,7 @@
     {
      "hardcover": 431485,
      "title": "Can't Hurt Me: Master Your Mind and Defy the Odds",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5199,6 +5546,7 @@
     {
      "hardcover": 872024,
      "title": "The Woman in Me",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5211,6 +5559,7 @@
     {
      "hardcover": 111757,
      "title": "Eat, Pray, Love: One Woman's Search for Everything Across Italy, India and Indonesia",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5223,6 +5572,7 @@
     {
      "hardcover": 209846,
      "title": "Yes Please",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5235,6 +5585,7 @@
     {
      "hardcover": 52808,
      "title": "Wild: From Lost to Found on the Pacific Crest Trail",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5249,6 +5600,7 @@
     {
      "hardcover": 375634,
      "title": "Sapiens: A Brief History of Humankind",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5261,6 +5613,7 @@
     {
      "hardcover": 469437,
      "title": "The Diary of a Young Girl",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5273,6 +5626,7 @@
     {
      "hardcover": 495645,
      "title": "Man's Search for Meaning",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5285,6 +5639,7 @@
     {
      "hardcover": 374018,
      "title": "Steve Jobs",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5297,6 +5652,7 @@
     {
      "hardcover": 385032,
      "title": "A Short History of Nearly Everything",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5309,6 +5665,7 @@
     {
      "hardcover": 211614,
      "title": "The Devil in the White City: Murder, Magic, and Madness at the Fair That Changed America",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5321,6 +5678,7 @@
     {
      "hardcover": 164979,
      "title": "Maus: A Survivor's Tale: My Father Bleeds History",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5333,6 +5691,7 @@
     {
      "hardcover": 381329,
      "title": "The Crucible",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5345,6 +5704,7 @@
     {
      "hardcover": 433282,
      "title": "The Tattooist of Auschwitz",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5359,6 +5719,7 @@
     {
      "hardcover": 431485,
      "title": "Can't Hurt Me: Master Your Mind and Defy the Odds",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5373,6 +5734,7 @@
     {
      "hardcover": 455735,
      "title": "There Is No Antimemetics Division",
+     "subtitle": "A Novel",
      "authors": [
       "qntm"
      ],
@@ -5387,6 +5749,7 @@
     {
      "hardcover": 436502,
      "title": "A Short Stay in Hell",
+     "subtitle": null,
      "authors": [
       "Steven L. Peck"
      ],
@@ -5403,6 +5766,7 @@
     {
      "hardcover": 512106,
      "title": "Demon Copperhead",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5415,6 +5779,7 @@
     {
      "hardcover": 433282,
      "title": "The Tattooist of Auschwitz",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5429,6 +5794,7 @@
     {
      "hardcover": 342142,
      "title": "The Bell Jar",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5441,6 +5807,7 @@
     {
      "hardcover": 380932,
      "title": "On the Road",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5453,6 +5820,7 @@
     {
      "hardcover": 512106,
      "title": "Demon Copperhead",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5467,6 +5835,7 @@
     {
      "hardcover": 211614,
      "title": "The Devil in the White City: Murder, Magic, and Madness at the Fair That Changed America",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5479,6 +5848,7 @@
     {
      "hardcover": 381825,
      "title": "When Breath Becomes Air",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5493,6 +5863,7 @@
     {
      "hardcover": 495645,
      "title": "Man's Search for Meaning",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5505,6 +5876,7 @@
     {
      "hardcover": 342142,
      "title": "The Bell Jar",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5517,6 +5889,7 @@
     {
      "hardcover": 429888,
      "title": "Never Split the Difference: Negotiating As If Your Life Depended On It",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5529,6 +5902,7 @@
     {
      "hardcover": 210881,
      "title": "Zen and the Art of Motorcycle Maintenance: An Inquiry into Values",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5543,6 +5917,7 @@
     {
      "hardcover": 374018,
      "title": "Steve Jobs",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5555,6 +5930,7 @@
     {
      "hardcover": 385932,
      "title": "Bad Blood: Secrets and Lies in a Silicon Valley Startup",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5567,6 +5943,7 @@
     {
      "hardcover": 429888,
      "title": "Never Split the Difference: Negotiating As If Your Life Depended On It",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5579,6 +5956,7 @@
     {
      "hardcover": 427618,
      "title": "Shoe Dog: A Memoir by the Creator of NIKE",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5593,6 +5971,7 @@
     {
      "hardcover": 375634,
      "title": "Sapiens: A Brief History of Humankind",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5605,6 +5984,7 @@
     {
      "hardcover": 385032,
      "title": "A Short History of Nearly Everything",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5617,6 +5997,7 @@
     {
      "hardcover": 428153,
      "title": "Surely You're Joking, Mr. Feynman!: Adventures of a Curious Character",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5629,6 +6010,7 @@
     {
      "hardcover": 510471,
      "title": "The Immortal Life of Henrietta Lacks",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5643,6 +6025,7 @@
     {
      "hardcover": 328491,
      "title": "Harry Potter and the Philosopher's Stone",
+     "subtitle": "The Illustrated Edition",
      "authors": [
       "J.K. Rowling"
      ],
@@ -5657,6 +6040,7 @@
     {
      "hardcover": 429306,
      "title": "Harry Potter and the Chamber of Secrets",
+     "subtitle": "The Illustrated Edition",
      "authors": [
       "J.K. Rowling"
      ],
@@ -5671,6 +6055,7 @@
     {
      "hardcover": 376219,
      "title": "Harry Potter and the Prisoner of Azkaban",
+     "subtitle": "The Illustrated, Collector's Edition",
      "authors": [
       "J.K. Rowling"
      ],
@@ -5685,6 +6070,7 @@
     {
      "hardcover": 383236,
      "title": "Harry Potter and the Goblet of Fire",
+     "subtitle": "The Illustrated Edition",
      "authors": [
       "J.K. Rowling"
      ],
@@ -5699,6 +6085,7 @@
     {
      "hardcover": 88639,
      "title": "The Hunger Games",
+     "subtitle": "Illustrated Edition",
      "authors": [
       "Suzanne Collins"
      ],
@@ -5713,6 +6100,7 @@
     {
      "hardcover": 428465,
      "title": "Harry Potter and the Order of the Phoenix",
+     "subtitle": "es a Fonix Rendje",
      "authors": [
       "J.K. Rowling"
      ],
@@ -5727,6 +6115,7 @@
     {
      "hardcover": 428506,
      "title": "Harry Potter and the Half-Blood Prince",
+     "subtitle": "Harry Potter et le Prince de Sang-Mele [ Harry Potter and the Half-Blood Prince ] nouvelle edition",
      "authors": [
       "J.K. Rowling"
      ],
@@ -5741,6 +6130,7 @@
     {
      "hardcover": 175780,
      "title": "Catching Fire",
+     "subtitle": "Catching Fire",
      "authors": [
       "Suzanne Collins"
      ],
@@ -5755,6 +6145,7 @@
     {
      "hardcover": 463683,
      "title": "Mockingjay",
+     "subtitle": "The Hunger Games, Book 3",
      "authors": [
       "Suzanne Collins"
      ],
@@ -5769,6 +6160,7 @@
     {
      "hardcover": 369692,
      "title": "Mistborn: The Final Empire",
+     "subtitle": "The Final Empire",
      "authors": [
       "Brandon Sanderson"
      ],
@@ -5783,6 +6175,7 @@
     {
      "hardcover": 103241,
      "title": "The Hero of Ages",
+     "subtitle": "Book Three of Mistborn",
      "authors": [
       "Brandon Sanderson"
      ],
@@ -5797,6 +6190,7 @@
     {
      "hardcover": 428290,
      "title": "A Court of Thorns and Roses",
+     "subtitle": null,
      "authors": [
       "Sarah J. Maas"
      ],
@@ -5811,6 +6205,7 @@
     {
      "hardcover": 262039,
      "title": "The Giver",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5823,6 +6218,7 @@
     {
      "hardcover": 143390,
      "title": "The Ballad of Songbirds and Snakes",
+     "subtitle": "The Ballard of Songbirds and Snakes",
      "authors": [
       "Suzanne Collins"
      ],
@@ -5837,6 +6233,7 @@
     {
      "hardcover": 1389888,
      "title": "Sunrise on the Reaping",
+     "subtitle": "A Hunger Games Novel",
      "authors": [
       "Suzanne Collins"
      ],
@@ -5851,6 +6248,7 @@
     {
      "hardcover": 429795,
      "title": "The Bad Beginning",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5863,6 +6261,7 @@
     {
      "hardcover": 361299,
      "title": "Tuesdays with Morrie: An Old Man, a Young Man and Life's Greatest Lesson",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -5875,6 +6274,7 @@
     {
      "hardcover": 109507,
      "title": "Elon Musk: Tesla, SpaceX, and the Quest for a Fantastic Future",
+     "subtitle": null,
      "authors": [],
      "year": null,
      "score": null,
@@ -6112,7 +6512,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": 245,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -6487,7 +6887,7 @@
     "series": "Red Rising Saga",
     "position": 2,
     "count": 7,
-    "subtitle": "",
+    "subtitle": null,
     "pages": 466,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -6822,7 +7222,7 @@
     "series": "A Court of Thorns and Roses",
     "position": 1,
     "count": 7,
-    "subtitle": "",
+    "subtitle": null,
     "pages": 419,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -7110,7 +7510,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": 110,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -7491,7 +7891,7 @@
     "series": "The Empyrean",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": 517,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -7736,7 +8136,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": 391,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -7825,7 +8225,7 @@
     "series": "Dune",
     "position": 1.2,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -7865,7 +8265,7 @@
     "series": "Dune",
     "position": 3,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -7906,7 +8306,7 @@
     "series": "Dune",
     "position": 4,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "Thousands of years after the desert planet changed the empire, its ruler has become something no longer quite human. A long, strange meditation on power, prophecy and the price of peace.\n\nA stand-in description, written for the tests.",
     "genres": [],
@@ -7947,7 +8347,7 @@
     "series": "Dune",
     "position": 5,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -7988,7 +8388,7 @@
     "series": "Dune",
     "position": 6,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -8029,7 +8429,7 @@
     "series": "Dune",
     "position": 8,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -8070,7 +8470,7 @@
     "series": "Red Rising Saga",
     "position": 4,
     "count": 7,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -8111,7 +8511,7 @@
     "series": "Red Rising Saga",
     "position": 5,
     "count": 7,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -8152,7 +8552,7 @@
     "series": "Red Rising Saga",
     "position": 6,
     "count": 7,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -8193,7 +8593,7 @@
     "series": "Red Rising Saga",
     "position": 7,
     "count": 7,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -8234,7 +8634,7 @@
     "series": "Dungeon Crawler Carl",
     "position": 9,
     "count": 9,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -8273,7 +8673,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8315,7 +8715,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8357,7 +8757,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8399,7 +8799,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8441,7 +8841,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8483,7 +8883,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8525,7 +8925,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8567,7 +8967,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8609,7 +9009,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8651,7 +9051,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8693,7 +9093,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8735,7 +9135,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8777,7 +9177,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8819,7 +9219,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8861,7 +9261,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8903,7 +9303,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8945,7 +9345,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -8985,7 +9385,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9027,7 +9427,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9069,7 +9469,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9111,7 +9511,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9153,7 +9553,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9193,7 +9593,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9235,7 +9635,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9276,7 +9676,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9318,7 +9718,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9360,7 +9760,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9402,7 +9802,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9444,7 +9844,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9485,7 +9885,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9527,7 +9927,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9569,7 +9969,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9611,7 +10011,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9653,7 +10053,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9695,7 +10095,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9737,7 +10137,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9779,7 +10179,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9821,7 +10221,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9863,7 +10263,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9905,7 +10305,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9947,7 +10347,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -9989,7 +10389,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10031,7 +10431,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10073,7 +10473,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10115,7 +10515,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10157,7 +10557,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10199,7 +10599,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10241,7 +10641,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10283,7 +10683,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10325,7 +10725,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10367,7 +10767,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10409,7 +10809,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10451,7 +10851,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10493,7 +10893,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10535,7 +10935,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10577,7 +10977,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10619,7 +11019,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [
@@ -10663,7 +11063,7 @@
     "series": "The Murderbot Diaries",
     "position": 8,
     "count": 8,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -10699,7 +11099,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -10735,7 +11135,7 @@
     "series": "The Captive's War",
     "position": 2,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -10771,7 +11171,7 @@
     "series": "Ana and Din Mysteries",
     "position": 3,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -10807,7 +11207,7 @@
     "series": "The Dresden Files",
     "position": 18,
     "count": 19,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -10843,7 +11243,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -10879,7 +11279,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -10915,7 +11315,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -10951,7 +11351,7 @@
     "series": "Hoid's Travails",
     "position": 3,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -10987,7 +11387,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11023,7 +11423,7 @@
     "series": "Children of Time",
     "position": 4,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11059,7 +11459,7 @@
     "series": "Bobiverse",
     "position": 6,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11095,7 +11495,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11131,7 +11531,7 @@
     "series": "Shield of Sparrows",
     "position": 2,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11167,7 +11567,7 @@
     "series": "Maggie the Undying",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11203,7 +11603,7 @@
     "series": "Scion",
     "position": 1,
     "count": 1,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11239,7 +11639,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11275,7 +11675,7 @@
     "series": "Say You'll Remember Me",
     "position": 2,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11311,7 +11711,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11347,7 +11747,7 @@
     "series": "Into Darkness",
     "position": 3,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11383,7 +11783,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11419,7 +11819,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11455,7 +11855,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11491,7 +11891,7 @@
     "series": "The Midnight World",
     "position": 2,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11527,7 +11927,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11563,7 +11963,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11599,7 +11999,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11635,7 +12035,7 @@
     "series": "Ana and Din Mysteries",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11671,7 +12071,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11707,7 +12107,7 @@
     "series": "Teixcalaan",
     "position": 2,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11743,7 +12143,7 @@
     "series": "The Murderbot Diaries",
     "position": 5,
     "count": 8,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11779,7 +12179,7 @@
     "series": "Teixcalaan",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11815,7 +12215,7 @@
     "series": "Lady Astronaut Universe",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11851,7 +12251,7 @@
     "series": "The Broken Earth",
     "position": 3,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11887,7 +12287,7 @@
     "series": "The Broken Earth",
     "position": 2,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11923,7 +12323,7 @@
     "series": "The Broken Earth",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11959,7 +12359,7 @@
     "series": "Remembrance of Earth's Past",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -11995,7 +12395,7 @@
     "series": "Imperial Radch (publication order)",
     "position": 1,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12031,7 +12431,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12067,7 +12467,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12103,7 +12503,7 @@
     "series": "Oxford Time Travel",
     "position": 3,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12139,7 +12539,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12175,7 +12575,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12211,7 +12611,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12247,7 +12647,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12283,7 +12683,7 @@
     "series": "Spin",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12319,7 +12719,7 @@
     "series": "Strange & Norrell",
     "position": 1,
     "count": 1,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12355,7 +12755,7 @@
     "series": "World of the Five Gods (Publication)",
     "position": 2,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12391,7 +12791,7 @@
     "series": "Neanderthal Parallax",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12427,7 +12827,7 @@
     "series": "American Gods",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12463,7 +12863,7 @@
     "series": "Zones of Thought",
     "position": 2,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12499,7 +12899,7 @@
     "series": "Oxford Time Travel",
     "position": 2,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12535,7 +12935,7 @@
     "series": "Forever Peace",
     "position": 1,
     "count": 1,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12571,7 +12971,7 @@
     "series": "Mars Trilogy",
     "position": 3,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12607,7 +13007,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12643,7 +13043,7 @@
     "series": "Vorkosigan Saga (Publication Order)",
     "position": 8,
     "count": 16,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12679,7 +13079,7 @@
     "series": "Mars Trilogy",
     "position": 2,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12715,7 +13115,7 @@
     "series": "Zones of Thought",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12751,7 +13151,7 @@
     "series": "Vorkosigan Saga (Publication Order)",
     "position": 7,
     "count": 16,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12787,7 +13187,7 @@
     "series": "Vorkosigan Saga (Publication Order)",
     "position": 6,
     "count": 16,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12823,7 +13223,7 @@
     "series": "Hyperion Cantos",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12859,7 +13259,7 @@
     "series": "Cyteen",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12895,7 +13295,7 @@
     "series": "The Uplift Saga",
     "position": 3,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12931,7 +13331,7 @@
     "series": "Ender's Saga",
     "position": 2,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -12967,7 +13367,7 @@
     "series": "Ender's Saga",
     "position": 1,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13003,7 +13403,7 @@
     "series": "Sprawl",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13039,7 +13439,7 @@
     "series": "The Uplift Saga",
     "position": 2,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13075,7 +13475,7 @@
     "series": "Foundation",
     "position": 4,
     "count": 7,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13111,7 +13511,7 @@
     "series": "The Company Wars",
     "position": 1,
     "count": 7,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13147,7 +13547,7 @@
     "series": "Snow Queen",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13183,7 +13583,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13219,7 +13619,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13255,7 +13655,7 @@
     "series": "Heechee Saga",
     "position": 1,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13291,7 +13691,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13327,7 +13727,7 @@
     "series": "The Forever War",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13363,7 +13763,7 @@
     "series": "Hainish Cycle",
     "position": 6,
     "count": 9,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13399,7 +13799,7 @@
     "series": "Rama",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13435,7 +13835,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13471,7 +13871,7 @@
     "series": "Riverworld",
     "position": 1,
     "count": 5,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13507,7 +13907,7 @@
     "series": "Ringworld",
     "position": 1,
     "count": 5,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13543,7 +13943,7 @@
     "series": "Hainish Cycle",
     "position": 4,
     "count": 9,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13579,7 +13979,7 @@
     "series": "Club of Rome Quartet",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13615,7 +14015,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13651,7 +14051,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13687,7 +14087,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13723,7 +14123,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13759,7 +14159,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13795,7 +14195,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13831,7 +14231,7 @@
     "series": "St. Leibowitz",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13867,7 +14267,7 @@
     "series": "Heinlein's Juveniles",
     "position": null,
     "count": 9,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13903,7 +14303,7 @@
     "series": "After Such Knowledge",
     "position": 4,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13939,7 +14339,7 @@
     "series": "Change War",
     "position": 1,
     "count": 1,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -13975,7 +14375,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14012,7 +14412,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14048,7 +14448,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14084,7 +14484,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14120,7 +14520,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14156,7 +14556,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14192,7 +14592,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14228,7 +14628,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14264,7 +14664,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14300,7 +14700,7 @@
     "series": "The Handmaid's Tale",
     "position": 2,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14336,7 +14736,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14372,7 +14772,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14408,7 +14808,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14444,7 +14844,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14480,7 +14880,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14516,7 +14916,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14552,7 +14952,7 @@
     "series": "Thomas Cromwell",
     "position": 2,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14588,7 +14988,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14624,7 +15024,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14660,7 +15060,7 @@
     "series": "Thomas Cromwell",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14696,7 +15096,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14732,7 +15132,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14768,7 +15168,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14804,7 +15204,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14840,7 +15240,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14876,7 +15276,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14912,7 +15312,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14948,7 +15348,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -14984,7 +15384,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15020,7 +15420,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15056,7 +15456,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15092,7 +15492,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15128,7 +15528,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15164,7 +15564,7 @@
     "series": "Regeneration",
     "position": 3,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15200,7 +15600,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15236,7 +15636,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15272,7 +15672,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15308,7 +15708,7 @@
     "series": "The Famished Road Trilogy",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15344,7 +15744,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15380,7 +15780,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15416,7 +15816,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15452,7 +15852,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15488,7 +15888,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15524,7 +15924,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15560,7 +15960,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15596,7 +15996,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15632,7 +16032,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15668,7 +16068,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15704,7 +16104,7 @@
     "series": "To the Ends of the Earth",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15740,7 +16140,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15776,7 +16176,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15812,7 +16212,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15848,7 +16248,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15884,7 +16284,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15920,7 +16320,7 @@
     "series": "Empire Trilogy",
     "position": 2,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15956,7 +16356,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -15992,7 +16392,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16028,7 +16428,7 @@
     "series": "Empire Trilogy",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16064,7 +16464,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16100,7 +16500,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16136,7 +16536,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16172,7 +16572,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16208,7 +16608,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16244,7 +16644,7 @@
     "series": "Arthur Less",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16280,7 +16680,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16316,7 +16716,7 @@
     "series": "The Sympathizer",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16352,7 +16752,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16388,7 +16788,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16424,7 +16824,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16460,7 +16860,7 @@
     "series": "Goon Squad",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16496,7 +16896,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16532,7 +16932,7 @@
     "series": "Olive Kitteridge",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16568,7 +16968,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16604,7 +17004,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16640,7 +17040,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16676,7 +17076,7 @@
     "series": "Gilead",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16712,7 +17112,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16748,7 +17148,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16784,7 +17184,7 @@
     "series": "Falls",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16820,7 +17220,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16856,7 +17256,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16892,7 +17292,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16928,7 +17328,7 @@
     "series": "Complete Nathan Zuckerman",
     "position": 6,
     "count": 9,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -16964,7 +17364,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17000,7 +17400,7 @@
     "series": "Frank Bascombe",
     "position": 2,
     "count": 5,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17036,7 +17436,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17072,7 +17472,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17108,7 +17508,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17144,7 +17544,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17180,7 +17580,7 @@
     "series": "Rabbit Angstrom",
     "position": 4,
     "count": 5,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17216,7 +17616,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17252,7 +17652,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17288,7 +17688,7 @@
     "series": "Beloved Trilogy",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17324,7 +17724,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17360,7 +17760,7 @@
     "series": "Lonesome Dove",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17396,7 +17796,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17432,7 +17832,7 @@
     "series": "The Albany Cycle",
     "position": 3,
     "count": 8,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17468,7 +17868,7 @@
     "series": "The Color Purple Collection",
     "position": 1,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17504,7 +17904,7 @@
     "series": "Rabbit Angstrom",
     "position": 3,
     "count": 5,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17540,7 +17940,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17576,7 +17976,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17612,7 +18012,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17648,7 +18048,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17684,7 +18084,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17720,7 +18120,7 @@
     "series": "The Civil War Trilogy",
     "position": 2,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17756,7 +18156,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17792,7 +18192,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17828,7 +18228,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17864,7 +18264,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17900,7 +18300,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17936,7 +18336,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -17972,7 +18372,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18008,7 +18408,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18044,7 +18444,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18080,7 +18480,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18116,7 +18516,7 @@
     "series": "To Kill a Mockingbird",
     "position": 1,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18152,7 +18552,7 @@
     "series": "Advise and Consent",
     "position": 1,
     "count": 6,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18188,7 +18588,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18224,7 +18624,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18260,7 +18660,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18296,7 +18696,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18332,7 +18732,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18368,7 +18768,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18404,7 +18804,7 @@
     "series": "The Awakening Land",
     "position": 3,
     "count": 3,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18440,7 +18840,7 @@
     "series": "The Big Sky",
     "position": 2,
     "count": 2,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18476,7 +18876,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18512,7 +18912,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18548,7 +18948,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A stand-in description, written for the tests.",
     "genres": [],
@@ -18584,7 +18984,7 @@
     "series": "Sherlock Holmes",
     "position": 1,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A doctor back from the war takes rooms with a detective unlike anyone he has met, and is drawn into a murder in an empty house with a word written on the wall.\n\nA stand-in description, written for the tests.",
     "genres": [
@@ -18628,7 +19028,7 @@
     "series": "Sherlock Holmes",
     "position": 2,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A young woman receives a pearl every year from an unknown sender, until a letter asks her to come to a meeting and bring two friends.\n\nA stand-in description, written for the tests.",
     "genres": [
@@ -18672,7 +19072,7 @@
     "series": "Sherlock Holmes",
     "position": 3,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "An old family legend, a moor full of mist and a heir newly arrived from abroad: the detective sends his friend ahead to watch.\n\nA stand-in description, written for the tests.",
     "genres": [
@@ -18716,7 +19116,7 @@
     "series": "Sherlock Holmes",
     "position": 4,
     "count": 4,
-    "subtitle": "",
+    "subtitle": null,
     "pages": null,
     "description": "A coded warning arrives too late, and a death in a moated house leads back to a mining valley across the ocean.\n\nA stand-in description, written for the tests.",
     "genres": [
@@ -18760,7 +19160,7 @@
     "series": null,
     "position": null,
     "count": null,
-    "subtitle": "",
+    "subtitle": null,
     "pages": 192,
     "description": "Cylinders fall on a common south of London, and what climbs out of them starts burning its way towards the city. A writer who only wants to reach his wife watches the country come apart around him.\n\nA stand-in description, written for the tests.",
     "genres": [

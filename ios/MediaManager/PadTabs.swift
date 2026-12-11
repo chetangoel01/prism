@@ -90,6 +90,47 @@ extension FocusedValues {
 }
 
 extension View {
+    /// Back and Forward through a tab's stack from a keyboard, ⌘[ and ⌘], as on the Mac: going back keeps the pages it
+    /// left for Forward, and a page opened anew forgets them. Only the tab on show answers.
+    func pageHistory(_ path: Binding<NavigationPath>) -> some View { modifier(PageHistory(path: path)) }
+}
+
+private struct PageHistory: ViewModifier {
+    @Binding var path: NavigationPath
+    /// The stacks gone back from, the last one first for Forward.
+    @State private var ahead: [NavigationPath] = []
+    @State private var isGoingForward = false
+    /// A tab not on show keeps its views, and its shortcuts would answer for the one on show.
+    @State private var isOnShow = false
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: path) { old, new in
+                if new.count < old.count { ahead.append(old) } else if new.count > old.count, !isGoingForward { ahead = [] }
+                isGoingForward = false
+            }
+            .onAppear { isOnShow = true }
+            .onDisappear { isOnShow = false }
+            // The shortcuts only: the system's back button and edge swipe are what show.
+            .background {
+                Group {
+                    if isOnShow {
+                        Button("Back") { path.removeLast() }.keyboardShortcut("[").disabled(path.isEmpty)
+                        Button("Forward") {
+                            guard let next = ahead.popLast() else { return }
+                            isGoingForward = true
+                            path = next
+                        }
+                        .keyboardShortcut("]").disabled(ahead.isEmpty)
+                    }
+                }
+                .opacity(0)
+                .accessibilityHidden(true)
+            }
+    }
+}
+
+extension View {
     /// The server button at the toolbar's trailing end, on the iPad's tabs and the pages they push. Nothing on the
     /// phone, so its screens can carry it too.
     func serverItem() -> some View { modifier(ServerItem()) }
@@ -125,7 +166,7 @@ private struct ServerButton: View {
                     Text(words)
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(store.downloadsFailure == nil || !Reach.shared.isOnline ? AnyShapeStyle(.primary) : AnyShapeStyle(.red))
+                        .foregroundStyle(store.server != .notAnswering || !Reach.shared.isOnline ? AnyShapeStyle(.primary) : AnyShapeStyle(.red))
                         .contentTransition(.numericText())
                 }
             }
@@ -157,12 +198,14 @@ private struct ServerButton: View {
 
     private var tint: Color {
         // Offline is calm: what is on this iPad still plays.
-        !Reach.shared.isOnline ? .secondary : store.downloadsFailure != nil ? .red : store.downloads == nil ? .secondary : .green
+        !Reach.shared.isOnline ? .secondary : store.server == .notAnswering ? .red : store.server == .dockerDown ? .orange
+            : store.downloads == nil || store.downloadsError != nil ? .secondary : .green
     }
 
     private var words: String? {
-        if !Reach.shared.isOnline || store.downloadsFailure != nil { return "Offline" }
-        guard let list = store.downloads else { return nil }
+        if let status = store.server.status { return status }
+        // An old speed would look current.
+        guard let list = store.downloads, store.downloadsError == nil else { return nil }
         return list.downloadSpeed > 0 ? "↓ " + speed(list.downloadSpeed) : ServerParts.shared.resting
     }
 }
@@ -191,18 +234,18 @@ private struct ServerPopover: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Text(Helper.serverName).font(.headline)
-                let isOnline = Reach.shared.isOnline
-                Circle().fill(!isOnline ? Color.secondary : store.downloadsFailure == nil ? .green : .red).frame(width: 7, height: 7)
-                Text(isOnline && store.downloadsFailure == nil ? "Online" : "Offline").font(.subheadline).foregroundStyle(.secondary)
+                let isOnline = store.server != .notAnswering
+                Circle().fill(!Reach.shared.isOnline ? Color.secondary : isOnline ? .green : .red).frame(width: 7, height: 7)
+                Text(isOnline ? "Online" : "Offline").font(.subheadline).foregroundStyle(.secondary)
             }
             if !Reach.shared.isOnline {
                 if let since = Reach.shared.since {
                     Text(lastAnswered(since)).font(.subheadline).foregroundStyle(.secondary).padding(.top, 8)
                 }
-            } else if let failure = store.downloadsFailure {
-                // Only when it says more than the header does.
-                if !failure.localizedCaseInsensitiveContains("not answering") {
-                    Text(failure).font(.subheadline).foregroundStyle(.secondary).padding(.top, 8)
+            } else if store.downloadsError != nil {
+                // Only when it says more than the header and the rows below do.
+                if store.server != .dockerDown, let detail = ServerState.detail(store.downloadsError) {
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary).padding(.top, 8)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else if let list = store.downloads {
@@ -219,14 +262,17 @@ private struct ServerPopover: View {
                         row("lock.shield", "VPN") { vpn }
                     }
                     row("internaldrive", "Drive") { Text("\(fileSize(list.freeSpace)) free").foregroundStyle(.secondary) }
-                    ForEach(store.problems.filter { $0.place == .server }) { problem in
-                        row("exclamationmark.triangle", problem.name, tint: .orange) {
-                            Text(problem.state).foregroundStyle(.orange)
-                        }
-                    }
                 }
                 .padding(.top, 10)
             }
+            VStack(spacing: 0) {
+                ForEach(store.problems.filter { $0.place == .server }) { problem in
+                    row("exclamationmark.triangle", problem.name, tint: .orange) {
+                        Text(problem.state).foregroundStyle(.orange)
+                    }
+                }
+            }
+            .padding(.top, store.downloadsError != nil && !store.problems.isEmpty ? 10 : 0)
             Divider().padding(.vertical, 10)
             Button(action: openDetails) {
                 Text("Settings…").frame(maxWidth: .infinity, minHeight: 36, alignment: .leading).contentShape(.rect)

@@ -142,18 +142,13 @@ struct HomeView: View {
         if !Reach.shared.isOnline {
             if watching.isEmpty, listening.isEmpty, OnThisMac.isEmpty { NothingDownloaded() }
         } else if library == nil, store.list == nil {
-            if store.failure != nil {
-                ContentUnavailableView("\(Helper.serverName) Isn’t Answering", systemImage: "exclamationmark.triangle",
-                                       description: failureDetail.map(Text.init))
+            if store.server != .answering {
+                ContentUnavailableView(store.server.title, systemImage: "exclamationmark.triangle",
+                                       description: ServerState.detail(store.downloadsError).map(Text.init))
             } else {
                 Placeholder(isLoading: failure == nil, failure: failure)
             }
         }
-    }
-
-    /// Why the server isn't answering, when it says more than that it isn't.
-    private var failureDetail: String? {
-        store.failure.flatMap { $0.localizedCaseInsensitiveContains("not answering") ? nil : $0 }
     }
 
     // MARK: Reading
@@ -288,12 +283,15 @@ struct HomeView: View {
             case .movie(let movie):
                 Button { play(.movie(movie.tmdbId, picture: movie.picture), fromStart: false) } label: {
                     Label(movie.viewing.flatMap(resumePoint) == nil ? "Play" : "Resume", systemImage: "play.fill")
+                        .waitsToPlay(.movie(movie.tmdbId))
                 }
                 .buttonStyle(PrimaryButton())
+                .disabled(Player.shared.isBusy(besides: .movie(movie.tmdbId)))
                 Button("Details") { store.pages.append(TitleLink.movie(movie.id)) }.buttonStyle(GlassButton())
             case .show(let show):
                 if show.owned > 0 {
-                    Button { playShow(show) } label: { Label("Play", systemImage: "play.fill") }.buttonStyle(PrimaryButton())
+                    Button { playShow(show) } label: { Label("Play", systemImage: "play.fill").waitsToPlay(.show(picture: show.picture)) }
+                        .buttonStyle(PrimaryButton()).disabled(Player.shared.isBusy(besides: .show(picture: show.picture)))
                     Button("Details") { store.pages.append(TitleLink.show(show.id)) }.buttonStyle(GlassButton())
                 } else {
                     Button("Details") { store.pages.append(TitleLink.show(show.id)) }.buttonStyle(PrimaryButton())
@@ -322,15 +320,16 @@ struct HomeView: View {
     /// nothing to show, the placeholder says so instead.
     @ViewBuilder private var attention: some View {
         let problems = store.problems
-        let offline = store.failure != nil && (library != nil || store.list != nil)
+        // Docker stopped is one of the problems.
+        let offline = store.server == .notAnswering && store.failure != nil && (library != nil || store.list != nil)
         if offline || !problems.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 SectionHeader("Needs Attention")
                 VStack(spacing: 0) {
                     if offline {
                         let heard = store.updated.map { "Last answered at " + $0.formatted(date: .omitted, time: .shortened) }
-                        attentionRow(symbol: "exclamationmark.triangle.fill", title: "\(Helper.serverName) Isn’t Answering",
-                                     detail: failureDetail ?? heard ?? "", action: nil)
+                        attentionRow(symbol: "exclamationmark.triangle.fill", title: store.server.title,
+                                     detail: ServerState.detail(store.downloadsError) ?? heard ?? "", action: nil)
                     }
                     ForEach(problems) { problem in
                         if problem.id != problems.first?.id || offline { Divider().padding(.leading, 32) }
@@ -384,7 +383,8 @@ struct HomeView: View {
                 case .movie(let movie):
                     let at = movie.viewing.flatMap(resumePoint) ?? 0, total = Double(movie.runtime * 60)
                     WatchCard(wide: movie.backdrop.map { "wide:" + $0 }, poster: movie.picture, symbol: "film", title: movie.title,
-                              note: total > at ? timeLeft(total - at) : "", progress: total > 0 ? at / total : nil) {
+                              note: total > at ? timeLeft(total - at) : "", progress: total > 0 ? at / total : nil,
+                              playable: .movie(movie.tmdbId)) {
                         play(.movie(movie.tmdbId, picture: movie.picture), fromStart: false)
                     }
                     .contextMenu {
@@ -399,7 +399,8 @@ struct HomeView: View {
                               symbol: "tv", title: next.show.title,
                               note: "S\(episode.season) E\(episode.number)"
                                   + (episode.position > 0 && episode.runtime > 0 ? " · " + timeLeft(Double(episode.runtime) - episode.position) : ""),
-                              progress: episode.position > 0 && episode.runtime > 0 ? episode.position / Double(episode.runtime) : nil) {
+                              progress: episode.position > 0 && episode.runtime > 0 ? episode.position / Double(episode.runtime) : nil,
+                              playable: .episode(episode.id)) {
                         play(.episode(episode.id, picture: next.show.picture), fromStart: false)
                     }
                     .contextMenu {
@@ -413,7 +414,7 @@ struct HomeView: View {
                     WatchCard(wide: OnThisMac.backdrop(title.playable, show: name).map { "wide:" + $0 }, poster: title.picture,
                               symbol: OnThisMac.symbol(title.playable.kind), title: name,
                               note: [episode, timeLeft(title.kept.duration - title.place)].filter { !$0.isEmpty }.joined(separator: " · "),
-                              progress: title.place / max(title.kept.duration, 1)) {
+                              progress: title.place / max(title.kept.duration, 1), playable: title.playable) {
                         play(title.playable, fromStart: false)
                     }
                     .contextMenu {
@@ -445,7 +446,7 @@ struct HomeView: View {
                                    note: Downloaded.shared.left(audiobook)) {
                             EmptyView()
                         } actions: {
-                            HoverCircle(title: "Listen", symbol: "play.fill", action: listen)
+                            HoverCircle(title: "Listen", symbol: "play.fill", playable: .book(audiobook.item), action: listen)
                         }
                     }
                     .buttonStyle(Pressable())
@@ -552,8 +553,7 @@ struct HomeView: View {
     }
 
     private func play(_ playable: Playable, fromStart: Bool) {
-        openWindow(id: "player")
-        Task { await Player.shared.play(playable, fromStart: fromStart) }
+        Task { await Player.shared.play(playable, fromStart: fromStart, opening: openWindow) }
     }
 
 }
@@ -613,7 +613,7 @@ private struct HomeSearch: View {
         }
         ScrollView {
             VStack(alignment: .leading, spacing: Look.section) {
-                if let failure, store.failure == nil {
+                if let failure, store.server == .answering {
                     Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
                 }
                 if !owned.isEmpty {
@@ -766,6 +766,8 @@ private struct WatchCard: View {
     let wide, poster: String?
     let symbol, title, note: String
     let progress: Double?
+    /// What it plays, for its spinner while that starts.
+    var playable: Playable?
     let action: () -> Void
 
     @State private var isHovered = false
@@ -801,10 +803,11 @@ private struct WatchCard: View {
                     }
                 }
                 .overlay {
-                    if isHovered {
+                    if isHovered || Player.shared.isWaiting(for: playable) {
                         Image(systemName: "play.fill")
                             .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(.black)
+                            .waitsToPlay(playable)
                             .frame(width: 46, height: 46)
                             .background(.white, in: .circle)
                             .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
@@ -824,6 +827,7 @@ private struct WatchCard: View {
             .contentShape(.rect)
         }
         .buttonStyle(Pressable())
+        .disabled(Player.shared.isBusy(besides: playable))
         .onHover { isHovered = $0 }
         .animation(Motion.hover, value: isHovered)
         .help(title)

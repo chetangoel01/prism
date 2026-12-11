@@ -1,18 +1,19 @@
 import SwiftUI
 
 /// An audiobook in the player window: its cover over controls laid out as Apple's Books lays them out. While it
-/// starts, the cover shows over the controls, waiting, with room kept for its title.
+/// starts, the cover shows over the controls, waiting, with the title and author the library has.
 struct BookPlayer: View {
     let picture: String
     let playback: Playback?
 
     var body: some View {
+        let book = Player.shared.libraryBook
         VStack(spacing: 0) {
             Spacer(minLength: 0)
-            Picture(id: picture, title: playback?.title ?? "", symbol: "headphones", width: 220)
+            Picture(id: picture, title: playback?.title ?? book?.title ?? "", symbol: "headphones", width: 220)
                 .shadow(color: .black.opacity(0.3), radius: 14, y: 8)
-            Text(playback?.title ?? " ").font(.title2.bold()).multilineTextAlignment(.center).padding(.top, 20)
-            Text(playback?.subtitle ?? " ").foregroundStyle(.secondary).padding(.top, 2)
+            Text(playback?.title ?? book?.title ?? " ").font(.title2.bold()).multilineTextAlignment(.center).padding(.top, 20)
+            Text(playback?.subtitle ?? book?.author ?? " ").foregroundStyle(.secondary).padding(.top, 2)
             Spacer(minLength: 20)
             ListeningControls(playback: playback, isCompact: false).frame(maxWidth: 520)
         }

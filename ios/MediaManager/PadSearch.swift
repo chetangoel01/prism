@@ -110,6 +110,7 @@ struct PadSearch: View {
             .navigationDestination(for: PersonSummary.self) { PadPerson(person: $0).serverItem() }
         }
         .environment(\.openTitle) { path.append($0) }
+        .pageHistory($path)
     }
 
     private func peopleShelf(_ people: [PersonSummary]) -> some View {

@@ -12,6 +12,11 @@ Prowlarr and qBittorrent themselves, and copies of Homebrew's interpreters for t
 Audiobookshelf and Bazarr. Radarr, Sonarr, Prowlarr and Bazarr don't update themselves: each run, and a weekly
 LaunchAgent running `setup.py --update`, moves them to their newest releases within the version setup pins, and makes
 the copies again when Homebrew's interpreters change.
+
+Prism's setup window runs it as `setup.py --answers FILE`, through setup.sh, which has already done everything that
+needs root (server/as-root.sh): the answers come from FILE, nothing is read from a terminal, and setup never touches the
+media folder itself. In both modes, each step goes to setup's progress file as a JSON event (event()), which the app
+follows; what setup says stays as it is.
 """
 import base64
 import functools
@@ -24,6 +29,7 @@ import pwd
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -47,7 +53,11 @@ TAILSCALE_APP = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
 SETUP = STATE / 'setup.json'
 KEYCHAIN = 'Media Manager'     # The password's name in Keychain Access.
 DOMAIN = f'gui/{os.getuid()}'
-FREE = 10     # GB setup needs: 6.2 at most with a VPN config, measured in the VM, and room for Homebrew's updates.
+PROGRESS = STATE / 'setup-progress.jsonl'     # setup.sh starts it at each run, and the app follows it.
+# Prism's setup window's answers. A LaunchAgent runs setup then, with no terminal, so stdin is nobody's.
+ANSWERS = Path(sys.argv[2]) if sys.argv[1:2] == ['--answers'] and len(sys.argv) == 3 else None
+APP = ANSWERS is not None
+VPN_CONFIG = '/Library/Application Support/Media Manager/vpn/wg.conf'     # The tunnel's own copy, from install-vpn.sh.
 QBITTORRENT = 'http://127.0.0.1:8080'
 QBITTORRENT_PROFILE = DATA / 'qbittorrent'
 QBITTORRENT_INI = QBITTORRENT_PROFILE / 'qBittorrent/config/qBittorrent.ini'
@@ -65,18 +75,64 @@ def say(text=''):
     print(text, flush=True)
 
 
-def stop(text):
+# Each step's seconds on a base Mac, measured in the VM (tests/vm.py setup), for the progress the app shows. clt,
+# homebrew, qbittorrent and the allow steps vary most: a build, or a person answering macOS.
+SECONDS = {'checks': 2, 'questions': 1, 'clt': 600, 'homebrew': 120, 'password': 15, 'tailscale': 60, 'vpn': 40,
+           'jellyfin': 90, 'radarr': 15, 'sonarr': 15, 'prowlarr': 10, 'bazarr': 60, 'seerr': 120,
+           'audiobookshelf': 100, 'qbittorrent': 600, 'frontdoor': 10, **{f'allow.{program}': 10 for program in
+                                                  ('helper', 'jellyfin', 'radarr', 'sonarr', 'qbittorrent',
+                                                   'audiobookshelf', 'bazarr')}}
+current = 'checks'     # The step a failure is about: the last one that started or asked.
+
+
+def event(step, state, detail='', **more):
+    """One line of the progress file, after setup.sh's and as-root.sh's. progress is the share of the steps' seconds
+    done, without the steps skipped (all the allow steps when `allow` is), so it never goes down. The weekly update
+    writes none: it isn't a run of setup."""
+    global current
+    if sys.argv[1:] == ['--update']:
+        return
+    if state in ('running', 'asking'):
+        current = step
+    seen = [{'step': step, 'state': state}]
+    for line in PROGRESS.read_text().splitlines() if PROGRESS.exists() else []:
+        try:
+            seen.append(json.loads(line))
+        except ValueError:
+            pass
+    skipped = {e.get('step') for e in seen if e.get('state') == 'skipped'}
+    steps = [s for s in SECONDS if s not in skipped and not ('allow' in skipped and s.startswith('allow.'))]
+    done = {e.get('step') for e in seen if e.get('state') == 'done'}
+    total = sum(SECONDS[s] for s in steps)
+    left = total - sum(SECONDS[s] for s in steps if s in done)
+    PROGRESS.parent.mkdir(parents=True, exist_ok=True)
+    with PROGRESS.open('a') as file:
+        file.write(json.dumps({'t': time.time(), 'step': step, 'state': state, 'detail': detail,
+                               'progress': round(1 - left / total, 3), 'left': left, **more}) + '\n')
+
+
+def doing(step, text):
+    say(text)
+    event(step, 'running', text)
+
+
+def stop(text, step=None):
+    """What went wrong, said, and in the progress file for the step it's about, then for the run. A failure as-root.sh
+    already wrote (step '') gets only the run's."""
     say()
     say(text)
+    if step != '':
+        event(step or current, 'failed', error=text)
+    event('run', 'failed', error=text)
     sys.exit(1)
 
 
-def run(*command, sudo=False, **options):
+def run(*command, **options):
     """A command whose output goes to the log, not the screen. A failure stops setup with the log's place."""
     with LOG.open('a') as log:
         log.write(f'\n$ {" ".join(map(str, command))}\n')
         log.flush()
-        done = subprocess.run(['sudo', *command] if sudo else command, stdout=log, stderr=subprocess.STDOUT, **options)
+        done = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, **options)
     if done.returncode:
         stop(f'{Path(command[0]).name} failed. What it said is at the end of {LOG}. Run setup again once it’s fixed.')
 
@@ -138,11 +194,8 @@ def answering(port):
 
 
 def checks():
-    """Before anything is asked: room for everything, no other program on a port setup wants, and FileVault's notice."""
-    free = shutil.disk_usage(HOME).free / 1e9
-    if free < FREE:
-        stop(f'This Mac has {free:.0f} GB free. Setup needs about {FREE} GB, with your media on top. Make room, then run '
-             'setup again.')
+    """Before anything is asked: no other program on a port setup wants, and FileVault's notice. setup.sh checked the
+    room for everything."""
     mine = answers().get('installed', {})
     for service, port in PORTS.items():
         if answering(port) and service not in mine:
@@ -162,7 +215,11 @@ def filevault():
 
 
 def questions():
-    """The media folder, the server's name and the VPN's WireGuard config: the only questions setup asks."""
+    """The media folder, the server's name and the VPN's WireGuard config: the only questions setup asks. From Prism's
+    setup window, they come from its answers file."""
+    if APP:
+        return given_answers()
+    event('questions', 'running')
     given = answers()
     media = Path(os.path.expanduser(ask('Where should your movies, shows and books go?',
                                         given.get('media') or str(HOME / 'Media'))))
@@ -192,12 +249,33 @@ def questions():
         say('Downloads need a VPN with port forwarding, such as Proton VPN. Without one, the server streams and requests '
             'but doesn’t download.')
         config = ask('Where is your VPN’s WireGuard config file? Press Return to skip.')
-    if config:
-        config = Path(os.path.expanduser(config))
-        if not (config.is_file() and '[Interface]' in config.read_text(errors='replace')):
-            stop(f'{config} isn’t a WireGuard config. Download one from your VPN with port forwarding on, then run setup '
-                 'again.')
-    return media, name, config or None
+    event('questions', 'done')
+    return media, name, wireguard(Path(os.path.expanduser(config))) if config else None
+
+
+def wireguard(config):
+    if not (config.is_file() and '[Interface]' in config.read_text(errors='replace')):
+        stop(f'{config} isn’t a WireGuard config. Download one from your VPN with port forwarding on, then run setup '
+             'again.', 'questions')
+    return config
+
+
+def given_answers():
+    """Prism's setup window's answers, checked as typed ones are. The app makes the four media folders, so setup never
+    touches the folder, and macOS asks only about the programs that use it. No VPN file keeps the one given before, as
+    Return does in Terminal. The app's copy of one goes once the tunnel has its own (main()), so on the run after, the
+    file named is gone and the tunnel has it."""
+    try:
+        given = json.loads(ANSWERS.read_text())
+        media, name, config = Path(given['media']), str(given.get('name') or '').strip(), given.get('vpn')
+    except (OSError, ValueError, KeyError, TypeError):
+        stop(f'Setup couldn’t read its answers in {ANSWERS}. Set it up again from Prism.', 'questions')
+    if not media.is_absolute():
+        stop(f'{media} isn’t a folder’s full path. Choose the folder again.', 'questions')
+    name = name or output('scutil', '--get', 'ComputerName')
+    if config and not Path(config).exists() and Path(VPN_CONFIG).exists():
+        return media, name, Path(config)
+    return media, name, wireguard(Path(config)) if config else None
 
 
 NETWORK = ('smbfs', 'nfs', 'afpfs', 'webdav')
@@ -205,16 +283,20 @@ NETWORK = ('smbfs', 'nfs', 'afpfs', 'webdav')
 
 def pane(media):
     """The Files & Folders permission macOS asks each program for before it uses media, or None where it asks nothing:
-    on this Mac's own disk, outside Documents, Desktop and Downloads."""
-    media = Path(os.path.realpath(media))
+    on this Mac's own disk, outside Documents, Desktop and Downloads. From the path and the mount table, without
+    touching the folder; from Prism's setup window, without following its links either, as reading one would."""
+    media = Path(os.path.abspath(media) if APP else os.path.realpath(media))
     for name in ('Documents', 'Desktop', 'Downloads'):
         if media == HOME / name or HOME / name in media.parents:
             return f'{name} Folder'
-    if os.stat(media).st_dev == os.stat(HOME).st_dev:
-        return None
     mounted = [line.split(' on ', 1)[1].rsplit(' (', 1) for line in output('/sbin/mount').splitlines() if ' on ' in line]
-    point, kind = max(((at, how) for at, how in mounted if media == Path(at) or Path(at) in media.parents),
-                      key=lambda found: len(found[0]), default=('', ''))
+
+    def mount(path):     # The volume a path is on: the longest mount point it's under.
+        return max(((at, how) for at, how in mounted if path == Path(at) or Path(at) in path.parents),
+                   key=lambda found: len(found[0]), default=('', ''))
+    point, kind = mount(media)
+    if point == mount(HOME)[0]:
+        return None
     return 'Network Volumes' if kind.split(',')[0] in NETWORK else 'Removable Volumes'
 
 
@@ -287,9 +369,18 @@ def media_check(media):
     each program launchd starts before it uses Documents, Desktop, Downloads or another disk, and holds its reads until
     someone answers. The probe runs on the helper's own Python, made here. Each service is asked about it at the end."""
     helper_python()
+    where, listed = pane(media), PROGRAMS['helper'][1]
+    if where:
+        event('allow.helper', 'asking', f'macOS may ask whether {listed} can use the media folder.', listed=listed,
+              pane=where)
+    else:     # No program needs a permission: one event stands for them all.
+        event('allow', 'skipped', 'The media folder is on this Mac’s own disk, where macOS asks nothing.')
     found = once('media-check', [HELPER_PYTHON, '-I', '-c', PROBE, media], 60)
     if found != 'ok':
-        stop(media_problem('helper', 'no answer' if found is None else 'refused', media, 'a minute'))
+        stop(media_problem('helper', 'no answer' if found is None else 'refused', media, 'a minute'),
+             'allow.helper' if where else 'allow')
+    if where:
+        event('allow.helper', 'done', listed=listed, pane=where)
 
 
 def brew(*packages, cask=False):
@@ -408,7 +499,7 @@ def password():
     if saved.returncode or subprocess.run(['security', 'find-generic-password', '-a', 'admin', '-s', KEYCHAIN],
                                           capture_output=True).returncode:
         stop('Setup can’t use your login Keychain, where it keeps the password. Over ssh the Keychain is locked: run '
-             '`security unlock-keychain` first, or run setup in Terminal on this Mac.')
+             '`security unlock-keychain` first, or run setup in Terminal on this Mac.', 'checks')
     return made, True
 
 
@@ -424,50 +515,79 @@ def signed_in():
         return False
 
 
+def operator():
+    """Whether tailscaled runs with this user as its operator, who can then sign in and serve without root."""
+    try:
+        prefs = json.loads(output(tailscale(), 'debug', 'prefs'))
+        return prefs.get('OperatorUser') == pwd.getpwuid(os.getuid()).pw_name
+    except (TypeError, ValueError):
+        return False
+
+
 def as_root(config):
-    """Everything that needs the password, together, so it's asked once and nothing later waits on it: Homebrew's
-    tailscaled as a root service, which starts at boot without a login (unless Tailscale is already signed in), and the
-    VPN's tunnel. Then Tailscale's sign-in."""
-    needs_tailscale = not signed_in()
+    """In Terminal, everything that needs the password, together, so it's asked once and nothing later waits on it:
+    as-root.sh with the parts this Mac needs. Those are Homebrew's tailscaled as a root service, which starts at boot
+    without a login, with this user as its operator, unless Tailscale is signed in or already runs so; and with a
+    config, the VPN's tunnel. From Prism's setup window, setup.sh runs it before setup.py."""
+    signed = signed_in()
+    needs_tailscale = not (signed or operator())
+    if not (needs_tailscale or config):
+        event('password', 'skipped')
+    if signed:     # As setup.sh does from Prism's setup window, in the order the app lists them.
+        event('tailscale', 'skipped', 'Tailscale is already signed in.')
+    if not config:
+        event('vpn', 'skipped')
     if not (needs_tailscale or config):
         return
-    if needs_tailscale:
-        brew('tailscale')
-    if config:
-        brew('wireguard-go', 'wireguard-tools')
-    say('Setup needs your Mac’s password once, for ' + ' and '.join(
-        ['Tailscale'] * needs_tailscale + ['the VPN'] * bool(config)) + '.')
+    sentence = 'Setup needs your Mac’s password once, for ' + ' and '.join(
+        ['Tailscale'] * needs_tailscale + ['the VPN'] * bool(config)) + '.'
+    say(sentence)
+    event('password', 'asking', sentence)
     if subprocess.run(['sudo', '-v']).returncode:
         stop('Setup needs your password to go on. Run it again when you have it.')
-    if needs_tailscale:
-        run(BREW, 'services', 'start', 'tailscale', sudo=True)
-    if config:
-        with LOG.open('a') as log:
-            log.write(f'\n$ sudo sh install-vpn.sh {config} {STATE} {QBITTORRENT} {QBITTORRENT_INI}\n')
-            log.flush()
-            vpn = subprocess.run(['sudo', '/bin/sh', SERVER / 'install-vpn.sh', config, STATE, QBITTORRENT,
-                                  QBITTORRENT_INI],
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            log.write(vpn.stdout)
-        if vpn.returncode:     # Its last line says why: the address clash, or where its log is.
-            stop(f'{(vpn.stdout.strip().splitlines() or ["The VPN didn’t come up."])[-1]} Run setup again once that’s '
-                 'fixed.')
-    if needs_tailscale:
-        for _ in range(30):     # tailscaled takes a moment to start answering.
-            if subprocess.run([TAILSCALE, 'status', '--json'], capture_output=True).returncode == 0:
-                break
-            time.sleep(1)
-        # Run as root once, so later serve and status calls work as this user.
-        user = pwd.getpwuid(os.getuid()).pw_name
-        up = subprocess.Popen(['sudo', TAILSCALE, 'up', f'--operator={user}'], stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True)
+    parts = [pwd.getpwuid(os.getuid()).pw_name, PROGRESS, *['tailscale'] * needs_tailscale,
+             *(['vpn', config, STATE, QBITTORRENT, QBITTORRENT_INI] if config else [])]
+    with LOG.open('a') as log:
+        log.write(f'\n$ sudo sh as-root.sh {" ".join(map(str, parts))}\n')
+        log.flush()
+        done = subprocess.run(['sudo', '/bin/sh', SERVER / 'as-root.sh', *parts], stdout=log, stderr=subprocess.STDOUT)
+    if done.returncode:     # Its last event says which part failed, and why.
+        try:
+            failed = json.loads(PROGRESS.read_text().splitlines()[-1])['error']
+        except (OSError, ValueError, IndexError, KeyError):
+            stop('Setup’s steps as root stopped on something they didn’t expect. What they said is at the end of '
+                 f'{LOG}. Run setup again.')
+        stop(failed, '')
+
+
+def sign_in():
+    """Tailscale's sign-in, as this user, its link opened in the browser: tailscaled runs as root with them as its
+    operator by now. A Mac already signed in skips it, which as_root() or setup.sh said."""
+    if signed_in():
+        return
+    for _ in range(30):     # tailscaled takes a moment to start answering.
+        if subprocess.run([tailscale(), 'status', '--json'], capture_output=True).returncode == 0:
+            break
+        time.sleep(1)
+    event('tailscale', 'running', 'Starting Tailscale’s sign-in.')
+    up = subprocess.Popen([tailscale(), 'up'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        shown = set()
         for line in up.stdout:
             link = re.search(r'https://login\.tailscale\.com/\S+', line)
-            if link:
-                say(f'Sign in to Tailscale in your browser, with the account your phone will use: {link.group(0)}')
-                subprocess.run(['open', link.group(0)])
-        if up.wait() or not signed_in():
-            stop('Tailscale isn’t signed in. Run setup again to try once more.')
+            if link and link[0] not in shown:
+                shown.add(link[0])
+                say(f'Sign in to Tailscale in your browser, with the account your phone will use: {link[0]}')
+                event('tailscale', 'asking', 'Sign in to Tailscale in your browser, with the account your phone will '
+                      'use.', link=link[0])
+                subprocess.run(['open', link[0]])
+        failed = up.wait()
+    finally:     # Stopped, it doesn't wait on: Stop reaches only setup.py.
+        if up.poll() is None:
+            up.kill()
+    if failed or not signed_in():
+        stop('Tailscale isn’t signed in. Run setup again to try once more.')
+    event('tailscale', 'done', 'Tailscale is signed in.')
 
 
 SIGNING = 'media-manager-signing.keychain'     # Setup's own keychain, holding only the signing identity.
@@ -1054,27 +1174,43 @@ def update_bazarr():
     ready('Bazarr', f'{BAZARR_URL}/api/system/status')
 
 
-def touches(settings, media):
+def touches(settings, media, downloads):
     """Each service's first use of the media, at the end, so macOS's questions about it come while setup says what they
-    are: each program lists the folder through its own process (the helper's media answer, given two minutes), then
-    Radarr and Sonarr get their root folders, Jellyfin its libraries' folders and Audiobookshelf its library (Bazarr
-    needs none: it lists the folder, then takes Radarr's and Sonarr's paths). One that's
-    refused or gets no answer is named with what to do, and setup stops once the others are done. The helper's answer
-    comes from launchd, on its own Python, as the front door runs it."""
-    if pane(media):
+    are: one program at a time, each listing the folder through its own process (the helper's media answer for that
+    program, given two minutes), so the program setup names is the one macOS asks about. Then Radarr and Sonarr get
+    their root folders, Jellyfin its libraries' folders and Audiobookshelf its library (Bazarr needs none: it lists the
+    folder, then takes Radarr's and Sonarr's paths). One that's refused or gets no answer is named with what to do, and
+    setup stops once the others are done. The helper's answer comes from launchd, on its own Python, as the front door
+    runs it; media_check() asked about the helper itself."""
+    where = pane(media)
+    if where:
         say(f'macOS may now ask whether each service can use {media}. Choose Allow each time.')
-    found = once('media', [HELPER_PYTHON, STATE / 'helper.py', '--media', '120'], 150, {'MEDIA_MANAGER_HOME': str(STATE)})
-    try:
-        states = json.loads(found or '{}')
-    except ValueError:
-        states = {}
+    states = {}
+    for program, (_, listed) in PROGRAMS.items():
+        step = f'allow.{program}' if where else 'allow'
+        if program == 'helper' or program == 'qbittorrent' and not downloads:
+            if program == 'qbittorrent' and where:
+                event(step, 'skipped', listed=listed, pane=where)
+            continue
+        if where:
+            event(step, 'asking', f'macOS may ask whether {listed} can use the media folder.', listed=listed,
+                  pane=where)
+        found = once('media', [HELPER_PYTHON, STATE / 'helper.py', '--media', '120', program], 150,
+                     {'MEDIA_MANAGER_HOME': str(STATE)})
+        try:
+            states[program] = 'no answer' if found is None else json.loads(found)[program]
+        except (ValueError, KeyError, TypeError):
+            stop(f'The helper couldn’t check whether the services can use {media}. Run setup again.', step)
+        if where and states[program] == 'ok':
+            event(step, 'done', listed=listed, pane=where)
+        elif where:
+            event(step, 'failed', error=media_problem(program, states[program], media, 'two minutes'), listed=listed,
+                  pane=where)
     folders(settings, {name: media / name for name in ('movies', 'shows', 'books')},
             [program for program, state in states.items() if state == 'ok'])
-    if not states:
-        stop(f'The helper couldn’t check whether the services can use {media}. Run setup again.')
     problems = [media_problem(program, state, media, 'two minutes') for program, state in states.items() if state != 'ok']
     if problems:
-        stop('\n'.join(problems))
+        stop('\n'.join(problems), '' if where else 'allow')
 
 
 def folders(settings, where, programs):
@@ -1238,11 +1374,13 @@ def pairing():
     say(done.stdout.strip())
 
 
-def finish(secret, new, downloads):
+def finish(secret, new, downloads, name):
+    """The end, with what's left to do. From Prism's setup window, what setup says goes to its log, which never holds
+    the password, and the app asks the helper for pairing codes itself."""
     say()
     say('Your server is set up.')
     kept = f'in {PASSWORD_FILE}' if LINUX else f'in your login Keychain, as “{KEYCHAIN}”'
-    if new:
+    if new and not APP:
         say(f'Each service’s web page signs in as admin with this password: {secret}')
         say(f'It’s also {kept}.')
     else:
@@ -1254,12 +1392,19 @@ def finish(secret, new, downloads):
         say(f'- Get a WireGuard config with port forwarding from {"Proton VPN" if LINUX else "your VPN"}, then run setup '
             'again to turn on downloads. Proton VPN’s steps: https://protonvpn.com/support/wireguard-configurations')
     # The services start at login. With FileVault on, macOS can't log in by itself, which checks() said.
-    if not (LINUX or filevault() or output('defaults', 'read', '/Library/Preferences/com.apple.loginwindow', 'autoLoginUser')):
+    autologin = not (LINUX or filevault() or output('defaults', 'read', '/Library/Preferences/com.apple.loginwindow',
+                                                     'autoLoginUser'))
+    if autologin:
         say('- Turn on “Automatically log in as” in System Settings, Users & Groups, so the server comes back by itself '
             'after a power cut.')
-    say()
-    say('Pair your iPhone: scan this code with its camera, or open the link on it.')
-    pairing()
+    if not APP:
+        say()
+        say('Pair your iPhone: scan this code with its camera, or open the link on it.')
+        pairing()
+    event('ready', 'done', 'Your server is set up.', name=name,
+          todo=[{'id': 'indexer', 'url': 'http://127.0.0.1:9696'}, *[{'id': 'vpn'}] * (not downloads),
+                *[{'id': 'autologin'}] * autologin, {'id': 'password', 'new': new}])
+    event('run', 'done')
 
 
 def building(service, version, name, how_long):
@@ -1311,11 +1456,8 @@ def compose(*arguments):
 
 
 def docker_checks(downloads):
-    """Room for everything, and no container or program setup didn't make holding a name or port it needs."""
-    free = shutil.disk_usage(HOME).free / 1e9
-    if free < FREE:
-        stop(f'This computer has {free:.0f} GB free. Setup needs about {FREE} GB, with your media on top. Make room, then '
-             'run setup again.')
+    """No container or program setup didn't make holding a name or port it needs. setup.sh checked the room for
+    everything."""
     listed = output('docker', 'ps', '-a', '--format', '{{.Names}}\t{{.Label "com.docker.compose.project"}}')
     projects = dict(line.split('\t', 1) for line in listed.splitlines() if '\t' in line)
     for service, port in PORTS.items():
@@ -1501,7 +1643,7 @@ def docker_main():
         for app in ('radarr', 'sonarr'):
             download_client(app, keys[app], secret)
         remember(installed={**answers().get('installed', {}), 'qbittorrent': 'docker'})
-    finish(secret, new, downloads)
+    finish(secret, new, downloads, name)
 
 
 def main():
@@ -1511,60 +1653,94 @@ def main():
     # their keys, at the mode any new file gets (644).
     DATA.chmod(0o700)
     say('Setting up a Media Manager server on this Mac.')
+    event('checks', 'running')
     checks()
+    event('checks', 'done')
     media, name, config = questions()
     media_check(media)
     installed = answers().get('installed', {})
     downloads = bool(config) or 'qbittorrent' in installed     # Asked for now, or set up before.
+    if not downloads:     # Its build is most of a first run: counted until its skipped event, the bar would leap.
+        SECONDS.pop('qbittorrent')
+        SECONDS.pop('allow.qbittorrent')
     if config and 'qbittorrent' not in installed and answering(8080):
-        stop('Another program is using port 8080, which qBittorrent needs. Quit or remove it, then run setup again.')
+        stop('Another program is using port 8080, which qBittorrent needs. Quit or remove it, then run setup again.',
+             'checks')
     remember(media=str(media), name=name)
     secret, new = password()
-    as_root(config)
+    if not APP:
+        as_root(config)
+    elif config == STATE / 'setup-vpn.conf':     # setup.sh's root step got this far only with the tunnel on it.
+        config.unlink(missing_ok=True)
+    sign_in()
     say('Setup goes on by itself from here.')
+    event('jellyfin', 'running', 'Installing what the services run on.')
     brew('node@22', 'ffmpeg', 'qrencode', BAZARR_PYTHON)
     # Homebrew's ffmpeg joins a book's files into one for the phones.
     settings = {**saved_settings(), 'media': str(media), 'services': {}, 'ffmpeg': '/opt/homebrew/bin/ffmpeg'}
-    say('Setting up Jellyfin.')
+    doing('jellyfin', 'Setting up Jellyfin.')
     settings['jellyfin'] = jellyfin(secret, settings.get('jellyfin', {}).get('key'))
     write_settings(settings)
+    event('jellyfin', 'done')
     for app in SERVARR:
-        say(f'Setting up {SERVARR[app][0]}.')
+        doing(app, f'Setting up {SERVARR[app][0]}.')
         key = settings.get(app, {}).get('key') or secrets.token_hex(16)
         settings['services'][app], settings[app] = servarr(app, key, secret)
         write_settings(settings)
-    prowlarr_apps(settings['prowlarr']['key'], {app: settings[app]['key'] for app in ('radarr', 'sonarr')})
-    say('Setting up Bazarr.')
+        if app == 'prowlarr':
+            prowlarr_apps(settings['prowlarr']['key'], {app: settings[app]['key'] for app in ('radarr', 'sonarr')})
+        event(app, 'done')
+    doing('bazarr', 'Setting up Bazarr.')
     key = settings.get('bazarr', {}).get('key') or secrets.token_hex(16)
     settings['bazarr'] = {'url': BAZARR_URL, 'key': key}
     write_settings(settings)     # Before Bazarr's own settings hold the key.
     settings['services']['bazarr'] = bazarr(secret, key, {app: settings[app]['key'] for app in ('radarr', 'sonarr')})
     write_settings(settings)
-    say(building('seerr', SEERR[0], 'Seerr', 'a few minutes'))
+    event('bazarr', 'done')
+    doing('seerr', building('seerr', SEERR[0], 'Seerr', 'a few minutes'))
     settings['services']['seerr'], settings['seerr'] = seerr(secret, {app: settings[app]['key'] for app in
                                                                       ('radarr', 'sonarr')}, media)
     write_settings(settings)
-    say(building('audiobookshelf', ABS[0], 'Audiobookshelf', 'a few minutes'))
+    event('seerr', 'done')
+    doing('audiobookshelf', building('audiobookshelf', ABS[0], 'Audiobookshelf', 'a few minutes'))
     settings['services']['audiobookshelf'], settings['audiobookshelf'] = audiobookshelf(secret)
     write_settings(settings)
+    event('audiobookshelf', 'done')
     if downloads:
-        say(building('qbittorrent', QBT[0], 'qBittorrent', 'several minutes'))
+        doing('qbittorrent', building('qbittorrent', QBT[0], 'qBittorrent', 'several minutes'))
         settings['services']['qbittorrent'], settings['qbittorrent'] = qbittorrent(secret, media)
         settings['vpn'] = {'kind': 'wireguard', 'status': VPN_STATUS}
         write_settings(settings)
         for app in ('radarr', 'sonarr'):
             download_client(app, settings[app]['key'], secret)
+        event('qbittorrent', 'done')
+    else:
+        event('qbittorrent', 'skipped', 'Downloads need a VPN.')
+    event('frontdoor', 'running', 'Setting up the front door, which your devices reach the server through.')
     install_helper(name)
-    touches(settings, media)
+    event('frontdoor', 'done')
+    touches(settings, media, downloads)
     weekly_update()
-    finish(secret, new, downloads)
+    finish(secret, new, downloads, name)
 
+
+STOPPED = 'Setup stopped. Run it again to carry on where it left off.'
 
 if __name__ == '__main__':
+    # Stop sends SIGINT to this process alone. A program started with it ignored would otherwise keep ignoring it.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
-        update_all() if sys.argv[1:] == ['--update'] else docker_main() if LINUX else main()
+        if sys.argv[1:] == ['--update']:
+            update_all()
+        else:
+            event('run', 'running', pid=os.getpid())
+            docker_main() if LINUX else main()
     except KeyboardInterrupt:
-        stop('Setup stopped. Run it again to carry on where it left off.')
+        say()
+        say(STOPPED)
+        event(current, 'stopped')
+        event('run', 'stopped', STOPPED)
+        sys.exit(1)
     except Exception:
         with LOG.open('a') as log:
             traceback.print_exc(file=log)

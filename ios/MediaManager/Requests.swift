@@ -142,7 +142,7 @@ struct RequestsScreen: View {
             ContentUnavailableView.search(text: query)
         } else if results == nil, list == nil, discovery == nil, genres.isEmpty {
             if let failure {
-                EmptyScreen(title: "\(Helper.serverName) Isn’t Answering", symbol: "wifi.exclamationmark", message: failure,
+                EmptyScreen(title: store.server.title, symbol: "wifi.exclamationmark", message: failure,
                             action: ("Try Again", { Task { await load() } }))
             } else {
                 ProgressView()

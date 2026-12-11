@@ -12,6 +12,16 @@ cp Info.plist "$APP/Contents/Info.plist"
 # The bundle id's start, from Signing.xcconfig and local/Signing.xcconfig as Xcode reads them: the last value wins.
 prefix=$(sed -n 's/^BUNDLE_ID_PREFIX *= *//p' Signing.xcconfig local/Signing.xcconfig 2>/dev/null | tail -n 1)
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $prefix.MediaManager" "$APP/Contents/Info.plist"
+# Setup, which "Set It Up for Me" copies to ~/media-server/source, so it matches this app. And the SHA-256 of the files
+# its password step runs as root, from the signed bundle: setup checks them against these before running them.
+rm -rf "$APP/Contents/Resources/setup"
+mkdir -p "$APP/Contents/Resources/setup"
+cp setup.sh "$APP/Contents/Resources/setup/"
+rsync -a --exclude __pycache__ server "$APP/Contents/Resources/setup/"
+sums=$(cd server && shasum -a 256 as-root.sh install-vpn.sh vpn.py)
+plutil -insert SetupRootSHA256 -string "$sums" "$APP/Contents/Info.plist"
+[ "$(plutil -extract SetupRootSHA256 raw -o - "$APP/Contents/Info.plist")" = "$sums" ] ||
+  { echo "SetupRootSHA256 didn't go into Info.plist as shasum printed it." >&2; exit 1; }
 # The icon is an Icon Composer document. actool wants full paths, and prints its errors on standard output.
 xcrun actool "$PWD/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" \
   --platform macosx --minimum-deployment-target 27.0 --app-icon AppIcon \

@@ -4,8 +4,8 @@ import SwiftUI
 /// Pause All. Then what is on the server, a quiet row each that swipes for Pause and Remove and opens the download's
 /// page in a sheet, a failed one saying why with Search Again, and before a title is a download, what the selector is
 /// doing to find it a copy; what is on this iPad,
-/// as wide cards with the room left; and the finished downloads, folded away, as a list with columns. The rest is in a
-/// row's menu. Offline,
+/// as wide cards with the room left; and the finished downloads, folded away, a line each with columns. One system list,
+/// with its own swipe actions and separators. The rest is in a row's menu. Offline,
 /// the server's part is the quiet line, and only this iPad's downloads show.
 struct PadDownloads: View {
     @Environment(Store.self) private var store
@@ -19,8 +19,11 @@ struct PadDownloads: View {
     @State private var details: Download?
     /// Kept open or folded between launches. "finished:show" starts with them open, for tests/phone-screens.py.
     @State private var showsFinished = Preview.word("finished") == "show" || UserDefaults.standard.bool(forKey: "showsFinished")
-    /// The Finished list's order: newest first until a column's title is tapped.
-    @State private var finishedOrder = (column: Download.Column.finished, reversed: false)
+    /// The Finished list's order: newest first until another is picked in its Sort menu.
+    @State private var finishedColumn = Download.Column.finished
+    @State private var finishedReversed = false
+    /// The list's width, for how many of the Finished columns fit.
+    @State private var width: CGFloat = 900
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// What needs attention, then what is still going in queue order, then what has finished, newest first.
@@ -43,38 +46,34 @@ struct PadDownloads: View {
         let first = stopped + looking.filter(\.isWorking), later = looking.filter { !$0.isWorking }
         NavigationStack(path: $path) {
             ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: PadLook.section) {
-                        OfflineNote(margin: PadLook.page)
-                        if store.downloads != nil, isOnline { header(going, looking: looking) }
-                        if !first.isEmpty || !rows.isEmpty || !later.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                SectionTitle("On \(Helper.serverName)")
-                                LazyVStack(spacing: 0) {
-                                    ForEach(Array(problems.enumerated()), id: \.element.hash) { index, download in
-                                        row(download, first: index == 0)
-                                    }
-                                    ForEach(Array(first.enumerated()), id: \.element.id) { index, title in
-                                        row(title, first: index == 0 && problems.isEmpty)
-                                    }
-                                    ForEach(Array(going.enumerated()), id: \.element.hash) { index, download in
-                                        row(download, first: index == 0 && problems.isEmpty && first.isEmpty)
-                                    }
-                                    ForEach(Array(later.enumerated()), id: \.element.id) { index, title in
-                                        row(title, first: index == 0 && rows.isEmpty && first.isEmpty)
-                                    }
-                                }
-                            }
-                        }
-                        OnThisIPad().id("device")
-                        if !finished.isEmpty { finishedSection(finished).id("finished") }
+                List {
+                    OfflineNote(margin: PadLook.page)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                    if store.downloads != nil, isOnline {
+                        header(going, looking: looking)
+                            .listRowInsets(.horizontal, PadLook.page)
+                            .listRowSeparator(.hidden)
                     }
-                    .padding(.top, 8)
-                    .padding(.bottom, PadLook.page)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .animation(reduceMotion ? nil : .smooth, value: rows.map(\.hash) + (first + later).map(\.id))
+                    if !first.isEmpty || !rows.isEmpty || !later.isEmpty {
+                        Section {
+                            ForEach(problems, id: \.hash) { row($0) }
+                            ForEach(first, id: \.id) { row($0) }
+                            ForEach(going, id: \.hash) { row($0) }
+                            ForEach(later, id: \.id) { row($0) }
+                        } header: {
+                            Text("On \(Helper.serverName)").font(.title2.bold()).foregroundStyle(.primary).padding(.horizontal, Self.headerInset)
+                        }
+                    }
+                    OnThisIPad()
+                        .listRowInsets(EdgeInsets(top: PadLook.section / 2, leading: 0, bottom: PadLook.section / 2, trailing: 0))
+                        .listRowSeparator(.hidden)
+                        .id("device")
+                    if !finished.isEmpty { finishedSection(finished) }
                 }
-                .swipeActionsContainer()
+                .listStyle(.plain)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                .animation(reduceMotion ? nil : .smooth, value: rows.map(\.hash) + (first + later).map(\.id))
                 .task {
                     // "section:device" scrolls to this iPad's downloads, for tests/phone-screens.py, and
                     // "section:finished" to the finished ones.
@@ -88,7 +87,7 @@ struct PadDownloads: View {
                     if OnThisIPad.isEmpty { NothingDownloaded() }
                 } else if store.downloads == nil, phone.waiting.isEmpty, phone.titles.isEmpty {
                     if let failure = store.downloadsFailure {
-                        ContentUnavailableView("\(Helper.serverName) Isn’t Answering", systemImage: "exclamationmark.triangle",
+                        ContentUnavailableView(store.server.title, systemImage: "exclamationmark.triangle",
                                                description: Text(failure))
                     } else {
                         ProgressView()
@@ -124,6 +123,7 @@ struct PadDownloads: View {
             }
         }
         .environment(\.openTitle) { path.append($0) }
+        .pageHistory($path)
     }
 
     /// The title, how many are downloading and about when they will all be done, how many the selector is finding a copy
@@ -157,7 +157,7 @@ struct PadDownloads: View {
                 }
             }
         }
-        .padding(.horizontal, PadLook.page)
+        .padding(.vertical, 8)
     }
 
     private func allButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -167,15 +167,14 @@ struct PadDownloads: View {
         .buttonStyle(Pressable())
     }
 
-    private func row(_ download: Download, first: Bool) -> some View {
+    private func row(_ download: Download) -> some View {
         Button { details = download } label: {
             PadServerRow(download: download, picture: picture(download)) {
                 Task { await store.change("searchAgain", ["hash": download.hash]) }
             }
         }
         .buttonStyle(.plain)
-        .overlay(alignment: .top) { if !first { PadRowDivider() } }
-        .padding(.horizontal, PadLook.page)
+        .listRowInsets(.horizontal, PadLook.page)
         .swipeActions(edge: .leading) {
             if download.isUnfinished {
                 if download.paused {
@@ -193,51 +192,74 @@ struct PadDownloads: View {
     }
 
     /// A title the selector is finding a copy of, which opens its page when the library has it.
-    private func row(_ title: Finding, first: Bool) -> some View {
+    private func row(_ title: Finding) -> some View {
         opening(title.picture) { PadFindingRow(finding: title, picture: picture(poster: title.picture)) }
-            .overlay(alignment: .top) { if !first { PadRowDivider() } }
-            .padding(.horizontal, PadLook.page)
+            .listRowInsets(.horizontal, PadLook.page)
     }
 
-    private func finishedSection(_ finished: [Download]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    /// A section title's own inset, past the plain list's margin, to line up with the rows and the page's other titles.
+    private static let headerInset = PadLook.page - 20
+
+    /// Kind goes first, below landscape width, as the picture already shows it: an iPad held upright leaves the names
+    /// room.
+    private var finishedColumns: [Download.Column] {
+        Download.Column.allCases.filter { column in
+            switch column {
+            case .kind: width >= 900
+            case .status: width >= 520
+            default: true
+            }
+        }
+    }
+
+    @ViewBuilder private func finishedSection(_ finished: [Download]) -> some View {
+        Section {
+            if showsFinished {
+                let columns = finishedColumns
+                ForEach(Download.sorted(finished, by: finishedColumn, reversed: finishedReversed), id: \.hash) { download in
+                    finishedRow(download, columns: columns)
+                }
+            }
+        } header: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Finished").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text("Finished").font(.title2.bold()).foregroundStyle(.primary)
                 Text(finished.count, format: .number).font(.title3).foregroundStyle(.secondary)
                 Spacer()
                 if let days = store.settings?.clearFinishedDays, days > 0 {
                     Text("Cleared \(days) days after they finish").font(.subheadline).foregroundStyle(.tertiary)
                         .padding(.trailing, 8)
                 }
+                if showsFinished {
+                    Menu {
+                        Picker("Sort By", selection: $finishedColumn) {
+                            ForEach(finishedColumns, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        Toggle("Reverse Order", isOn: $finishedReversed)
+                    } label: {
+                        Label("Sort", systemImage: "arrow.up.arrow.down")
+                    }
+                    .font(.body)
+                }
                 Button(showsFinished ? "Hide" : "Show") {
                     withAnimation(reduceMotion ? nil : .smooth) { showsFinished.toggle() }
                     UserDefaults.standard.set(showsFinished, forKey: "showsFinished")
                 }
-                .foregroundStyle(.secondary)
-                .buttonStyle(.plain)
+                .font(.body)
             }
-            .padding(.horizontal, PadLook.page)
-            if showsFinished {
-                let shown = Download.sorted(finished, by: finishedOrder.column, reversed: finishedOrder.reversed)
-                PadFinishedColumns { columns in
-                    PadFinishedHeader(columns: columns, order: $finishedOrder)
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(shown.enumerated()), id: \.element.hash) { index, download in
-                            finishedRow(download, columns: columns, isStriped: index % 2 == 1)
-                        }
-                    }
-                }
-                .padding(.horizontal, PadLook.page - 10)
-            }
+            .textCase(nil)
+            .padding(.horizontal, Self.headerInset)
         }
+        .id("finished")
     }
 
     /// A finished download on one line, which opens its movie's or show's page when the library has it, else its own,
     /// swipes for Remove and has the rest in its menu.
-    private func finishedRow(_ download: Download, columns: [Download.Column], isStriped: Bool) -> some View {
+    private func finishedRow(_ download: Download, columns: [Download.Column]) -> some View {
         opening(store.pictures[download.hash], else: { details = download }) {
-            PadFinishedRow(download: download, picture: picture(download), columns: columns, isStriped: isStriped)
+            PadFinishedRow(download: download, picture: picture(download), columns: columns)
         }
+        .navigationLinkIndicatorVisibility(.hidden)     // Its chevron would push only some rows' columns aside.
+        .listRowInsets(.horizontal, PadLook.page)
         .swipeActions(edge: .trailing) {
             Button("Remove", systemImage: "xmark") { removing = download }.tint(.red)
         }
@@ -295,26 +317,6 @@ struct PadDownloads: View {
     }
 }
 
-/// The Finished list's columns, as many as its width has room for: in a narrow window, the name, the size and when it
-/// finished. Kind goes first, below landscape width, as the picture already shows it: an iPad held upright leaves the
-/// names room.
-private struct PadFinishedColumns<Content: View>: View {
-    @ViewBuilder let content: ([Download.Column]) -> Content
-    @State private var width: CGFloat = 900
-
-    var body: some View {
-        let columns = Download.Column.allCases.filter { column in
-            switch column {
-            case .kind: width >= 900
-            case .status: width >= 520
-            default: true
-            }
-        }
-        VStack(spacing: 0) { content(columns) }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-    }
-}
-
 /// Each column's width: the name takes the room the others leave.
 private enum PadFinishedWidth {
     static func of(_ column: Download.Column) -> CGFloat? {
@@ -330,51 +332,12 @@ private enum PadFinishedWidth {
     static let picture: CGFloat = 56
 }
 
-/// The columns' titles: each one sorts by its column, and again the other way, and the one in use has an arrow.
-private struct PadFinishedHeader: View {
-    let columns: [Download.Column]
-    @Binding var order: (column: Download.Column, reversed: Bool)
-
-    var body: some View {
-        HStack(spacing: 16) {
-            ForEach(columns, id: \.self) { title($0) }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .overlay(alignment: .bottom) { Divider() }
-    }
-
-    @ViewBuilder private func title(_ column: Download.Column) -> some View {
-        let button = Button {
-            withAnimation(.smooth) { order = order.column == column ? (column, !order.reversed) : (column, false) }
-        } label: {
-            HStack(spacing: 4) {
-                Text(column.rawValue)
-                if order.column == column {
-                    Image(systemName: order.reversed ? "chevron.up" : "chevron.down").font(.caption2.weight(.bold))
-                }
-            }
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(order.column == column ? .primary : .secondary)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Sort by \(column.rawValue)")
-        if let width = PadFinishedWidth.of(column) {
-            button.frame(width: width, alignment: column == .size ? .trailing : .leading)
-        } else {
-            button.padding(.leading, PadFinishedWidth.picture + 12).frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
 /// A finished download on one line: a small picture and the name, what it is, its size, when it finished and where it
-/// is ("In your library", "Sharing"). Every other row is shaded, as a list's are.
+/// is ("In your library", "Sharing").
 private struct PadFinishedRow: View {
     let download: Download
     let picture: String?
     let columns: [Download.Column]
-    let isStriped: Bool
 
     var body: some View {
         HStack(spacing: 16) {
@@ -396,11 +359,7 @@ private struct PadFinishedRow: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
         .frame(minHeight: 48)
-        .background {
-            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.primary.opacity(isStriped ? 0.04 : 0))
-        }
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
@@ -434,7 +393,7 @@ private struct PadServerRow: View {
     var body: some View {
         HStack(spacing: 16) {
             Artwork(id: picture, title: download.title, symbol: download.symbol, aspect: 16.0 / 9, radius: 8)
-                .frame(width: PadRowDivider.inset - 16)
+                .frame(width: 96)
             VStack(alignment: .leading, spacing: 3) {
                 Text(download.shortTitle).font(.headline).lineLimit(1)
                 Text(line)
@@ -484,7 +443,7 @@ private struct PadFindingRow: View {
     var body: some View {
         HStack(spacing: 16) {
             Artwork(id: picture, title: finding.title, symbol: finding.symbol, aspect: 16.0 / 9, radius: 8)
-                .frame(width: PadRowDivider.inset - 16)
+                .frame(width: 96)
             VStack(alignment: .leading, spacing: 3) {
                 Text(finding.title).font(.headline).lineLimit(1)
                 if !finding.facts.isEmpty {
@@ -506,13 +465,6 @@ private struct PadFindingRow: View {
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
-}
-
-/// Between rows, from where their words start.
-private struct PadRowDivider: View {
-    static let inset: CGFloat = 112
-
-    var body: some View { Divider().padding(.leading, Self.inset) }
 }
 
 /// What is downloading to this iPad and what it keeps, as wide cards, with the room left on it. One coming says how it
@@ -585,6 +537,7 @@ struct OnThisIPad: View {
                                line: [episode, title.kept.making?.picture ?? "", fileSize(title.bytes)]
                                    .filter { !$0.isEmpty }.joined(separator: " · "))
                 }
+                .waitsToPlay(over: title.playable)
                 .buttonStyle(Pressable())
                 .frame(width: PadLook.wide)
                 .contextMenu {
@@ -630,7 +583,7 @@ struct OnThisIPad: View {
                 HStack(spacing: 16) {
                     Artwork(id: picture(wanted.playable, show: name), title: name, symbol: wanted.playable.kind.symbol,
                             aspect: 16.0 / 9, radius: 8)
-                        .frame(width: PadRowDivider.inset - 16)
+                        .frame(width: 96)
                     VStack(alignment: .leading, spacing: 3) {
                         Text([name, episode].filter { !$0.isEmpty }.joined(separator: " · ")).font(.headline).lineLimit(1)
                         Text(missed.words).font(.subheadline).foregroundStyle(.orange).lineLimit(2)

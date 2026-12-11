@@ -17,7 +17,9 @@ import SwiftUI
     private(set) var books: BookLibrary?
     private(set) var booksFailure: String?
     private(set) var downloads: DownloadList?
-    private(set) var downloadsFailure: String?
+    /// Why the list's last read failed: ServerState tells a refusal from no answer.
+    private(set) var downloadsError: (any Error)?
+    var downloadsFailure: String? { downloadsError?.localizedDescription }
     /// Each download's picture by hash: the poster of the title Radarr or Sonarr downloaded it for, or a book's cover.
     private(set) var pictures: [String: String] = [:]
     @ObservationIgnored private var askedForPictures: (hashes: Set<String>, time: Date)?
@@ -40,7 +42,10 @@ import SwiftUI
     var joinRequest: JoinRequest? { joining.first { $0.isCurrent && !shownRequests.contains($0.id) } }
 
     /// What needs the person, as the Mac's Home and server button list it. Nothing while the server isn't answering.
-    var problems: [Problem] { downloadsFailure == nil ? Problem.all(downloads: downloads, services: services) : [] }
+    var problems: [Problem] {
+        server == .notAnswering ? [] : Problem.all(downloads: downloadsError == nil ? downloads : nil, services: services)
+    }
+    var server: ServerState { ServerState(downloads: downloadsError, services: services) }
     /// Home waits for the first downloads list, which comes with its screen's reply, so what needs attention is there
     /// on its first frame rather than pushing the rest down when it comes. A second and a half at most: a server at home
     /// answers in about 0.3 s, and when it doesn't, last session's Home shows rather than a spinner.
@@ -78,13 +83,17 @@ import SwiftUI
     func loadDownloads() async {
         do {
             let read: DownloadList = try await Helper.call("downloads")
-            (downloads, downloadsFailure) = (read, nil)
+            if downloadsError != nil { Task { await loadServices() } }     // Answering again: or Docker stopped would still show.
+            (downloads, downloadsError) = (read, nil)
             joining = read.joining
             Notifier.shared.notice(read)
             history.append((.now, read.downloadSpeed))
             history.removeAll { $0.time.timeIntervalSinceNow < -600 }
         } catch where !(error is CancellationError) {
-            downloadsFailure = error.localizedDescription
+            // As the Mac's: unanswered waits for the ping, and refused for the first time reads the stack's parts at once.
+            if case Helper.Failure.noAnswer = error, Reach.shared.isOnline { await Reach.shared.check() }
+            if downloadsError == nil, case Helper.Failure.refused = error { Task { await loadServices() } }
+            downloadsError = error
         } catch {}
         isAwaitingDownloads = false
         if let downloads { await findPictures(for: Set(downloads.downloads.map(\.hash))) }

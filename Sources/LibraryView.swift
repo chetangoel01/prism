@@ -212,7 +212,7 @@ struct LibraryView: View {
                                        subtitle: item.year > 0 ? String(item.year) : "", progress: item.progress) {
                                 EmptyView()
                             } actions: {
-                                HoverCircle(title: "Play", symbol: "play.fill") { play(item, fromStart: false) }
+                                HoverCircle(title: "Play", symbol: "play.fill", playable: playable(item)) { play(item, fromStart: false) }
                             }
                         }
                         .buttonStyle(Pressable())
@@ -276,19 +276,26 @@ struct LibraryView: View {
     }
 
     /// A movie from where the person got to; a show from its next episode.
+    /// What an item's Play starts, for its spinner: a show's episode is looked up once pressed.
+    private func playable(_ item: Item) -> Playable? {
+        switch item.page {
+        case .movie(let id): library?.movies?.first { $0.id == id }.map { .movie($0.tmdbId) }
+        case .show(let id): library?.shows?.first { $0.id == id }.map { .show(picture: $0.picture) }
+        case .request: nil
+        }
+    }
+
     private func play(_ item: Item, fromStart: Bool) {
         switch item.page {
         case .movie(let id):
             guard let movie = library?.movies?.first(where: { $0.id == id }) else { return }
-            openWindow(id: "player")
-            Task { await Player.shared.play(.movie(movie.tmdbId, picture: movie.picture), fromStart: fromStart) }
+            Task { await Player.shared.play(.movie(movie.tmdbId, picture: movie.picture), fromStart: fromStart, opening: openWindow) }
         case .show(let id):
             guard let show = library?.shows?.first(where: { $0.id == id }) else { return }
             Task {
                 do {
                     guard let episode = try await nextEpisode(of: show) else { return }
-                    openWindow(id: "player")
-                    await Player.shared.play(.episode(episode.id, picture: show.picture), fromStart: fromStart)
+                    await Player.shared.play(.episode(episode.id, picture: show.picture), fromStart: fromStart, opening: openWindow)
                 } catch {
                     store.alert = error.localizedDescription
                 }

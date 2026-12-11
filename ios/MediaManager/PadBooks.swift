@@ -112,6 +112,7 @@ struct PadBooks: View {
             .bookPlaces()
         }
         .environment(\.openTitle) { path.append($0) }
+        .pageHistory($path)
         .environment(\.openBook, OpenBookAction { place in
             if case .book(let card) = place, let book = store.books?.book(card) { path.append(book) } else { path.append(place) }
         })
@@ -126,6 +127,7 @@ struct PadBooks: View {
                         PadPoster(picture: book.picture, title: book.title, subtitle: downloads.left(audiobook), symbol: "headphones",
                                   progress: (downloads.resumeAt(audiobook) ?? 0) / max(audiobook.duration, 1), aspect: 1)
                     }
+                    .waitsToPlay(over: .book(audiobook.item))
                     .buttonStyle(Pressable())
                     .frame(width: PadLook.poster)
                     .contextMenu {
@@ -328,8 +330,10 @@ struct PadBook: View {
             let resumeAt = downloads.resumeAt(audio)
             Button { listen(book, fromStart: false) } label: {
                 PadPlayLabel(title: resumeAt == nil ? "Listen" : "Resume", left: resumeAt == nil ? "" : downloads.left(audio))
+                    .waitsToPlay(.book(audio.item))
             }
             .buttonStyle(PadPrimaryButton())
+            .disabled(Player.shared.isBusy(besides: .book(audio.item)))
         } else if store.canRead(book) {
             Button { reading = Reader.Book(book) } label: { Label("Read", systemImage: "book.fill") }
                 .buttonStyle(PadPrimaryButton())
@@ -397,19 +401,56 @@ struct PadBookToGet: View {
                             .shadow(color: .black.opacity(0.35), radius: 18, y: 10)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(shown.title).font(.largeTitle.bold()).lineLimit(3).minimumScaleFactor(0.7).accessibilityAddTraits(.isHeader)
-                            if let subtitle = details?.subtitle, !subtitle.isEmpty {
-                                Text(subtitle).font(.title3).foregroundStyle(.white.opacity(0.75)).lineLimit(2).padding(.top, 4)
+                            // A card that says whether the book has a subtitle lays out the title, the subtitle and the
+                            // author from the first frame; one that doesn't keeps a line for the subtitle until the
+                            // details come.
+                            let known = card.subtitle != nil
+                            if known {
+                                subtitle(card.subtitle)
+                                author(shown)
                             }
-                            if !shown.author.isEmpty { Text(shown.author).font(.headline).padding(.top, 10) }
-                            PadFacts(parts: [shown.year.map(String.init) ?? "", details?.genre ?? "",
-                                             details?.pages.map { "\($0) pages" } ?? "", shown.place ?? ""])
-                            if let ratings = details?.ratings, ratings.scored {
-                                BookRatingLine(ratings: ratings, font: .subheadline.weight(.semibold)) { reviewing = BookReviewing(ratings: ratings, source: $0) }
-                                    .padding(.top, 10)
+                            // What the page's answer brings, in room kept from the first frame (the facts, the ratings
+                            // and three lines of description, drawn with the views that show them, so the room is as
+                            // tall as they are), so the title, the cover and the buttons stay put as it comes.
+                            ZStack(alignment: .topLeading) {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    if !known {
+                                        Text(" ").font(.title3).padding(.top, 4)
+                                        Text(" ").font(.headline).padding(.top, 10)
+                                    }
+                                    PadFacts(parts: [" "])
+                                    HStack(spacing: 7) { RatingMark(kind: .hardcover); Image(systemName: "star.fill").imageScale(.small); Text(" ") }
+                                        .font(.subheadline.weight(.semibold)).padding(.top, 10)
+                                    PadOverview(text: " \n \n ").padding(.top, 14)
+                                }
+                                .hidden()
+                                if let details {
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        if !known {
+                                            subtitle(details.card.subtitle)
+                                            author(shown)
+                                        }
+                                        PadFacts(parts: [shown.year.map(String.init) ?? "", details.genre ?? "",
+                                                         details.pages.map { "\($0) pages" } ?? "", shown.place ?? ""])
+                                        if let ratings = details.ratings, ratings.scored {
+                                            BookRatingLine(ratings: ratings, font: .subheadline.weight(.semibold)) { reviewing = BookReviewing(ratings: ratings, source: $0) }
+                                                .padding(.top, 10)
+                                        }
+                                        if let description = details.description, !description.isEmpty {
+                                            PadOverview(text: description).padding(.top, 14)
+                                        }
+                                    }
+                                    .transition(.opacity)
+                                } else {
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        if !known { author(shown) }
+                                        PadFacts(parts: [shown.year.map(String.init) ?? "", shown.place ?? ""])
+                                        if failure == nil { PendingLines(widths: [150, 520, 520, 340], tops: [10, 14, 0, 0], line: 20) }
+                                    }
+                                    .transition(.opacity)
+                                }
                             }
-                            if let description = details?.description, !description.isEmpty {
-                                PadOverview(text: description).padding(.top, 14)
-                            }
+                            .animation(.easeOut(duration: 0.2), value: details == nil)
                             PadBookGetButtons(card: shown).padding(.top, 26)
                             if shown.library == nil, ServerParts.shared.has("bookDownloads"), Reach.shared.isOnline {
                                 ChooseACopy(copies: copies, card: shown, onPicture: true).padding(.top, 12)
@@ -446,12 +487,9 @@ struct PadBookToGet: View {
                     openBook(place)
                 })
             }
-            if details == nil {
-                Group {
-                    if let failure { Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor) }
-                    else { ProgressView() }
-                }
-                .padding(.horizontal, PadLook.page)
+            if details == nil, let failure {
+                Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                    .padding(.horizontal, PadLook.page)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -477,6 +515,16 @@ struct PadBookToGet: View {
             Text("Ratings & Reviews").font(.title3.bold())
             BookRatingsCard(ratings: ratings, fill: Color.white.opacity(0.1)) { reviewing = BookReviewing(ratings: ratings, source: $0) }
         }
+    }
+
+    @ViewBuilder private func subtitle(_ subtitle: String?) -> some View {
+        if let subtitle, !subtitle.isEmpty {
+            Text(subtitle).font(.title3).foregroundStyle(.white.opacity(0.75)).lineLimit(2).padding(.top, 4)
+        }
+    }
+
+    @ViewBuilder private func author(_ card: BookCard) -> some View {
+        if !card.author.isEmpty { Text(card.author).font(.headline).padding(.top, 10) }
     }
 
     private func load() async {

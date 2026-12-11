@@ -7,7 +7,11 @@ extension Store {
     /// Downloads that didn't import, titles the selector stopped looking for and the list's warnings, then the stack's
     /// parts and indexers (Problem.all, in Glance.swift). Nothing while the server isn't answering: the capsule says
     /// so, and old states would look current.
-    var problems: [Problem] { failure == nil ? Problem.all(downloads: list, services: services) : [] }
+    var problems: [Problem] {
+        server == .notAnswering ? [] : Problem.all(downloads: failure == nil ? list : nil, services: services)
+    }
+
+    var server: ServerState { ServerState(downloads: downloadsError, services: services) }
 }
 
 /// The screens, as macOS's own tabs in the middle of the toolbar, on its glass: the system draws them and moves the
@@ -170,10 +174,13 @@ struct ServerCapsule: View {
     }
 
     private var state: (String, Color) {
-        if !Reach.shared.isOnline { return ("Offline", .secondary) }     // Calm: what is on this Mac still plays.
-        if store.failure != nil { return ("Offline", .red) }
-        guard let list = store.list else { return (Helper.serverName, .secondary) }
+        // Calm offline: what is on this Mac still plays. Docker stopped needs attention.
+        if let status = store.server.status {
+            return (status, store.server == .dockerDown ? .orange : Reach.shared.isOnline ? .red : .secondary)
+        }
         let tint: Color = store.problems.contains { $0.place == .server } ? .orange : .green
+        // An old speed would look current.
+        guard let list = store.list, store.failure == nil else { return (Helper.serverName, store.list == nil ? .secondary : tint) }
         return (list.downloadSpeed > 0 ? "↓ " + speed(list.downloadSpeed) : ServerParts.shared.resting, tint)
     }
 }
@@ -191,10 +198,10 @@ private struct ServerPopover: View {
             header
             if !Reach.shared.isOnline {
                 if let since = Reach.shared.since { Text(lastAnswered(since)).foregroundStyle(.secondary) }
-            } else if let failure = store.failure {
-                // Only when it says more than the header does.
-                if !failure.localizedCaseInsensitiveContains("not answering") {
-                    Text(failure).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if store.failure != nil {
+                // Only when it says more than the header and the rows below do.
+                if store.server != .dockerDown, let detail = ServerState.detail(store.downloadsError) {
+                    Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             } else if let list = store.list {
                 // qBittorrent runs only behind the VPN: without one, nothing downloads.
@@ -218,15 +225,15 @@ private struct ServerPopover: View {
                     row("VPN") { vpn }
                 }
                 row("Drive") { Text("\(fileSize(list.freeSpace)) free").foregroundStyle(.secondary) }
-                ForEach(store.problems.filter { $0.place == .server }) { problem in
-                    row {
-                        Label(problem.name, systemImage: "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor)
-                    } value: {
-                        Text(problem.state).foregroundStyle(Look.amber)
-                    }
-                    .help(problem.detail)
+            }
+            ForEach(store.problems.filter { $0.place == .server }) { problem in
+                row {
+                    Label(problem.name, systemImage: "exclamationmark.triangle.fill")
+                        .symbolRenderingMode(.multicolor)
+                } value: {
+                    Text(problem.state).foregroundStyle(Look.amber)
                 }
+                .help(problem.detail)
             }
             Divider()
             HStack {
@@ -249,7 +256,7 @@ private struct ServerPopover: View {
 
     /// Its name, and whether it answers.
     private var header: some View {
-        let isOnline = Reach.shared.isOnline && store.failure == nil
+        let isOnline = store.server != .notAnswering
         return HStack(spacing: 6) {
             Text(Helper.serverName).font(.headline)
             Spacer()

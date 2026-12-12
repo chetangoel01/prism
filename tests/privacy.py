@@ -53,6 +53,16 @@ def allowed(line, owner):
     return line.lower()
 
 
+def pr_text(text, owner):
+    """A pull request's title and description without what the tools that open them add: an attribution comment,
+    which holds the owner's login, and a "Requested by" line. The owner's login is public anywhere here."""
+    text = re.sub(r'<!--.*?-->', '', text, flags=re.S)
+    text = re.sub(r'^\s*Requested by \*\*[^*\n]+\*\*.*$', '', text, flags=re.M)
+    if owner:
+        text = re.sub(re.escape(owner), '', text, flags=re.I)
+    return allowed(text, owner)
+
+
 def text():
     terms = [t.strip().lower() for t in os.environ.get('PRIVATE_TERMS', '').splitlines() if t.strip()]
     if not terms:
@@ -82,7 +92,7 @@ def text():
             if any(t in allowed(git('show', '-s', '--format=%B', sha), owner) for t in terms):
                 print(f'{sha[:12]}: a private value in its commit message')
                 found = 1
-    if any(t in allowed(os.environ.get('PR_TEXT', ''), owner) for t in terms):
+    if any(t in pr_text(os.environ.get('PR_TEXT', ''), owner) for t in terms):
         print('The pull request\'s title or description: a private value')
         found = 1
     if not found:

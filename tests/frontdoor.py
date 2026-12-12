@@ -9,8 +9,10 @@ are all on a port nothing answers, so it lists no downloads. It runs on spare po
 them. It never reads or writes the real state folder or ~/.ssh. It asks to join as an iPhone and a Mac, allows, denies
 and lets requests expire, uses each key and removes it, pairs with a code as before, and checks that a Mac's call made
 through the front door's own ssh key still runs as a Mac, through a private sshd on a spare port with the
-authorized_keys line install-frontdoor.sh prints. Then it does the same through the stand-in (frontdoor.py
---stand-in), which the screen tests use. See failure-modes.md (243 to 255, 280).
+authorized_keys line install-frontdoor.sh prints. A denied device and a removed key are told which device did it
+("by": the calling device, by the front door's MEDIA_MANAGER_DEVICE or device=<id> over its ssh key, or the server
+itself), and only requests still waiting count toward the five. Then it does the same through the stand-in
+(frontdoor.py --stand-in), which the screen tests use. See failure-modes.md (243 to 255, 280).
 """
 import json
 import os
@@ -249,6 +251,10 @@ def joining_mac(server, phone):
     check('A phone can allow a device', allowed.get('ok') is True, allowed.get('message'))
     data = server.ask('GET', f"/join/{asked['id']}")[1].get('data') or {}
     check('An allowed Mac gets a key, as a phone does', data.get('state') == 'allowed' and set(data) == {'state', 'key', 'id', 'name'}, list(data))
+    denied = server.join('Test iPad', 'ipad', 'iPad Air', '100.64.0.23')[1]['data']
+    server.call(phone, 'deny', id=denied['id'])
+    answer = server.ask('GET', f"/join/{denied['id']}")[1].get('data')
+    check("A device denied on a phone is told the phone's name", answer == {'state': 'denied', 'by': 'Test iPhone'}, answer)
     mac = data.get('key', '')
     code = server.call(mac, 'pairingCode')[1]
     check("A Mac's key runs as a Mac: it can make a pairing code", code.get('ok') is True, code.get('message'))
@@ -268,8 +274,9 @@ def joining_mac(server, phone):
 def joining_answers(server):
     asked = server.join(address='100.64.0.30')[1]['data']
     server.helper({'action': 'deny', 'id': asked['id']})
-    check('A denied device is told so, once', server.ask('GET', f"/join/{asked['id']}")[1].get('data') == {'state': 'denied'}
-          and server.ask('GET', f"/join/{asked['id']}")[1].get('data') == {'state': 'expired'})
+    answer = server.ask('GET', f"/join/{asked['id']}")[1].get('data')
+    check('A device denied on the server is told so, once, with the server named', answer == {'state': 'denied', 'by': 'Media Server'}
+          and server.ask('GET', f"/join/{asked['id']}")[1].get('data') == {'state': 'expired'}, answer)
     late = server.helper({'action': 'allow', 'id': asked['id']})
     check('An answered request cannot be answered again', late.get('ok') is False, late.get('message'))
     asked = server.join(address='100.64.0.31')[1]['data']
@@ -292,16 +299,25 @@ def joining_answers(server):
     reply = server.ask('GET', f"/join/{second['id']}")[1]
     check('/join/<id> waits 25 seconds, then says it is still waiting',
           reply.get('data') == {'state': 'waiting'} and 24 < time.monotonic() - started_at < 30, round(time.monotonic() - started_at, 1))
+    for request in server.requests():
+        server.helper({'action': 'deny', 'id': request['id']})
+    another = server.join(address='100.64.0.51')[1]
+    check('Requests answered but not yet collected leave room for another', another.get('ok') is True, another.get('message'))
 
 
 def joining_removing(server, phone, phone_id, mac, mac_id):
     removed = server.call(mac, 'removeDevice', id=phone_id)[1]
     check('A Mac removes a phone', removed.get('ok') and phone_id not in [d['id'] for d in removed['data']['devices']])
     status, reply = server.call(phone, 'joining')
-    check('A removed phone is refused, with the server named', status == 401
-          and reply.get('message') == 'This device isn’t connected to Media Server. Connect it again.', reply.get('message'))
+    check('A removed phone is refused, with the server named, and the Mac that removed it', status == 401
+          and reply.get('message') == 'This device isn’t connected to Media Server. Connect it again.'
+          and reply.get('by') == 'Test MacBook', reply)
     server.helper({'action': 'removeDevice', 'id': mac_id})
-    check('A removed Mac is refused', server.call(mac, 'joining')[0] == 401)
+    status, reply = server.call(mac, 'joining')
+    check('A Mac removed on the server is refused, with the server as who removed it', status == 401
+          and reply.get('by') == 'Media Server', reply)
+    status, reply = server.call('never-a-key', 'joining')
+    check('A key never seen is refused without anyone named', status == 401 and 'by' not in reply, reply)
     check('The server itself cannot be removed', server.helper({'action': 'removeDevice', 'id': 'server'}).get('ok') is False)
 
 
@@ -341,14 +357,21 @@ def joining_over_ssh(server):
                    '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes', '-o', f'UserKnownHostsFile={folder / "known"}',
                    f'{os.environ.get("USER")}@127.0.0.1']
 
-        def over(*asked):
-            done = subprocess.run(command + list(asked), input=b'{"action": "pairingCode"}', capture_output=True, timeout=30)
+        def over(*asked, request=b'{"action": "pairingCode"}'):
+            done = subprocess.run(command + list(asked), input=request, capture_output=True, timeout=30)
             return json_of(done.stdout)
         as_phone, as_mac = over(), over('caller=mac')
         check("Over the front door's ssh key, a phone's call is still a phone's", as_phone.get('ok') is False, as_phone.get('message'))
         check("Over the front door's ssh key, a Mac's call (caller=mac) runs as a Mac", as_mac.get('ok') is True, as_mac.get('message'))
         bad = over('caller=mac; echo')
         check('Any other command over that key is a phone', bad.get('ok') is False, bad.get('message'))
+        ipad = server.joined('ipad', 'Test iPad', '100.64.0.60')
+        named = over('caller=mac', f"device={ipad['id']}")
+        check("Over that key, a Mac's call naming its device still runs as a Mac", named.get('ok') is True, named.get('message'))
+        asked = server.join(address='100.64.0.61')[1]['data']
+        over(f"device={ipad['id']}", request=json.dumps({'action': 'deny', 'id': asked['id']}).encode())
+        answer = server.ask('GET', f"/join/{asked['id']}")[1].get('data')
+        check('Over that key, the device a call names is who denied', answer == {'state': 'denied', 'by': 'Test iPad'}, answer)
     finally:
         sshd.terminate()
         sshd.wait(10)
@@ -390,9 +413,14 @@ def joining_stand_in():
                     '--port', str(port)], port, MEDIA_MANAGER_FIXTURE_STATE=str(SCRATCH / 'stand-in-deny.json'))
     try:
         asked = ask(port, 'POST', '/join', {'name': 'Test iPad', 'model': 'iPad Air', 'kind': 'ipad'}, login=None)[1]['data']
-        ask(port, 'POST', '/call', {'action': 'deny', 'id': asked['id']}, login=None)
-        check("The stand-in's deny reaches the device", ask(port, 'GET', f"/join/{asked['id']}", login=None)[1].get('data')
-              == {'state': 'denied'})
+        ask(port, 'POST', '/call', {'action': 'deny', 'id': asked['id']}, login=None, key='stand-in-9d41b2c0')
+        answer = ask(port, 'GET', f"/join/{asked['id']}", login=None)[1].get('data')
+        check("The stand-in's deny reaches the device, naming the device that denied it",
+              answer == {'state': 'denied', 'by': 'Mac mini'}, answer)
+        ask(port, 'POST', '/call', {'action': 'removeDevice', 'id': '5e0c9a71'}, login=None, key='stand-in-9d41b2c0')
+        status, reply = ask(port, 'POST', '/call', {'action': 'joining'}, login=None, key='stand-in-5e0c9a71')
+        check("The stand-in refuses a removed device's key, naming the device that removed it",
+              status == 401 and reply.get('by') == 'Mac mini', reply)
     finally:
         door.terminate()
         door.wait(10)

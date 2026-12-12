@@ -1057,11 +1057,11 @@ the ones marked **E2E (VM)**.
      proxy settings back at every check, as it does the bind.) **E2E (VM)**
 425. qBittorrent starts with the utun name it saved, and another program (another VPN, Tailscale) now has that number,
      so it sends into that program's interface until the daemon's next check. (Found by the VM test: 76 packets into a
-     stand-in for 20 seconds. Whenever qbittorrent-nox isn't running, as at boot before the login that starts it, the
-     VPN's daemon sets the saved bind to 192.0.2.1, once each time it stops, and keeps every other setting. A wrapper
-     did this until December 9, but macOS would then ask about the media for `/bin/sh`.) **E2E (VM)** (a stand-in utun
-     with its own default route, saved as qBittorrent saves it, with the daemon started again; and in the setup test the
-     Mac's own interface saved across a restart, with tcpdump from boot)
+     stand-in for 20 seconds. Whenever qbittorrent-nox isn't running, the VPN's daemon sets the saved bind to
+     192.0.2.1, once each time it stops, and keeps every other setting; at a boot, qBittorrent waits for it (631).
+     A wrapper did this until December 9, but macOS would then ask about the media for `/bin/sh`.) **E2E (VM)** (a
+     stand-in utun with its own default route, saved as qBittorrent saves it, with the daemon started again; and in the
+     setup test the Mac's own interface saved across a restart, with tcpdump from boot)
 426. A bind by the tunnel's address, the way a Web UI user might set it, stays, and a clash would carry it on the LAN.
      (The daemon wants the utun's name with no address, and puts both back at every check.) **E2E (VM)**
 
@@ -1428,8 +1428,8 @@ The Docker install's downloads (Dec 9, step 6 part 2, written before the code: G
      can read in the stack folder)
 560. Docker removes its older builder, and setup can't build the server's image on a computer without buildx. (Setup
      builds with buildx where `docker buildx version` works; without it, `setup.sh` says buildx isn't installed and how
-     to get it. The VM's `docker.io` has none, so the test takes the older builder; buildx's build from stdin was
-     checked by hand in a scratch Ubuntu VM.)
+     to get it. The VM's `docker.io` has none, so the test takes the older builder; then it swaps in Docker's own
+     packages, whose buildx plugin builds the image again from stdin, with no notice.) **E2E (VM)**
 
 Goodreads for Discover's books, and its reviews (Dec 9, written before the code: the Goodreads sweep's Discover pass,
 `goodreads.json`'s `ids`, `goodreads-reviews.json` and `goodreadsReviews` in the helper; each app's Reviews sheet with
@@ -1518,8 +1518,9 @@ of macOS's Files & Folders questions.
 586. The password dialog comes every time, or for nothing. (setup.sh shows it only when a part is needed, and names what
      for: the command line tools, Homebrew, Tailscale's service or a waiting VPN file.) **E2E (VM)** (for Tailscale,
      then none on Carry On)
-587. Cancel in the dialog leaves setup waiting, or says nothing the app can show. (osascript's cancel stops setup with
-     "Setup needs your Mac’s password to go on." as the password row's error.)
+587. Cancel in the dialog leaves setup waiting, or says nothing the app can show. (Don't Allow in Prism's dialog, or
+     osascript's cancel with no app, stops setup with "Setup needs your Mac’s password to go on." as the password row's
+     error.) **E2E (VM)** (macOS 27, Don't Allow)
 588. Stop leaves a child running, such as Tailscale's sign-in, or reads as a failure. (SIGINT to setup.py gives a
      stopped event for the step and the run; the sign-in's `tailscale up` is ended, and each other command dies with
      setup's wait for it.) **E2E (VM)**
@@ -1528,7 +1529,7 @@ of macOS's Files & Folders questions.
 590. Carry On after the tunnel took the VPN file stops on the file setup deleted, or turns downloads off. (A waiting
      file that's gone while the tunnel has its own copy counts as the one given before.)
 591. Progress goes backwards, as checks run in setup.sh and again in setup.py. (A step once done stays done, and a
-     skipped one leaves the total.) **E2E (VM)**
+     skipped one leaves the total, unless an earlier run finished it: see 613.) **E2E (VM)**
 592. A row waits forever because nothing wrote its end. (Whoever decides a row writes it done or skipped: setup.sh the
      parts the root step leaves out, setup.py the rest.) **E2E (VM)** (every row, in each mode's order)
 593. A port another program holds, or a Jellyfin setup didn't install, shows up only after the password dialog.
@@ -1562,3 +1563,105 @@ of macOS's Files & Folders questions.
      ~/media-server/source, and the hashes root checks come from the same bundle.)
 605. Once setup is done, the window still treats this Mac as one that has to connect to a server. (At ready the app
      works out the helper's route again and reads everything from this Mac.)
+
+Connect's answers, from the QA2 tap-through (Dec 11): the front door and the helper.
+606. A removed device is told the server removed it, or "your server", when another device did. (The helper keeps each
+     removed key's hash with the device that removed it for 30 days: the calling device the front door names, by
+     MEDIA_MANAGER_DEVICE, the kept helper's `device` or `device=<id>` over its ssh key, else the server itself. The
+     401 carries it as `by`; a key never seen gets none.) **E2E** (`tests/frontdoor.py`: a Mac removes a phone, the
+     server removes a Mac, a stranger's key; the stand-in the same)
+607. A denied device is told the server didn't allow it. (The deny keeps who answered, and `/join/<id>` says it as
+     `by`.) **E2E** (`tests/frontdoor.py`: denied on a phone, on the server, over the front door's ssh key, on the
+     stand-in)
+608. Naming the device over the front door's ssh key turns a Mac's call into a phone's, or lets another command through.
+     (Only `caller=mac`, `device=<8 hex digits>` or both are read; anything else asks for nothing.) **E2E**
+     (`tests/frontdoor.py`)
+609. Requests already answered keep counting toward the five that may ask, so a sixth device is refused with nobody
+     asking. (Only requests still waiting count.) **E2E** (`tests/frontdoor.py`: five denied, then another asks)
+
+The phone's and iPad's Connect, from the QA2 tap-through (Dec 11).
+610. An Allow sheet that comes up on an iPad held sideways cuts off who is asking, or one at the largest text sizes
+     clips its buttons. (The form sheet is fitted to its content, which scrolls; on an iPhone the sheet is as tall as
+     its content, up to the screen. The buttons stack when they don't fit side by side.) **E2E** (`tests/phone-screens.py`
+     allow-sheet, held upright; sideways and at accessibility sizes checked by hand)
+611. A device asking to connect while Settings is open closes Settings. (The Allow sheet comes from the top-most screen
+     that shows it, Settings over the tabs; what came meanwhile shows once Settings closes.) Checked by hand.
+612. A server from before joining is a dead end: "Unknown address." with only Try Again. (A 404 on /hello or /join, or a
+     hello with no version, says it runs an older Prism, with Use a Code Instead, which starts with its address.)
+     Checked by hand against the old front door.
+613. Waiting for Allow says nothing while the server is gone, then blames the request. (After two failed polls in a row
+     it says the server isn't answering; still failing when the request runs out, it says the server stopped answering.)
+     Checked by hand.
+614. Disconnect with the server away says the server stops listing the device. (The question says it keeps listing it;
+     after Disconnect, Connect says the server wasn't told.) Checked by hand.
+615. Enter Address refuses a home network address or a typo with no reason. (Connect stays on; pressed, the footer says
+     what it takes.) Checked by hand.
+
+The setup window's password step, from the QA2 tap-through (Dec 11).
+616. macOS's password dialog names osascript, a program the person never opened. (From the setup window Prism asks
+     itself: the job carries MEDIA_MANAGER_APP, setup.sh's password event names the parts and Prism's pid, Prism runs
+     the root step and writes its status and output to state/setup-root-reply. With no app, setup.sh asks through
+     osascript.) **E2E (VM)** (macOS 27: the dialog names Prism; `qa2/fixes/setupwin/root-step-osascript.py` for the
+     osascript branch)
+617. Prism quits while setup waits for its answer, so setup waits forever. (setup.sh checks Prism's pid each second and
+     stops with "Prism quit while setup waited for your Mac’s password. Choose Try Again.")
+618. Another program writes a password event, so Prism runs something else as root. (Prism acts only on an event that
+     names its own pid, takes only the parts it knows, and builds the command from its own copy and the hashes it was
+     built with, so the most a forged event can do is ask for the same root step.)
+
+The menu bar item, from the QA2 tap-through (Dec 11).
+619. The menu bar item's Allow submenu closes by itself while the person reads it, and a slower click lands on whatever
+     is underneath. (While a menu is open, for two minutes at most, the store reads nothing and Home's picture doesn't
+     turn: either redrew the menu and closed the submenu.) **Manual** (a VM with Home on show: the submenu stays open
+     90 s and Allow goes through; `qa2/fixes/mac/NOTES.md`)
+
+Setup's run, from the QA2 tap-through (Dec 11).
+620. An older setup (the public one line, or an older Prism) run over a server a newer one installed puts its older
+     helper and front door back, and the apps silently lose what the newer ones offered. (helper.py and frontdoor.py
+     each have a `RELEASE` line, raised with every change to the file. Setup keeps both installed files when either's
+     is higher than its own copy's, says so in one sentence and goes on; equal ones are copied again, and a file without
+     the line counts as 0, so a change that forgets to raise it only loses this check.) Checked by hand in a VM, both
+     ways.
+621. A mistyped VPN path, or a config dragged from Finder whose name has a space, ends the run and calls the file "not a
+     WireGuard config". (In Terminal, setup names the full path, says whether there's no file there or it has no
+     `[Interface]` section, and asks again; a dragged path's backslashes and quotes are read as the path. The answers
+     file from Prism still stops setup.) Checked by hand in a VM.
+622. The notice about a media folder macOS asks about comes after it's chosen, with no way to take its advice. (It
+     comes before setup makes any folder there, with "Use it anyway? [Y/n]"; no asks again. A folder given on an
+     earlier run isn't asked about again.) Checked by hand in a VM.
+623. A run that carries on after one stopped once the VPN's tunnel was installed forgets the config, and turns
+     downloads off while the tunnel stays up. (A tunnel from an earlier run, or Gluetun's key on Linux, counts as the
+     config given before: the question offers to keep it, and Return keeps downloads on.) Checked by hand in a VM.
+624. The password "shown once" is never seen: the run that made it stopped (at Tailscale's sign-in, a registry
+     refusal), or it scrolled off a 24-line terminal. (setup.json keeps `password shown` false until the end of a run
+     that finishes shows it; the end prints the pairing code first and the password and what's left to do last.)
+     **E2E (VM)** (password shown and checked), and by hand at 80x24.
+625. A registry refusing a pull for a moment ends the run with only "docker failed … once it's fixed". (`compose up`
+     is tried three times, 15 seconds apart, saying so; a command that still fails shows the last five lines of what
+     it said, then where the rest is.) Checked by hand in a VM, with a stand-in docker that fails its first
+     `compose up`, and one that always does.
+626. A failure on Linux is put on the questions in the progress file. (The Docker install writes each step's events, as
+     a Mac's does.) Checked by hand in a VM.
+627. Carry On sends the progress bar back to 0%, though the tools, Homebrew and the VPN are done. (Steps an earlier
+     stopped or failed run finished count as done, kept in setup.json, until a run ends done. Steps that run skipped
+     leave the total again only once this run skips them, a few seconds in.) Checked by hand in a VM.
+628. Homebrew's Python install shows nothing for half a minute. (setup.sh writes a `python` step around it, and says it
+     in Terminal. Prism's Homebrew row counts that step once it has an event, since it comes after the root step: until
+     then the row is done, not spinning, and a run stopped there doesn't pause it.) The window is checked in
+     `tests/setup-screens.py` (`b2-root-step`, `b2-root-step-stopped`, `b2-python`); the install itself is not: the VMs
+     at hand already had Python.
+629. macOS lists services under Login Items with names a newcomer can't place, such as "node" or "python3", and nobody
+     says why the notices come. (Seerr runs on a signed copy named seerr, as Audiobookshelf's and the helper's run on
+     theirs; the terminal says macOS lists each service as it starts. Two still show as python3: the weekly update,
+     which stays on Homebrew's python3 because it remakes the copies a Homebrew upgrade can break, and the VPN's
+     daemon, on macOS's own.) Checked by hand in a VM (`sfltool dumpbtm`).
+630. Setup never says whether downloads work. (With downloads on, the end says the VPN is up and the port it forwards
+     to qBittorrent, or that it forwards none, or why it's down.) Checked by hand in a VM.
+631. At a boot with automatic login, qBittorrent starts before the VPN's daemon has made its first check (its Python
+     takes about 10 seconds to start), so it runs on the bind it saved until the daemon's next check: the Mac's own
+     connection, or a utun macOS now gives another program. (Found by the setup test's restart on December 12: its
+     packets left on en0. qBittorrent's LaunchAgent starts it only once `/var/run/wireguard` is there, which
+     wireguard-go makes when the daemon starts the tunnel, after its first check has set the saved bind to nowhere;
+     macOS empties `/var/run` at each boot. Another WireGuard program that makes that folder first would start it
+     early, back to the daemon's next check.) **E2E (VM)** (the LaunchAgent loaded before the daemon, with the daemon
+     stopped and the folder gone, waits, and sends nothing outside the tunnel; and the setup test's restart)

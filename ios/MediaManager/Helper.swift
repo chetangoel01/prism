@@ -23,10 +23,11 @@ nonisolated enum Helper {
         }
     }
 
-    /// The server's own name, for everything the app says about it. Before it is known: the ts.net name's first part.
+    /// The server's own name, for everything the app says about it. Before it is known: the ts.net name's first part,
+    /// or its address.
     static var serverName: String {
-        pairing?.serverName ?? pairing?.server.host().flatMap { $0.hasSuffix(".ts.net") ? String($0.prefix { $0 != "." }) : nil }
-            ?? "your server"
+        pairing?.serverName ?? pairing?.server.host().map { $0.hasSuffix(".ts.net") ? String($0.prefix { $0 != "." }) : $0 }
+            ?? "the server"
     }
 
     /// "iPhone" or "iPad", as this device calls itself on screen. From its model number rather than UIDevice, which

@@ -8,8 +8,9 @@
     tests/vm.py tailscale      setup with the real Tailscale, up to its sign-in link and no further
     tests/vm.py app            setup from Prism's setup window on a clean macOS 15, from its first run to ready
     MACOS=27 tests/vm.py prism [CONFIG]  Set Up pressed in the built Prism itself, on a clean macOS 27, to ready
-    tests/vm.py docker [CONFIG] setup.sh from the one line on a clean Ubuntu 24.04, the Docker install, in an Ubuntu VM;
-                               with CONFIG, a Proton WireGuard config with NAT-PMP on, its downloads too
+    tests/vm.py docker [CONFIG] setup.sh from the one line on a clean Ubuntu 24.04, the Docker install, in an Ubuntu VM,
+                               with Ubuntu's docker.io, then Docker's own packages; with CONFIG, a Proton WireGuard
+                               config with NAT-PMP on, its downloads too
 
 Everything runs inside the VM, with its own passwordless sudo; nothing is installed on this Mac but tart, which must be
 there already (brew install cirruslabs/cli/tart). Homebrew's tools and qbittorrent-nox, built from its newest release
@@ -19,11 +20,11 @@ download, so they run only after the owner's typed "yes, test downloads". `tart 
 which name no address, port or key.
 
 drive: a second disk attached to the VM and a disk image are made into volumes, beside a folder in the home folder, and
-each program that touches the media is started by a LaunchAgent to write and read a file on each: Homebrew's Python
-(the helper), Homebrew's node (Audiobookshelf and Seerr run on it), qbittorrent-nox (through its torrent creator, which
-reads one file and writes another), and Radarr from its release (adding a root folder, which Radarr checks it can write).
-Each is ok, refused, or stalled when it doesn't answer within a minute, as on the server. Radarr starts one release
-behind, updates itself, and is asked again, since a program replaced by an update can lose a permission it had.
+each program that touches the media is started by a LaunchAgent to write and read a file on each: Homebrew's Python (the
+helper), Homebrew's node (Audiobookshelf and Seerr run on copies of it), qbittorrent-nox (through its torrent creator,
+which reads one file and writes another), and Radarr from its release (adding a root folder, which Radarr checks it can
+write). Each is ok, refused, or stalled when it doesn't answer within a minute, as on the server. Radarr starts one
+release behind, updates itself, and is asked again, since a program replaced by an update can lose a permission it had.
 
 vpn: the tunnel from server/, installed by install-vpn.sh, with qbittorrent-nox as its LaunchAgent's own program, as
 setup starts it, and a Debian torrent slowed so it's downloading through every phase. It checks,
@@ -33,9 +34,10 @@ proxy nobody listens on, so a torrent added by URL fails, and turning the proxy 
 gives a port, qBittorrent listens on it and is reachable there from this Mac, on the public address NAT-PMP names; with wireguard-go killed, qBittorrent is
 bound to 192.0.2.1 within 10 seconds and back on the tunnel once it is; a bind by address is put back to the utun;
 reconnect is taken; a second interface given the tunnel's address stops downloads with the sentence; with another
-program's utun saved (a stand-in with its own default route) and the daemon started again while qBittorrent is off, as
-at a boot, the daemon sets the saved bind to nowhere, and qBittorrent comes back on the tunnel without sending anything
-through the other; one Debian torrent finishes through all of that, and a second, with the tunnel left
+program's utun saved (a stand-in with its own default route), and a boot as it can go, the daemon stopped, /var/run
+emptied and qBittorrent's LaunchAgent loaded before the daemon, qBittorrent waits for the tunnel, the daemon sets the
+saved bind to nowhere, and qBittorrent comes back on the tunnel without sending anything through the other; one Debian
+torrent finishes through all of that, and a second, with the tunnel left
 alone, gives a clean speed; qBittorrent sent nothing on any interface but the tunnel's utuns and the loopback the whole
 time, while it did on the tunnel (tcpdump's per-process filter), with its packets and bytes per interface; the daemon's
 log has no private key; and after a restart the tunnel and qBittorrent's bind come back by themselves (the capture
@@ -96,7 +98,7 @@ Every run writes setup's progress file. After the first run, its events are chec
 event first, then setup.py's with its pid, each row ending done or skipped, progress never going down, and ready, then
 the run's done, last. Before the restart, setup runs as Prism's setup window runs it (app_runs()): its copy of setup.sh
 and server/, an answers file and the LaunchAgent from the contract, with MEDIA_MANAGER_ROOT_SHA256 computed here from
-server/. The clone's authorizationdb gives the admin right without the password dialog, so the root step's real code
+server/. With no app, the job has no MEDIA_MANAGER_APP, so setup.sh runs the root step through osascript itself. The clone's authorizationdb gives the admin right without the password dialog, so the root step's real code
 runs with nobody there; vm.py refuses that change anywhere but a clone it made. A changed as-root.sh stops setup before
 anything runs as root. With Homebrew's real Tailscale formula, not running, the root step starts tailscaled as a root
 service with admin its operator, and setup.py, as admin, shows the sign-in link in its event; Stop, SIGINT to setup.py's
@@ -113,8 +115,8 @@ MACOS=26 runs setup on macOS 26 in place of 15, as media-manager-setup-26, its r
 prism (MACOS=27, which Prism needs): one run from the built Prism itself, build/Prism.app. The answers file fills its
 questions, as for Change Answers, and its own click word presses Set Up, so the app's own code makes the media folders,
 copies the WireGuard file and its setup, writes the job and starts it. Media on the VM's own disk asks nothing, and the
-clone's authorizationdb stands in for the password dialog. With CONFIG, the root step installs the tunnel and setup
-deletes the app's copy of the file. It ends at ready, with the app on its last page asking this Mac's helper for a
+clone's authorizationdb stands in for the password dialog. With CONFIG, the root step, which the app runs itself as
+setup.sh asks it to (so macOS's dialog names Prism), installs the tunnel and setup deletes the app's copy of the file. It ends at ready, with the app on its last page asking this Mac's helper for a
 pairing code, then the server checks. Results go to results/vm-prism.json, the events to
 results/setup-from-the-app-events.jsonl.
 
@@ -189,10 +191,12 @@ def check(name, result):
           + f'{name}' + (f': {result}' if isinstance(result, str) else ''), flush=True)
 
 
-def agent(label, arguments, environment=None, keep_alive=False):
-    """A LaunchAgent of the VM's admin user, loaded at once and at each login."""
-    plist = {'Label': f'local.media-manager.{label}', 'ProgramArguments': arguments, 'RunAtLoad': True,
-             'KeepAlive': keep_alive, **({'EnvironmentVariables': environment} if environment else {})}
+def agent(label, arguments, environment=None, keep_alive=False, after=None):
+    """A LaunchAgent of the VM's admin user, loaded at once and at each login. With after, a path, as setup.py's
+    agent(): started only once the path is there."""
+    plist = {'Label': f'local.media-manager.{label}', 'ProgramArguments': arguments, 'RunAtLoad': not after,
+             'KeepAlive': {'PathState': {after: True}} if after else keep_alive,
+             **({'EnvironmentVariables': environment} if environment else {})}
     path = f'{HOME}/Library/LaunchAgents/local.media-manager.{label}.plist'
     vm(f'mkdir -p {HOME}/Library/LaunchAgents && cat > {path} && launchctl bootstrap gui/$(id -u) {path}',
        input=plistlib.dumps(plist).decode())
@@ -436,6 +440,8 @@ LABEL = 'local.media-manager.qbittorrent'
 PLIST = f'{HOME}/Library/LaunchAgents/{LABEL}.plist'
 INI = f'{HOME}/qbt/profile/qBittorrent/config/qBittorrent.ini'
 STANDIN = 'utun99'     # The tunnel never gets it: wireguard-go takes the lowest free number.
+TUNNEL_STARTED = '/var/run/wireguard'     # setup.py's: qBittorrent's LaunchAgent waits for it.
+DAEMON_PLIST = '/Library/LaunchDaemons/local.media-manager.vpn.plist'
 tunnels = set()     # Every utun the tunnel has had: its traffic may be on any of them.
 
 
@@ -549,6 +555,10 @@ def vpn(config_path):
         print(vm(f'sudo sh ~/server/install-vpn.sh /tmp/wg.conf {STATE} {QBITTORRENT} {INI}; rm -f /tmp/wg.conf',
                  check=False, timeout=180).strip())
         check('the tunnel comes up and qBittorrent is bound to its utun by name', until(tunnel_up, 120))
+        # From here, qBittorrent's LaunchAgent as setup makes it: started once the tunnel has been.
+        stop_qbittorrent()
+        agent('qbittorrent', [f'{HOME}/qbt/qbittorrent-nox', f'--profile={HOME}/qbt/profile'], after=TUNNEL_STARTED)
+        until(tunnel_up, 120)
         # From here to the restart: none of it may be outside the tunnel, and some on it shows the filter catches it.
         capture('qbittorrent')
         tunnel_checks(STATE, INI, lan, private_key(config))
@@ -625,8 +635,8 @@ def tunnel_checks(state, ini, lan, key):
     check('and downloads start again once it’s gone', until(tunnel_up, 90))
 
     # A utun name qBittorrent saved can be another program's by its next start: another VPN's, or Tailscale's, as at
-    # a boot. A stand-in, with a default route scoped to it, saved as qBittorrent saves a name, then the daemon started
-    # again while qBittorrent is off, as at a boot before the login that starts it.
+    # a boot. A stand-in, with a default route scoped to it, saved as qBittorrent saves a name, then a boot as it can
+    # go: the daemon gone and /var/run emptied, and the login that starts qBittorrent before the daemon's first check.
     vm(f'sudo /opt/homebrew/bin/wireguard-go {STANDIN} && sleep 2 && '
        f'sudo ifconfig {STANDIN} inet 10.99.0.2/32 10.99.0.2 alias && sudo ifconfig {STANDIN} up && '
        f'sudo route -q -n add -inet default -interface {STANDIN} -ifscope {STANDIN}')
@@ -637,12 +647,17 @@ def tunnel_checks(state, ini, lan, key):
     time.sleep(12)
     print('      saved: ' + saved_bind(ini))
     check('and leaves a bind saved after that, once each time it stops', saved_bind(ini) != NOWHERE_SAVED)
-    vm('sudo launchctl kickstart -k system/local.media-manager.vpn')
-    check('the VPN’s daemon, started while qBittorrent is off, sets its saved bind to nowhere',
-          until(lambda: saved_bind(ini) == NOWHERE_SAVED, 30))
+    vm(f'sudo launchctl bootout system/local.media-manager.vpn; sudo rm -rf {TUNNEL_STARTED}', check=False)
     capture('stale')
     vm(f'launchctl bootstrap gui/$(id -u) {PLIST}')
+    time.sleep(15)
+    check('qBittorrent, its LaunchAgent loaded before the VPN’s daemon, waits for the tunnel',
+          vm('pgrep -x qbittorrent-nox', check=False).strip() == '')
+    logged = int(vm(f'sudo wc -l < {VPN_LOG}').strip() or 0)
+    vm(f'sudo launchctl bootstrap system {DAEMON_PLIST}')
     check('qBittorrent started after that comes back bound to the tunnel', until(tunnel_up, 120))
+    check('the VPN’s daemon set its saved bind to nowhere first', 'its saved bind is set to nowhere' in vm(
+        f'sudo tail -n +{logged + 1} {VPN_LOG}', check=False))
     time.sleep(20)     # Started on its saved bind, the experiment saw the stand-in used for 20 seconds.
     per, outside = traffic(captured('stale'), {status()['interface'], 'lo0'})
     check('and it sent nothing through the other utun meanwhile, or anywhere but the tunnel',
@@ -967,8 +982,9 @@ SIGNED = {'radarr': 'Radarr', 'sonarr': 'Sonarr', 'prowlarr': 'Prowlarr'}     # 
 # The services that run on setup's copy of an interpreter: the copy, and its name.
 COPIES = {'frontdoor': (f'{APPS}/runtime/media-manager-helper', 'helper'),
           'audiobookshelf': (f'{APPS}/runtime/audiobookshelf', 'audiobookshelf'),
+          'seerr': (f'{APPS}/runtime/seerr', 'seerr'),
           'bazarr': (f'{APPS}/bazarr/venv/bin/bazarr', 'bazarr')}
-UNSIGNED = ('jellyfin', 'seerr')     # Jellyfin is signed by its developer, and Seerr never touches the media.
+UNSIGNED = ('jellyfin',)     # Signed by its developer.
 # Each service's LaunchAgent: its program, how that's signed, and what its process runs now.
 AGENT_PROGRAMS = r"""
 import json, os, pathlib, plistlib, re, subprocess
@@ -1045,10 +1061,10 @@ def signing_checks():
     for app, program in SIGNED.items():
         check(f'{program} is signed with setup’s identity, and the rest of its folder too', signed_as(app, program))
     programs = agent_programs()
-    check('the front door, Audiobookshelf and Bazarr run on setup’s signed copies of Homebrew’s Python and node, as '
-          'themselves', on_copies(programs))
+    check('the front door, Audiobookshelf, Seerr and Bazarr run on setup’s signed copies of Homebrew’s Python and '
+          'node, as themselves', on_copies(programs))
     unsigned = sorted(s for s, row in programs.items() if s not in UNSIGNED and not row['signed'])
-    check('every service’s program but Jellyfin’s and Seerr’s is signed with setup’s identity', bool(programs) and not unsigned)
+    check('every service’s program but Jellyfin’s is signed with setup’s identity', bool(programs) and not unsigned)
     if unsigned:
         print(f'      not signed: {unsigned}')
     check('setup’s one-off LaunchAgents are gone', vm('ls ~/Library/LaunchAgents', check=False).split().count(
@@ -1619,12 +1635,14 @@ def sequence_checks(label, found, mode, order):
           and found[-1].get('step') == 'run' and found[-1].get('state') == 'done')
 
 
-def app_runs(media, label):
+def app_runs(media, label, first=False):
     """Prism's setup window's runs, in the VM's clone: with as-root.sh changed, which must stop setup before anything
     runs as root; with the real Tailscale formula, not running, so the root step starts tailscaled as a root service and
     makes admin its operator, as far as the sign-in link, where Stop (SIGINT to setup.py's pid, from its run event) must
     give a stopped event; then with the stand-in Tailscale signed in, so Carry On needs no root part, asks no password
-    and ends in ready. The authorizationdb change lets the root step run with nobody there: in this clone only."""
+    and ends in ready. first: no run before these finished, so Carry On's is the first to, and its ready event calls
+    the password (the one the stopped run made) new. The authorizationdb change lets the root step run with nobody
+    there: in this clone only."""
     no_password_dialog(current)
     vm('rm -f /opt/homebrew/bin/tailscale && brew install --quiet tailscale && brew link --overwrite --quiet tailscale',
        timeout=1800)
@@ -1684,11 +1702,11 @@ def app_runs(media, label):
           and not any(e.get('step') == 'password' and e.get('state') == 'asking' for e in found))
     ready = found[-2] if len(found) > 1 else {}
     downloads = any(e.get('step') == 'qbittorrent' and e.get('state') == 'done' for e in found)
-    # The password is never new here: the stopped run made it, if no run before had.
+    # The password is new at the end of the first run that finishes, whichever run made it.
     check(f'{label}: ready names the server and what’s left: an indexer, a VPN without downloads, the password',
           ready.get('name') == 'Media Server' and ready.get('todo') == [
               {'id': 'indexer', 'url': 'http://127.0.0.1:9696'}, *[{'id': 'vpn'}] * (not downloads),
-              {'id': 'password', 'new': False}])
+              {'id': 'password', 'new': first}])
     secret = keychain()
     check(f'{label}: setup.log has no password, and no pairing code', bool(secret) and vm(
         f'grep -cF -e {shlex.quote(secret)} -e "Pairing code" {SETUP_LOG}', check=False).strip() == '0')
@@ -1882,7 +1900,7 @@ def app():
         # As the app makes them, in the folder chosen.
         vm('mkdir -p ~/Media/movies ~/Media/shows ~/Media/books ~/Media/downloads ~/Documents && '
            'ln -s ~/Media ~/Documents/Media')
-        app_runs(f'{HOME}/Documents/Media', 'from Prism')
+        app_runs(f'{HOME}/Documents/Media', 'from Prism', first=True)
         server_checks('after setup from Prism')
         check('the helper’s media answer for one program names only that program',
               helper(None, '--media', '10', 'radarr') == {'radarr': 'ok'})
@@ -2287,6 +2305,35 @@ def stopped_partway():
     bazarr_checks('after a stopped install')
 
 
+def docker_ce(expected):
+    """Docker's own packages from its apt repository, as Docker's install page has a newcomer install them (docker-ce
+    with its buildx and compose plugins), in place of Ubuntu's docker.io, whose data they keep: every container comes
+    back, and setup again, with the server's image to build, builds it with buildx, says nothing about buildx and
+    finishes. Removing docker.io stops its docker.socket, and docker-ce's install leaves dockerd without it ("no sockets
+    found via socket activation"), so the test starts both again."""
+    vm('sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq docker.io docker-compose-v2 containerd runc '
+       '>/dev/null && '
+       'sudo install -m 755 -d /etc/apt/keyrings && '
+       'sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc && '
+       'echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] '
+       'https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable" | '
+       'sudo tee /etc/apt/sources.list.d/docker.list >/dev/null && sudo apt-get update -qq && '
+       'sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-ce docker-ce-cli containerd.io '
+       'docker-buildx-plugin docker-compose-plugin >/dev/null && sudo systemctl daemon-reload && '
+       'sudo systemctl enable docker.socket && sudo systemctl restart docker.socket docker || '
+       '{ systemctl status docker.socket --no-pager >&2; sudo journalctl -u docker -n 20 --no-pager >&2; exit 1; }',
+       timeout=1800)
+    check('with Docker’s own packages in place of docker.io, every container runs again',
+          until(lambda: sorted(n for n, (state, _) in containers().items() if state == 'running') == expected, 300))
+    image = vm('docker inspect -f "{{.Config.Image}}" media-manager').strip()
+    vm(f'docker rmi -f {image} >/dev/null')
+    status, shown = run_setup('docker-ce', QUESTIONS)
+    check('and setup again finishes, building the server’s image with buildx and saying nothing about it',
+          status == 0 and "Docker's buildx isn't installed" not in shown
+          and vm(f'docker image inspect {image} >/dev/null 2>&1 && echo built', check=False).strip() == 'built')
+    server_checks('with Docker’s own packages')
+
+
 def real_tailscale():
     """Tailscale's own packages in place of the stand-in, never signed in: setup stops with its sign-in sentence, and
     the server's container reaches tailscaled with the host's CLI, through a restart of tailscaled and of the
@@ -2375,7 +2422,8 @@ def docker_test(config_path=None):
     """Setup on a clean Ubuntu 24.04 with Docker from Ubuntu's archive, from the one line to the first phone's pairing
     code, with the stand-in Tailscale; with a config, its downloads, Reconnect with a download going and a country
     change through the helper; then again, which must change nothing; then a restart, after which everything answers
-    again without anyone logging in. Then a new install stopped partway and run again, and Tailscale's own packages."""
+    again without anyone logging in. Then a new install stopped partway and run again, Docker's own packages in place of
+    Ubuntu's, and Tailscale's own packages."""
     name = 'media-manager-docker'
     config = Path(config_path).read_text() if config_path else ''
     key = re.search(r'^\s*PrivateKey\s*=\s*(\S+)', config, re.M)[1] if config else ''
@@ -2472,6 +2520,7 @@ def docker_test(config_path=None):
             check('and the download goes on', until(lambda: downloaded() > got, 300))
 
         stopped_partway()
+        docker_ce(expected)
         real_tailscale()
     finally:
         finish(name, ROOT / 'results/vm-docker.json')

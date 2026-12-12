@@ -30,6 +30,12 @@ nonisolated struct Playback: Codable {
     let mime: String?
     /// Bits a second: what streams, and what the file has. Nil for a book.
     let bitrate, sourceBitrate: Int?
+    /// The cap it streams under (0 for none): Automatic asks with -1 and the server picks where it starts, by where this
+    /// Mac is. What streams, in words ("4K HDR · 11 Mbps"), and whether this Mac is on the server's network ("home") or
+    /// "away". Nil from a helper older than Dec 11, and for a book or a download.
+    var cap: Int? = nil
+    var stream: String? = nil
+    var network: String? = nil
     let position, duration: Double
     /// The episode after this one in its show.
     struct Next: Codable, Hashable {
@@ -134,6 +140,10 @@ nonisolated struct Episodes: Codable {
     static let device = Host.current().localizedName ?? "Mac"
     /// Audiobookshelf's sign-in limit allows a report this often, and not much more.
     private static let reportEvery = Duration.seconds(60)
+    /// The name the player asks Jellyfin under, which the server's own asking uses too (helper.py `warm_stream`).
+    private static let agent = "Prism"
+    /// Seconds of picture fetched before it starts.
+    private static let startAfter = 2.0
 
     let player = AVPlayer()
     private(set) var playback: Playback?
@@ -210,8 +220,10 @@ nonisolated struct Episodes: Codable {
     /// Whether the server still has the session open, so it is told once that it stopped.
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var startedAt = 0.0
-    /// When Automatic last switched: a better stream comes at most once a minute, as each switch restarts the picture.
+    /// When Automatic last switched: a better stream comes at most every `stepUpAfter`, as each switch restarts the picture.
     @ObservationIgnored private var switchedAt = Date.distantPast
+    /// When the server was last told the link's speed (`link`), which it keeps for this network away.
+    @ObservationIgnored private var linkTold = Date.distantPast
     /// Whether the last reading said a better stream would fit: a step up waits for two in a row.
     @ObservationIgnored private var wasBetter = false
     /// What the stream was asked for: its most bits a second (0 for the original), and the subtitles burned in (-1 for none).
@@ -269,16 +281,18 @@ nonisolated struct Episodes: Codable {
         await stop(then: playable)
         let isCurrent = { opening == nil ? self.playing == playable : self.waiting == playable }
         let wasOpen = NSApp.windows.contains { $0.identifier?.rawValue.hasPrefix("player") == true && $0.isVisible }
-        // Automatic starts with the original, and steps down within seconds if the link can't carry it.
-        cap = quality == .automatic ? 0 : quality.rawValue
-        (switchedAt, wasBetter) = (.distantPast, false)
+        // Automatic leaves the start to the server (-1): the original at home, 12 Mbps away, less on a network it knows
+        // is slower. From there it follows what the stream fetches.
+        cap = quality == .automatic ? -1 : quality.rawValue
+        (switchedAt, wasBetter, linkTold) = (.distantPast, false, .distantPast)
         do {
             // A downloaded title plays from this Mac, even while the server answers.
             let reply: Playback = if let kept = Downloaded.shared.title(for: playable) {
                 await Downloaded.shared.playback(of: kept, fromStart: fromStart)
             } else {
-                try await Helper.call("play", fields(playable, fromStart: fromStart), timeout: 60)
+                try await ask(playable, fromStart: fromStart)
             }
+            if cap < 0 { cap = reply.cap ?? 0 }
             // Closed or replaced while it started: that session ends at once.
             if isCurrent() {
                 if opening != nil { (playing, isStarting) = (playable, true) }
@@ -703,6 +717,22 @@ nonisolated struct Episodes: Codable {
 
     // MARK: The stream
 
+    /// The server's play. A helper older than Dec 11 refuses Automatic's -1: that one starts with the original, as before.
+    private func ask(_ playable: Playable, fromStart: Bool) async throws -> Playback {
+        do {
+            return try await Helper.call("play", fields(playable, fromStart: fromStart), timeout: 60)
+        } catch Helper.Failure.refused where cap < 0 {
+            cap = 0
+            return try await Helper.call("play", fields(playable, fromStart: fromStart), timeout: 60)
+        }
+    }
+
+    /// The Quality menu's Automatic, with what streams: "Automatic · 4K HDR · 12 Mbps".
+    var automaticName: String {
+        guard quality == .automatic, let stream = playback?.stream, !stream.isEmpty else { return Quality.automatic.name }
+        return "\(Quality.automatic.name) · \(stream)"
+    }
+
     private func fields(_ playable: Playable, fromStart: Bool) -> [String: Any] {
         ["what": playable.kind.rawValue, "id": playable.kind == .movie ? Int(playable.id) ?? 0 : playable.id,
          "device": Self.device, "fromStart": fromStart, "maxBitrate": cap, "burn": burn, "audio": audioChoice]
@@ -711,8 +741,15 @@ nonisolated struct Episodes: Codable {
     private func begin(_ playback: Playback, at position: Double) {
         watchers.forEach { $0.cancel() }
         (self.playback, isOpen, startedAt, chapter, menuOption) = (playback, true, position, nil, nil)
-        let options: [String: Any] = playback.mime.map { [AVURLAssetOverrideMIMETypeKey: $0] } ?? [:]
+        var options: [String: Any] = playback.mime.map { [AVURLAssetOverrideMIMETypeKey: $0] } ?? [:]
+        let streams = !playback.isBook && !playback.isKept
+        // Jellyfin keeps one encoding per asker, told apart by this name among other things: the server already asked
+        // for the piece at the resume point under it, so the encoding it started there is this stream's.
+        if streams { options[AVURLAssetHTTPUserAgentKey] = Self.agent }
         let item = AVPlayerItem(asset: AVURLAsset(url: playback.url, options: options))
+        // The picture starts once two seconds have come, not the five or more the player waits for on its own; once it
+        // plays, the player goes back to filling up as far ahead as it likes (watch).
+        if streams { item.preferredForwardBufferDuration = Self.startAfter }
         player.replaceCurrentItem(with: item)
         // Before the stream is ready, so Jellyfin starts encoding here, not at the start and then again here.
         if position > 0 {
@@ -771,6 +808,7 @@ nonisolated struct Episodes: Codable {
                 var wasPlaying = false
                 for await status in control {
                     self?.isPaused = status == .paused
+                    if status == .playing, item.preferredForwardBufferDuration > 0 { item.preferredForwardBufferDuration = 0 }
                     // A movie that pauses says where; a book waits for the minute, for Audiobookshelf's sign-in limit.
                     if wasPlaying, status == .paused, self?.playback?.isBook == false { self?.report() }
                     wasPlaying = status == .playing
@@ -814,8 +852,9 @@ nonisolated struct Episodes: Codable {
     }
 
     /// The link's speed, from what the stream has fetched, and the stream that suits it: the original when the link
-    /// carries it with a fifth to spare, else one at 70% of the link's speed. A stream the link can't carry is swapped
-    /// before what it has fetched runs out; a better one only when it is much better, and at most once a minute.
+    /// carries it with a fifth to spare, else one at 70% of the link's speed, up to 12 Mbps. A stream the link can't
+    /// carry is swapped before what it has fetched runs out; a better one only when it is much better, and at most
+    /// every 10 seconds. Away, the speed goes to the server too, every two minutes at most, for the next start there.
     /// (A new stream reads slow for its first seconds, while Jellyfin starts it, so stepping down waits for the link
     /// to fall below the stream itself: a new stream can't be stepped straight back down.)
     private func measure(_ item: AVPlayerItem) {
@@ -826,6 +865,10 @@ nonisolated struct Episodes: Codable {
                   item === player.currentItem, switching == nil, let playback, let bitrate = playback.bitrate,
                   let full = playback.sourceBitrate, full > 0, event.observedBitrate > 0 else { return }
             let speed = event.observedBitrate
+            if playback.network == "away", Date.now.timeIntervalSince(linkTold) > 120 {
+                linkTold = .now
+                Task { let _: Nothing? = try? await Helper.call("link", ["speed": min(speed, 10_000_000_000)]) }
+            }
             let fits = Double(full) * 1.2 < speed
             let target = fits ? 0 : Self.cap(speed)
             // A dip the stream has enough fetched to ride out isn't worth restarting the picture for.
@@ -835,7 +878,7 @@ nonisolated struct Episodes: Codable {
             let tooSlow = Double(bitrate) > speed && ahead < 30
             // A step up needs two readings in a row to say so, as the link has bursts.
             let better = bitrate < full && (fits || target > bitrate * 3 / 2)
-            let stepUp = better && wasBetter && Date.now.timeIntervalSince(switchedAt) > 60
+            let stepUp = better && wasBetter && Date.now.timeIntervalSince(switchedAt) > Self.stepUpAfter
             wasBetter = better
             guard tooSlow || stepUp, target != cap else { return }
             (switchedAt, wasBetter) = (.now, false)
@@ -843,10 +886,14 @@ nonisolated struct Episodes: Codable {
         }
     }
 
-    /// Bits a second to ask Jellyfin for: under the link's speed, which varies. 0 asks for the original.
+    /// Bits a second to ask for: under the link's speed, which varies, and no more than the server's own HEVC needs to
+    /// look as the original does (12 Mbps, picked from side-by-side pictures, Dec 11). 0 asks for the original.
     private static func cap(_ speed: Double) -> Int {
-        speed > 0 ? Int(min(max(speed * 0.7, 1_000_000), 400_000_000)) : 0
+        speed > 0 ? Int(min(max(speed * 0.7, 1_000_000), Double(awayCap))) : 0
     }
+    private static let awayCap = 12_000_000
+    /// Seconds after a switch before a better stream: two readings in a row must say so as well.
+    private static let stepUpAfter = 10.0
 
     /// The same title from where the person is, in a stream that carries at most this many bits a second, with the
     /// subtitles asked for burned in. The first carries on if this fails.
@@ -1235,7 +1282,7 @@ struct PlayerWindow: View {
                     Picker("Quality", selection: Binding(get: { player.quality }, set: { quality in
                         Task { await player.choose(quality) }
                     })) {
-                        ForEach(Player.Quality.allCases) { Text($0.name).tag($0) }
+                        ForEach(Player.Quality.allCases) { Text($0 == .automatic ? player.automaticName : $0.name).tag($0) }
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()

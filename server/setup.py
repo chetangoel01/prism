@@ -1,5 +1,5 @@
 #!/opt/homebrew/bin/python3
-"""Sets up a Media Manager server on this Mac, or on Linux in Docker (docker_main(), at the end). setup.sh starts it,
+"""Sets up a Prism server on this Mac, or on Linux in Docker (docker_main(), at the end). setup.sh starts it,
 from the one line or from a copy of the repository.
 
 It asks three questions, asks for the password once, then installs and sets up each service by itself, and ends with
@@ -9,9 +9,9 @@ what setup installed). Each service is a LaunchAgent, local.media-manager.<servi
 again installs only what's missing and never touches a service it didn't install. Each program that uses the media is
 signed with an identity setup makes on this Mac, so a permission macOS gives it outlasts updates: Radarr, Sonarr,
 Prowlarr and qBittorrent themselves, and copies of Homebrew's interpreters for the front door, whose child the helper is,
-Audiobookshelf and Bazarr. Radarr, Sonarr, Prowlarr and Bazarr don't update themselves: each run, and a weekly
-LaunchAgent running `setup.py --update`, moves them to their newest releases within the version setup pins, and makes
-the copies again when Homebrew's interpreters change.
+Audiobookshelf and Bazarr (and Seerr, so it's listed by name). Radarr, Sonarr, Prowlarr and Bazarr don't update
+themselves: each run, and a weekly LaunchAgent running `setup.py --update`, moves them to their newest releases within
+the version setup pins, and makes the copies again when Homebrew's interpreters change.
 
 Prism's setup window runs it as `setup.py --answers FILE`, through setup.sh, which has already done everything that
 needs root (server/as-root.sh): the answers come from FILE, nothing is read from a terminal, and setup never touches the
@@ -28,6 +28,7 @@ import plistlib
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -63,32 +64,40 @@ QBITTORRENT_PROFILE = DATA / 'qbittorrent'
 QBITTORRENT_INI = QBITTORRENT_PROFILE / 'qBittorrent/config/qBittorrent.ini'
 QBT = ('release-5.3.1', 'f3cfbccd42dc07e7aa174b525f6d6dfd2d0595a0')     # qBittorrent's release tag and that tag's commit.
 VPN_STATUS = '/Library/Application Support/Media Manager/vpn/status.json'     # Written by install-vpn.sh's daemon.
+# wireguard-go makes it for its socket when the VPN's daemon starts the tunnel, which the daemon does only after setting
+# qBittorrent's saved bind to nowhere. macOS empties /var/run at each boot.
+TUNNEL_STARTED = '/var/run/wireguard'
 PORTS = {'jellyfin': 8096, 'radarr': 7878, 'sonarr': 8989, 'prowlarr': 9696, 'seerr': 5055, 'audiobookshelf': 13378,
          'bazarr': 6767, 'front door': 4171}
 # Each program a LaunchAgent starts that uses the media, as a copy of its own signed with this Mac's identity (copy()):
 # the front door's Python, whose child the helper is, and Audiobookshelf's node. Bazarr's is in its venv (BAZARR_VENV).
+# Seerr never uses the media, but runs on a copy too, so macOS's Login Items list it as seerr, not node.
 HELPER_PYTHON = APPS / 'runtime/media-manager-helper'
 ABS_NODE = APPS / 'runtime/audiobookshelf'
+SEERR_NODE = APPS / 'runtime/seerr'
 
 
 def say(text=''):
     print(text, flush=True)
 
 
-# Each step's seconds on a base Mac, measured in the VM (tests/vm.py setup), for the progress the app shows. clt,
-# homebrew, qbittorrent and the allow steps vary most: a build, or a person answering macOS.
-SECONDS = {'checks': 2, 'questions': 1, 'clt': 600, 'homebrew': 120, 'password': 15, 'tailscale': 60, 'vpn': 40,
-           'jellyfin': 90, 'radarr': 15, 'sonarr': 15, 'prowlarr': 10, 'bazarr': 60, 'seerr': 120,
-           'audiobookshelf': 100, 'qbittorrent': 600, 'frontdoor': 10, **{f'allow.{program}': 10 for program in
-                                                  ('helper', 'jellyfin', 'radarr', 'sonarr', 'qbittorrent',
-                                                   'audiobookshelf', 'bazarr')}}
+# Each step's seconds of machine time on a base Mac (8 GB, 4 cores), measured in VMs on macOS 15, 26 and 27 in December
+# 2026, for the progress the app shows: about 13 minutes from a Mac without Homebrew, with a VPN. clt, jellyfin (its
+# Homebrew installs), qbittorrent and the allow steps vary most: a download, a build, or a person answering macOS.
+# python is Homebrew's Python, which setup.sh installs where it's missing.
+SECONDS = {'checks': 2, 'questions': 1, 'clt': 150, 'homebrew': 20, 'password': 15, 'tailscale': 15, 'vpn': 25,
+           'python': 35, 'jellyfin': 90, 'radarr': 10, 'sonarr': 10, 'prowlarr': 10, 'bazarr': 35, 'seerr': 65,
+           'audiobookshelf': 75, 'qbittorrent': 215, 'frontdoor': 2, **{f'allow.{program}': 2 for program in
+                                                ('helper', 'jellyfin', 'radarr', 'sonarr', 'qbittorrent',
+                                                 'audiobookshelf', 'bazarr')}}
 current = 'checks'     # The step a failure is about: the last one that started or asked.
 
 
 def event(step, state, detail='', **more):
     """One line of the progress file, after setup.sh's and as-root.sh's. progress is the share of the steps' seconds
-    done, without the steps skipped (all the allow steps when `allow` is), so it never goes down. The weekly update
-    writes none: it isn't a run of setup."""
+    done, without the steps skipped (all the allow steps when `allow` is), so it never goes down. A run that carries on
+    after one that stopped or failed counts the steps that one finished, which setup.json keeps until a run ends done,
+    so its bar goes on from there, not from 0. The weekly update writes none: it isn't a run of setup."""
     global current
     if sys.argv[1:] == ['--update']:
         return
@@ -100,12 +109,17 @@ def event(step, state, detail='', **more):
             seen.append(json.loads(line))
         except ValueError:
             pass
+    carried = set(answers().get('steps done', []))
     skipped = {e.get('step') for e in seen if e.get('state') == 'skipped'}
-    steps = [s for s in SECONDS if s not in skipped and not ('allow' in skipped and s.startswith('allow.'))]
-    done = {e.get('step') for e in seen if e.get('state') == 'done'}
+    done = {e.get('step') for e in seen if e.get('state') == 'done'} | carried
+    steps = [s for s in SECONDS if s in done or not (s in skipped or 'allow' in skipped and s.startswith('allow.'))]
     total = sum(SECONDS[s] for s in steps)
     left = total - sum(SECONDS[s] for s in steps if s in done)
     PROGRESS.parent.mkdir(parents=True, exist_ok=True)
+    if step == 'run' and state == 'done':
+        remember(**{'steps done': []})
+    elif not (done & SECONDS.keys()) <= carried:
+        remember(**{'steps done': sorted(done & SECONDS.keys())})
     with PROGRESS.open('a') as file:
         file.write(json.dumps({'t': time.time(), 'step': step, 'state': state, 'detail': detail,
                                'progress': round(1 - left / total, 3), 'left': left, **more}) + '\n')
@@ -127,14 +141,27 @@ def stop(text, step=None):
     sys.exit(1)
 
 
-def run(*command, **options):
-    """A command whose output goes to the log, not the screen. A failure stops setup with the log's place."""
-    with LOG.open('a') as log:
-        log.write(f'\n$ {" ".join(map(str, command))}\n')
-        log.flush()
-        done = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, **options)
-    if done.returncode:
-        stop(f'{Path(command[0]).name} failed. What it said is at the end of {LOG}. Run setup again once it’s fixed.')
+def run(*command, tries=1, **options):
+    """A command whose output goes to the log, not the screen. A failure is tried again, up to tries times in all, 15
+    seconds apart, as a registry can refuse a pull for a moment; then it stops setup with the end of what it said and
+    the log's place."""
+    name = Path(command[0]).name
+    for attempt in range(tries):
+        with LOG.open('a') as log:
+            log.write(f'\n$ {" ".join(map(str, command))}\n')
+            log.flush()
+            start = log.tell()
+            done = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, **options)
+        if not done.returncode:
+            return
+        if attempt < tries - 1:
+            say(f'{name} failed, so setup tries again in 15 seconds.')
+            time.sleep(15)
+    with LOG.open('rb') as log:
+        log.seek(start)
+        said = [line.strip() for line in log.read().decode(errors='replace').splitlines() if line.strip()][-5:]
+    stop(f'{name} failed. The end of what it said:\n' + ''.join(f'    {line}\n' for line in said) +
+         f'All of it is at the end of {LOG}. Run setup again; if it stops here again, what it said is what to fix.')
 
 
 def output(*command):
@@ -216,13 +243,20 @@ def filevault():
 
 def questions():
     """The media folder, the server's name and the VPN's WireGuard config: the only questions setup asks. From Prism's
-    setup window, they come from its answers file."""
+    setup window, they come from its answers file. A folder macOS asks about is offered back before anything is made
+    in it, and a config that isn't one is asked for again."""
     if APP:
         return given_answers()
     event('questions', 'running')
     given = answers()
-    media = Path(os.path.expanduser(ask('Where should your movies, shows and books go?',
-                                        given.get('media') or str(HOME / 'Media'))))
+    while True:
+        media = typed_path(ask('Where should your movies, shows and books go?', given.get('media') or str(HOME / 'Media')))
+        if LINUX or str(media) == given.get('media') or not pane(media):
+            break
+        say(f'macOS asks before each service can use {media}: once each now, and again after some updates. A folder on '
+            'this Mac’s own disk, outside Documents, Desktop and Downloads, is the simplest choice: nothing asks there.')
+        if ask('Use it anyway? [Y/n]').lower() not in ('n', 'no'):
+            break
     try:
         # In Docker, in the layout the helper's Docker branches expect.
         for folder in (('media/movies', 'media/shows', 'media/books', 'torrents') if LINUX else
@@ -230,31 +264,59 @@ def questions():
             (media / folder).mkdir(parents=True, exist_ok=True)
     except OSError as error:
         stop(f'Setup couldn’t make folders in {media} ({error.strerror}). Choose a folder you can write to.')
-    if LINUX:
-        name = ask('What should your devices call this server?', given.get('name') or socket.gethostname())
+    name = ask('What should your devices call this server?',
+               given.get('name') or (socket.gethostname() if LINUX else output('scutil', '--get', 'ComputerName')))
+    if 'qbittorrent' in given.get('installed', {}) or tunnel():
+        question = 'Where is your VPN’s new WireGuard config file? Press Return to keep the one you gave before.'
     else:
-        if pane(media):
-            say(f'macOS asks before each service can use {media}: once each now, and again after some updates. A folder '
-                'on this Mac’s own disk, outside Documents, Desktop and Downloads, is the simplest choice: nothing asks '
-                'there.')
-        name = ask('What should your devices call this server?', given.get('name') or output('scutil', '--get',
-                                                                                             'ComputerName'))
-    if 'qbittorrent' in given.get('installed', {}):
-        config = ask('Where is your VPN’s new WireGuard config file? Press Return to keep the one you gave before.')
-    elif LINUX:     # Gluetun, the VPN on Linux, connects to Proton VPN's servers.
-        say('Downloads need Proton VPN, with port forwarding. Without it, the server streams and requests but doesn’t '
-            'download.')
-        config = ask('Where is your VPN’s WireGuard config file? Press Return to skip.')
-    else:
-        say('Downloads need a VPN with port forwarding, such as Proton VPN. Without one, the server streams and requests '
-            'but doesn’t download.')
-        config = ask('Where is your VPN’s WireGuard config file? Press Return to skip.')
+        if LINUX:     # Gluetun, the VPN on Linux, connects to Proton VPN's servers.
+            say('Downloads need Proton VPN, with port forwarding. Without it, the server streams and requests but '
+                'doesn’t download.')
+        else:
+            say('Downloads need a VPN with port forwarding, such as Proton VPN. Without one, the server streams and '
+                'requests but doesn’t download.')
+        question = 'Where is your VPN’s WireGuard config file? Press Return to skip.'
+    config = None
+    while answer := ask(question):
+        config = typed_path(answer)
+        if not (problem := not_wireguard(config)):
+            break
+        say(problem)
+        config = None
     event('questions', 'done')
-    return media, name, wireguard(Path(os.path.expanduser(config))) if config else None
+    return media, name, config
+
+
+def typed_path(answer):
+    """A path as typed, or as Terminal types a file or folder dragged into it: its spaces escaped, or all of it quoted."""
+    path = Path(os.path.expanduser(answer))
+    if not path.exists():
+        try:
+            words = shlex.split(answer)
+        except ValueError:     # An unmatched quote: it's the path as typed.
+            words = []
+        if len(words) == 1:
+            path = Path(os.path.expanduser(words[0]))
+    return Path(os.path.abspath(path))
+
+
+def tunnel():
+    """Whether a run before set up the VPN with a config: the tunnel's own copy of it on a Mac, Gluetun's key on
+    Linux. A run that carries on after one stopped keeps downloads on, as Return keeps the config."""
+    return (ROOT / 'wireguard_private_key' if LINUX else Path(VPN_CONFIG)).exists()
+
+
+def not_wireguard(config):
+    """Why config can't be a WireGuard config, or None."""
+    if not config.is_file():
+        return f'There’s no file at {config}.'
+    if '[Interface]' not in config.read_text(errors='replace'):
+        return f'{config} isn’t a WireGuard config: it has no [Interface] section.'
+    return None
 
 
 def wireguard(config):
-    if not (config.is_file() and '[Interface]' in config.read_text(errors='replace')):
+    if not_wireguard(config):
         stop(f'{config} isn’t a WireGuard config. Download one from your VPN with port forwarding on, then run setup '
              'again.', 'questions')
     return config
@@ -390,9 +452,9 @@ def brew(*packages, cask=False):
         run(BREW, 'install', '--quiet', *(['--cask'] if cask else []), *missing)
 
 
-def agent(service, arguments, environment=None, folder=None):
+def agent(service, arguments, environment=None, folder=None, after=None):
     """A service's LaunchAgent, started, unless it's already running as set up, as it then stays. Mode 600: some carry
-    their service's key in their environment."""
+    their service's key in their environment. With after, a path, launchd starts it only once that path is there."""
     label = f'local.media-manager.{service}'
     path = AGENTS / f'{label}.plist'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -401,7 +463,8 @@ def agent(service, arguments, environment=None, folder=None):
                             'EnvironmentVariables': {'PATH': '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin',
                                                      **(environment or {})},
                             **({'WorkingDirectory': str(folder)} if folder else {}),
-                            'RunAtLoad': True, 'KeepAlive': True, 'ThrottleInterval': 10,
+                            'RunAtLoad': not after, 'KeepAlive': {'PathState': {after: True}} if after else True,
+                            'ThrottleInterval': 10,
                             'StandardOutPath': log, 'StandardErrorPath': log})
     if path.exists() and path.read_bytes() == plist and loaded(service):
         return f'launchd:{label}'
@@ -477,30 +540,31 @@ def its_log(name):
 
 
 def password():
-    """The password each service's web page takes, as admin, and whether to show it: the one in the login Keychain from
-    last time, or a new one, saved there before anything uses it so it's never lost. If the Keychain lost it, the
-    services still have it, and Audiobookshelf's login in settings.json holds it, so it goes back and is shown again.
-    It goes to security on stdin, as a command line can be read by any program on the Mac. Linux has no Keychain: it's
-    kept in a file only this user can read."""
+    """The password each service's web page takes, as admin: the one in the login Keychain from last time, or a new
+    one, saved there before anything uses it so it's never lost. If the Keychain lost it, the services still have it,
+    and Audiobookshelf's login in settings.json holds it, so it goes back. A new or restored one is shown at the end of
+    the next run that gets there (finish()). It goes to security on stdin, as a command line can be read by any program
+    on the Mac. Linux has no Keychain: it's kept in a file only this user can read."""
     if LINUX and PASSWORD_FILE.exists():
-        return PASSWORD_FILE.read_text().strip(), False
+        return PASSWORD_FILE.read_text().strip()
     found = None if LINUX else subprocess.run(['security', 'find-generic-password', '-a', 'admin', '-s', KEYCHAIN, '-w'],
                            capture_output=True, text=True)
     if found and found.returncode == 0:
-        return found.stdout.strip(), False
+        return found.stdout.strip()
     made = saved_settings().get('audiobookshelf', {}).get('login', {}).get('password')
     while not made or made.startswith('-'):     # security would read it as an option.
         made = secrets.token_urlsafe(15)
     if LINUX:
         private(PASSWORD_FILE, made.encode())
-        return made, True
-    saved = subprocess.run(['security', '-i'], input=f'add-generic-password -a admin -s "{KEYCHAIN}" -w "{made}"\n',
-                           capture_output=True, text=True)
-    if saved.returncode or subprocess.run(['security', 'find-generic-password', '-a', 'admin', '-s', KEYCHAIN],
-                                          capture_output=True).returncode:
-        stop('Setup can’t use your login Keychain, where it keeps the password. Over ssh the Keychain is locked: run '
-             '`security unlock-keychain` first, or run setup in Terminal on this Mac.', 'checks')
-    return made, True
+    else:
+        saved = subprocess.run(['security', '-i'], input=f'add-generic-password -a admin -s "{KEYCHAIN}" -w "{made}"\n',
+                               capture_output=True, text=True)
+        if saved.returncode or subprocess.run(['security', 'find-generic-password', '-a', 'admin', '-s', KEYCHAIN],
+                                              capture_output=True).returncode:
+            stop('Setup can’t use your login Keychain, where it keeps the password. Over ssh the Keychain is locked: run '
+                 '`security unlock-keychain` first, or run setup in Terminal on this Mac.', 'checks')
+    remember(**{'password shown': False})
+    return made
 
 
 def tailscale():
@@ -842,6 +906,8 @@ def update_all():
         restart('frontdoor')
     if 'audiobookshelf' in installed and node_copy(ABS_NODE, 'audiobookshelf'):
         restart('audiobookshelf')
+    if 'seerr' in installed and node_copy(SEERR_NODE, 'seerr'):
+        restart('seerr')
     if 'bazarr' in installed and loaded('bazarr'):
         if bazarr_venv():
             restart('bazarr')
@@ -953,7 +1019,8 @@ def node_environment():
 
 
 def seerr(jellyfin_password, keys, media):
-    """Seerr, built from its release, signed in with Jellyfin's admin and linked to Radarr and Sonarr."""
+    """Seerr, built from its release, on a copy of Node 22 of its own (node_copy()), signed in with Jellyfin's admin
+    and linked to Radarr and Sonarr."""
     tag, commit = SEERR
     folder = APPS / 'seerr'
     if answers().get('installed', {}).get('seerr') != tag:
@@ -964,8 +1031,11 @@ def seerr(jellyfin_password, keys, media):
         run(APPS / 'bin/pnpm', 'install', '--frozen-lockfile', cwd=folder, env=node_environment())
         run(APPS / 'bin/pnpm', 'build', cwd=folder, env=node_environment())
         remember(installed={**answers().get('installed', {}), 'seerr': tag})
-    service = agent('seerr', [f'{NODE}/node', 'dist/index.js'], {'NODE_ENV': 'production', 'PORT': '5055',
+    changed = node_copy(SEERR_NODE, 'seerr')
+    service = agent('seerr', [SEERR_NODE, 'dist/index.js'], {'NODE_ENV': 'production', 'PORT': '5055',
                     'HOST': '127.0.0.1', 'CONFIG_DIRECTORY': str(DATA / 'seerr')}, folder=folder)
+    if changed:
+        restart('seerr')
     return service, seerr_setup(jellyfin_password, keys, {'radarr': media / 'movies', 'sonarr': media / 'shows'})
 
 
@@ -1294,7 +1364,8 @@ Username=admin
 def qbittorrent(password, media):
     """qbittorrent-nox, built from its release tag and signed with this Mac's identity, its settings written before its
     first start, and its LaunchAgent. It starts bound to nowhere: the VPN's daemon resets the bind it saved whenever
-    it isn't running, and binds it to the tunnel once both are up."""
+    it isn't running, and binds it to the tunnel once both are up. At a boot, the login can come before the daemon's
+    first check, so its LaunchAgent waits for TUNNEL_STARTED."""
     tag, commit = QBT
     folder, profile = APPS / 'qbittorrent', QBITTORRENT_PROFILE
     if answers().get('installed', {}).get('qbittorrent') != tag:
@@ -1319,7 +1390,7 @@ def qbittorrent(password, media):
         QBITTORRENT_INI.parent.mkdir(parents=True, exist_ok=True)
         private(QBITTORRENT_INI, first_start(password, media).encode())
     # Its own program, so macOS asks about the media for qbittorrent-nox itself.
-    service = agent('qbittorrent', [folder / 'qbittorrent-nox', f'--profile={profile}'])
+    service = agent('qbittorrent', [folder / 'qbittorrent-nox', f'--profile={profile}'], after=TUNNEL_STARTED)
     ready('qBittorrent', f'{QBITTORRENT}/api/v2/app/version')
     return service, {'url': QBITTORRENT}
 
@@ -1338,10 +1409,25 @@ def download_client(app, key, password):
     api(f'{base}/downloadclient', {**template, 'name': 'qBittorrent', 'enable': True}, headers=headers)
 
 
+def newer_installed():
+    """Whether the server already has a newer helper or front door than this copy of the repository, by the RELEASE
+    line each file has (a file without one counts as 0), so a run of an older copy, such as the public one line after
+    Prism's own setup, doesn't take back what a newer one installed. Each file's RELEASE goes up with each change to
+    it; a change without one only loses this check. The two go together: both stay if either is newer, and equal ones
+    are copied again."""
+    def release(path):
+        found = re.search(r'^RELEASE = (\d+)', path.read_text(errors='replace'), re.M) if path.exists() else None
+        return int(found[1]) if found else 0
+    if any(release(STATE / file) > release(SERVER / file) for file in ('helper.py', 'frontdoor.py')):
+        say('This server’s helper and front door are newer than the ones this setup brings, so setup kept them.')
+        return True
+    return False
+
+
 def install_helper(name):
-    """The helper and the phones' front door, from this copy of the repository, and the server's name. The front door
-    runs on the helper's own Python (helper_python()), and starts the helper on it."""
-    for file in ('helper.py', 'frontdoor.py'):
+    """The helper and the phones' front door, from this copy of the repository unless the server's are newer, and the
+    server's name. The front door runs on the helper's own Python (helper_python()), and starts the helper on it."""
+    for file in () if newer_installed() else ('helper.py', 'frontdoor.py'):
         shutil.copy(SERVER / file, STATE / file)
         (STATE / file).chmod(0o755)
     server = STATE / 'server.json'
@@ -1374,11 +1460,20 @@ def pairing():
     say(done.stdout.strip())
 
 
-def finish(secret, new, downloads, name):
-    """The end, with what's left to do. From Prism's setup window, what setup says goes to its log, which never holds
-    the password, and the app asks the helper for pairing codes itself."""
+def finish(secret, downloads, name, port=None):
+    """The end: the first phone's pairing code, then the password and what's left to do, last, so they're what a
+    terminal of 24 lines still shows. The password is shown at the end of the first run that gets here after it was
+    made, and after that only where it's kept. From Prism's setup window, what setup says goes to its log, which never
+    holds the password, and the app asks the helper for pairing codes itself."""
+    new = answers().get('password shown') is False
+    if not APP:
+        say()
+        say('Pair your iPhone: scan this code with its camera, or open the link on it.')
+        pairing()
     say()
     say('Your server is set up.')
+    if downloads:
+        say(vpn_state(port))
     kept = f'in {PASSWORD_FILE}' if LINUX else f'in your login Keychain, as “{KEYCHAIN}”'
     if new and not APP:
         say(f'Each service’s web page signs in as admin with this password: {secret}')
@@ -1397,14 +1492,33 @@ def finish(secret, new, downloads, name):
     if autologin:
         say('- Turn on “Automatically log in as” in System Settings, Users & Groups, so the server comes back by itself '
             'after a power cut.')
-    if not APP:
-        say()
-        say('Pair your iPhone: scan this code with its camera, or open the link on it.')
-        pairing()
     event('ready', 'done', 'Your server is set up.', name=name,
           todo=[{'id': 'indexer', 'url': 'http://127.0.0.1:9696'}, *[{'id': 'vpn'}] * (not downloads),
                 *[{'id': 'autologin'}] * autologin, {'id': 'password', 'new': new}])
+    if new:
+        remember(**{'password shown': True})
     event('run', 'done')
+
+
+def vpn_state(port=None):
+    """The end's line about downloads: the VPN up, with the port it forwards to qBittorrent, or why not. On Linux
+    vpn_ready() found the port; on a Mac the tunnel's daemon writes it to its status, within seconds of qBittorrent
+    starting, so this waits up to half a minute for it."""
+    status, end = {}, time.time() + 30
+    while not (LINUX or port) and time.time() < end:
+        try:
+            status = json.loads(Path(VPN_STATUS).read_text())
+        except (OSError, ValueError):
+            status = {}
+        port = status.get('up') and status.get('port')
+        if not port:
+            time.sleep(2)
+    if port:
+        return f'Downloads are on: the VPN is up, and it forwards port {port} to qBittorrent.'
+    if status.get('up'):
+        return ('The VPN is up, but it hasn’t forwarded a port, so fewer people can send you what you download. Check '
+                'that your VPN’s config has port forwarding on.')
+    return status.get('problem') or 'The VPN isn’t up yet, so nothing downloads until it is.'
 
 
 def building(service, version, name, how_long):
@@ -1443,7 +1557,7 @@ def server_image():
     return image
 
 
-def compose(*arguments):
+def compose(*arguments, tries=1):
     """docker compose from the server's image, as the helper runs it, in a container of its own: one compose for every
     change, as two versions reckon a container's settings differently, and one would make again what the other made.
     It runs as this user, in the docker socket's group, with the stack folder at its own path, so compose.yml's paths
@@ -1452,7 +1566,7 @@ def compose(*arguments):
     run('docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
         '--group-add', str(os.stat('/var/run/docker.sock').st_gid), '--volume', '/var/run/docker.sock:/var/run/docker.sock',
         '--volume', f'{ROOT}:{ROOT}', '--workdir', str(ROOT), '--env', f'HOME={STATE}', server_image(),
-        'docker', 'compose', *arguments, stdin=subprocess.DEVNULL)
+        'docker', 'compose', *arguments, stdin=subprocess.DEVNULL, tries=tries)
 
 
 def docker_checks(downloads):
@@ -1516,8 +1630,8 @@ def tailnet():
 def front_door(name):
     """The helper, front door and port-sync in the state folder, where the server's image runs them, and the front
     door's settings from Tailscale (frontdoor.py --configure, run in that container, whose image Docker builds the first
-    time)."""
-    for file in ('helper.py', 'frontdoor.py', 'port-sync.py'):
+    time). The helper and front door stay where the server's are newer (newer_installed())."""
+    for file in ('port-sync.py',) if newer_installed() else ('helper.py', 'frontdoor.py', 'port-sync.py'):
         shutil.copy(SERVER / file, STATE / file)
         (STATE / file).chmod(0o755)
     (STATE / 'server.json').write_text(json.dumps({'name': name}))
@@ -1555,9 +1669,9 @@ def vpn_files(key, country):
 
 
 def vpn_ready(seconds=420):
-    """Waits for the VPN to connect with a forwarded port, and port-sync to give qBittorrent that port and the tunnel.
-    port-sync reconnects Gluetun after two minutes without a port, as one Proton server can refuse it and the next give
-    it. Through docker exec, inside Gluetun's network, as port-sync and the helper ask them."""
+    """Waits for the VPN to connect with a forwarded port, and port-sync to give qBittorrent that port and the tunnel,
+    and returns the port. port-sync reconnects Gluetun after two minutes without a port, as one Proton server can refuse
+    it and the next give it. Through docker exec, inside Gluetun's network, as port-sync and the helper ask them."""
     end = time.time() + seconds
     while time.time() < end:
         try:
@@ -1567,7 +1681,7 @@ def vpn_ready(seconds=420):
                 preferences = json.loads(output('docker', 'exec', 'qbittorrent', 'curl', '-fsS', '--max-time', '5',
                                                 f'{QBITTORRENT}/api/v2/app/preferences'))
                 if port and preferences['listen_port'] == port and preferences['current_network_interface'] == 'tun0':
-                    return
+                    return port
         except (ValueError, KeyError):
             pass     # Nothing answers while they start.
         time.sleep(5)
@@ -1580,15 +1694,17 @@ def docker_main():
     for folder in (DATA, STATE, LOGS):
         folder.mkdir(parents=True, exist_ok=True)
     DATA.chmod(0o700)     # Each service's own settings, with their keys, are this user's alone, as on a Mac.
-    say('Setting up a Media Manager server on this computer.')
+    say('Setting up a Prism server on this computer.')
     media, name, config = questions()
     installed = answers().get('installed', {})
-    downloads = bool(config) or 'qbittorrent' in installed     # Asked for now, or set up before.
+    downloads = bool(config) or 'qbittorrent' in installed or tunnel()     # Asked for now, or set up before.
     docker_checks(downloads)
     remember(media=str(media), name=name)
-    secret, new = password()
+    secret = password()
     vpn = proton(config) if config else None
+    event('tailscale', 'running')     # Each step's events, as on a Mac, so a failure is put on the step it's about.
     tailnet()
+    event('tailscale', 'done')
     say('Setup goes on by itself from here.')
     settings = {**saved_settings(), 'media': str(media), 'ffmpeg': '/usr/bin/ffmpeg',
                 'docker': {'cli': '/usr/local/bin/docker', 'stack': str(ROOT), 'compose': ['-f', 'compose.yml']},
@@ -1609,41 +1725,54 @@ def docker_main():
         QBITTORRENT_CONF.parent.mkdir(parents=True, exist_ok=True)
         private(QBITTORRENT_CONF, first_start(secret, media).encode())
     stack_files(media, keys, downloads)
-    say('Starting the services, which takes a few minutes the first time.')
+    doing('services', 'Starting the services, which takes a few minutes the first time.')
     front_door(name)
-    compose('up', '--detach', '--remove-orphans', '--quiet-pull')
+    compose('up', '--detach', '--remove-orphans', '--quiet-pull', tries=3)     # Its pulls meet registries' refusals.
     if vpn and 'qbittorrent' in installed:     # Gluetun reads its key only as it starts.
         compose('up', '--detach', '--force-recreate', *DOWNLOADS)
     # On a run after the first, so they run the copies just made.
     compose('restart', 'media-manager', *(['port-sync'] if downloads else []))
-    say('Setting up Jellyfin.')
+    event('services', 'done')
+    doing('jellyfin', 'Setting up Jellyfin.')
     key = jellyfin_setup(secret, settings.get('jellyfin', {}).get('key'), None)     # It encodes in software.
     settings['jellyfin'] = {'url': JELLYFIN, 'key': key, 'streamPort': 8096}
     write_settings(settings)
+    event('jellyfin', 'done')
     for app in SERVARR:
-        say(f'Setting up {SERVARR[app][0]}.')
+        doing(app, f'Setting up {SERVARR[app][0]}.')
         settings[app] = servarr_login(app, keys[app], secret)
         write_settings(settings)
-    prowlarr_apps(keys['prowlarr'], {app: keys[app] for app in ('radarr', 'sonarr')})
-    say('Setting up Bazarr.')
+        if app == 'prowlarr':
+            prowlarr_apps(keys['prowlarr'], {app: keys[app] for app in ('radarr', 'sonarr')})
+        event(app, 'done')
+    doing('bazarr', 'Setting up Bazarr.')
     bazarr_profile(keys['bazarr'])
-    say('Setting up Seerr.')
+    event('bazarr', 'done')
+    doing('seerr', 'Setting up Seerr.')
     settings['seerr'] = seerr_setup(secret, {app: keys[app] for app in ('radarr', 'sonarr')},
                                     {'radarr': INSIDE / 'media/movies', 'sonarr': INSIDE / 'media/shows'})
     write_settings(settings)
-    say('Setting up Audiobookshelf.')
+    event('seerr', 'done')
+    doing('audiobookshelf', 'Setting up Audiobookshelf.')
     settings['audiobookshelf'] = audiobookshelf_admin(secret)
     write_settings(settings)
+    event('audiobookshelf', 'done')
     folders(settings, {folder: INSIDE / 'media' / folder for folder in ('movies', 'shows', 'books')},
             ('radarr', 'sonarr', 'jellyfin', 'audiobookshelf'))
+    event('frontdoor', 'running')
     ready('The front door', 'http://127.0.0.1:4171/', 120)
+    event('frontdoor', 'done')
+    port = None
     if downloads:
-        say('Connecting the VPN.')
-        vpn_ready()
+        doing('qbittorrent', 'Connecting the VPN.')
+        port = vpn_ready()
         for app in ('radarr', 'sonarr'):
             download_client(app, keys[app], secret)
         remember(installed={**answers().get('installed', {}), 'qbittorrent': 'docker'})
-    finish(secret, new, downloads, name)
+        event('qbittorrent', 'done')
+    else:
+        event('qbittorrent', 'skipped', 'Downloads need a VPN.')
+    finish(secret, downloads, name, port)
 
 
 def main():
@@ -1652,28 +1781,29 @@ def main():
     # Each service's own settings are this user's alone: Radarr, Sonarr, Prowlarr, Seerr and Bazarr write theirs, with
     # their keys, at the mode any new file gets (644).
     DATA.chmod(0o700)
-    say('Setting up a Media Manager server on this Mac.')
+    say('Setting up a Prism server on this Mac.')
     event('checks', 'running')
     checks()
     event('checks', 'done')
     media, name, config = questions()
     media_check(media)
     installed = answers().get('installed', {})
-    downloads = bool(config) or 'qbittorrent' in installed     # Asked for now, or set up before.
+    downloads = bool(config) or 'qbittorrent' in installed or tunnel()     # Asked for now, or set up before.
     if not downloads:     # Its build is most of a first run: counted until its skipped event, the bar would leap.
         SECONDS.pop('qbittorrent')
         SECONDS.pop('allow.qbittorrent')
-    if config and 'qbittorrent' not in installed and answering(8080):
+    if downloads and 'qbittorrent' not in installed and answering(8080):
         stop('Another program is using port 8080, which qBittorrent needs. Quit or remove it, then run setup again.',
              'checks')
     remember(media=str(media), name=name)
-    secret, new = password()
+    secret = password()
     if not APP:
         as_root(config)
     elif config == STATE / 'setup-vpn.conf':     # setup.sh's root step got this far only with the tunnel on it.
         config.unlink(missing_ok=True)
     sign_in()
     say('Setup goes on by itself from here.')
+    say('As each service starts, macOS shows a notice and lists it in System Settings, under Login Items.')
     event('jellyfin', 'running', 'Installing what the services run on.')
     brew('node@22', 'ffmpeg', 'qrencode', BAZARR_PYTHON)
     # Homebrew's ffmpeg joins a book's files into one for the phones.
@@ -1721,7 +1851,7 @@ def main():
     event('frontdoor', 'done')
     touches(settings, media, downloads)
     weekly_update()
-    finish(secret, new, downloads, name)
+    finish(secret, downloads, name)
 
 
 STOPPED = 'Setup stopped. Run it again to carry on where it left off.'

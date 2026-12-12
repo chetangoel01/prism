@@ -18,6 +18,7 @@ import html
 import html.entities
 import http.client
 import http.cookiejar
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -41,6 +42,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
+RELEASE = 2     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -1004,7 +1006,38 @@ def settings():
 def set_limits(download, upload):
     qbit('transfer/setDownloadLimit', {'limit': download})
     qbit('transfer/setUploadLimit', {'limit': upload})
+    with contextlib.suppress(OSError):
+        HELD.unlink()     # Uploads held back for a stream: the limit just set stays after it.
     return settings()
+
+
+# While a stream plays away, qBittorrent's uploads are held back, so they don't take the home connection's upload from
+# it (seeding isn't wanted anyway, Dec 11). The front door says when (helper.py --hold-uploads on|off, frontdoor.py's
+# tend_away); the upload limit from before is kept in HELD, and put back after unless it was changed meanwhile.
+HELD = STATE / 'away' / 'held.json'
+HELD_LIMIT = 256_000     # Bytes a second: 2 Mbps, of the home connection's 29 up. 250 KiB: qBittorrent keeps limits in
+                         # whole KiB (250,000 comes back 249,856), so this one comes back as it was set.
+
+
+def hold_uploads(on):
+    if 'qbittorrent' not in SETTINGS or not VPN:
+        return
+    if on and not HELD.exists():
+        before = int((qbit('transfer/info') or {}).get('up_rate_limit') or 0)
+        if 0 < before <= HELD_LIMIT:
+            return     # Already as low.
+        HELD.parent.mkdir(mode=0o700, exist_ok=True)
+        save_private(HELD, {'limit': max(before, 0), 'at': round(time.time())})
+        qbit('transfer/setUploadLimit', {'limit': HELD_LIMIT})
+    elif not on and HELD.exists():
+        try:
+            before = int(json.loads(HELD.read_text())['limit'])
+        except (OSError, ValueError, KeyError, TypeError):
+            before = 0
+        now = int((qbit('transfer/info') or {}).get('up_rate_limit') or 0)
+        if abs(now - HELD_LIMIT) < 1024:     # Ours, as qBittorrent rounded it; else changed meanwhile.
+            qbit('transfer/setUploadLimit', {'limit': before})
+        HELD.unlink()
 
 
 def set_active(count):
@@ -1632,6 +1665,10 @@ def library():
 
 JELLYFIN = SETTINGS['jellyfin']['url']
 JELLYFIN_DEVICES = STATE / 'jellyfin-devices.json'     # Each Mac's own Jellyfin sign-in, by device ID.
+JELLYFIN_MOVIE_IDS = STATE / 'jellyfin-movie-ids.json'     # Jellyfin's ID for each movie, by TMDB number (video).
+PLAY_TIMES = STATE / 'play-times.log'     # How long each play's steps took (play_video), the last few hundred.
+# The name the Mac's player asks Jellyfin under (Player.agent), which the server asks under too (warm_stream).
+PLAYER_AGENT = 'Prism'
 TICKS = 10_000_000     # Jellyfin counts time in ticks of 100 ns.
 AN_ID = re.compile('[0-9a-f]{32}')
 # What Apple's player can play. Jellyfin repackages the file as HLS in MP4 segments, copying any stream on these lists
@@ -1953,6 +1990,130 @@ def stream_host():
     return f'[{host}]' if ':' in host else host
 
 
+# Where the device asking is, for a stream's start (automatic_cap): on this server's own network ("home"), or away. A
+# device reaches the server over Tailscale even at home, so its address is a tailnet one; Tailscale's own status says
+# by which path its packets come: straight from an address on this server's network is home, from an address
+# elsewhere is away (that network, by its public address), and through one of Tailscale's relays ("relayed") is away
+# too, as slow as relays are, wherever the device is. Nothing to ask of the device, so no permission on it.
+TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
+                                                           '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
+                                               if os.access(p, os.X_OK)), '/opt/homebrew/bin/tailscale')
+TAILNET = (ipaddress.ip_network('100.64.0.0/10'), ipaddress.ip_network('fd7a:115c:a1e0::/48'))
+# Away, a stream starts at this cap, in the server's own 10-bit HEVC with HDR kept (away_plan): at equal bits it looked
+# the same as Jellyfin's H.264 or better, and kept HDR (compared by eye, Dec 11). Lower where the network is known to be slower.
+AWAY_CAP = 12_000_000
+LINKS = STATE / 'links.json'     # The speed last measured on each network away, by the apps (`link`).
+LINK_DAYS = 30
+
+
+def peer_address():
+    """The tailnet (or local) address of the device asking: the front door names it; over ssh, ssh does. '' for a
+    call on this Mac itself."""
+    address = os.environ.get('MEDIA_MANAGER_PEER', '')
+    if not address:
+        parts = os.environ.get('SSH_CONNECTION', '').split()
+        address = parts[0] if len(parts) == 4 else ''
+    return address
+
+
+def same_network(ip):
+    """Whether this address is on this server's own network: in the /24 (IPv4) or /64 (IPv6) of the address this
+    server reaches it from. Asks the system's routes only; nothing is sent."""
+    with contextlib.suppress(OSError, ValueError):
+        with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect((str(ip), 9))
+            local = ipaddress.ip_address(probe.getsockname()[0].split('%')[0])
+        return ip == local or ip in ipaddress.ip_network(f'{local}/{64 if ip.version == 6 else 24}', strict=False)
+    return False
+
+
+def network_of(address):
+    """'home', 'relayed', or the network the device is on away, named by its public address (IPv6 by its /64)."""
+    try:
+        ip = ipaddress.ip_address(address.strip('[]').split('%')[0]) if address else None
+    except ValueError:
+        return 'home'
+    if ip is None or ip.is_loopback:
+        return 'home'
+    if any(ip in net for net in TAILNET):
+        try:
+            status = json.loads(subprocess.run([TAILSCALE, 'status', '--json'], capture_output=True, timeout=5).stdout)
+            peer = next(p for p in (status.get('Peer') or {}).values() if address in (p.get('TailscaleIPs') or []))
+        except (OSError, subprocess.TimeoutExpired, ValueError, StopIteration, AttributeError):
+            return 'relayed'
+        current = (peer.get('CurAddr') or '').rsplit(':', 1)[0].strip('[]') or straight_path(address)
+        if not current:
+            return 'relayed'
+        try:
+            ip = ipaddress.ip_address(current)
+        except ValueError:
+            return 'relayed'
+    if same_network(ip):
+        return 'home'
+    return str(ipaddress.ip_network(f'{ip}/64', strict=False)) if ip.version == 6 else str(ip)
+
+
+def straight_path(address):
+    """The address a device's packets come from straight, found by pinging it over Tailscale, or '' if only a relay
+    reaches it. A device idle a while shows as relayed until something is sent to it; a ping finds the straight path
+    within a second where there is one (a phone at home, seen Dec 11)."""
+    try:
+        pinged = subprocess.run([TAILSCALE, 'ping', '-c', '3', '--timeout', '1s', address], capture_output=True, text=True,
+                                timeout=4).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    found = re.findall(r' via (\[[0-9a-fA-F:.]+\]|[0-9.]+):\d+ in ', pinged)
+    return found[-1].strip('[]') if found else ''
+
+
+def link_speed(network):
+    """Bits a second last measured on this network away, within LINK_DAYS, else 0."""
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        kept = json.loads(LINKS.read_text())[network]
+        if -60 <= time.time() - kept['at'] < LINK_DAYS * 86400:
+            return float(kept['speed'])
+    return 0
+
+
+def automatic_cap(network, full):
+    """Where Automatic starts (the apps ask with -1): the original at home, and away where the network last carried it
+    with a fifth to spare; else AWAY_CAP, or 70% of what the network last carried if that is less. The apps go on
+    measuring from there."""
+    if network == 'home':
+        return 0
+    speed = link_speed(network)
+    if speed and full and full * 1.2 < speed:
+        return 0
+    return min(AWAY_CAP, max(int(speed * 0.7), 1_000_000)) if speed else AWAY_CAP
+
+
+def link(speed):
+    """An app measured this speed while streaming (bits a second): kept for this network, if away, for the next start."""
+    network = network_of(peer_address())
+    if network == 'home':
+        return {}
+    with open(LINKS.with_suffix('.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            kept = json.loads(LINKS.read_text())
+            kept = kept if isinstance(kept, dict) else {}
+        except (OSError, ValueError):
+            kept = {}
+        now = time.time()
+        kept = {k: v for k, v in kept.items() if isinstance(v, dict) and now - v.get('at', 0) < LINK_DAYS * 86400}
+        kept[network] = {'speed': round(speed), 'at': round(now)}
+        save_private(LINKS, dict(sorted(kept.items(), key=lambda item: -item[1]['at'])[:50]))
+    return {}
+
+
+def stream_words(wide, high, range_type, rate=None):
+    """What streams, for the Quality menu's Automatic: "4K HDR · 12 Mbps", "4K Dolby Vision · Original", "8 Mbps"."""
+    kind = RANGE_NAMES.get(range_type or 'SDR', '')
+    picture = ' '.join(filter(None, (picture_size(wide, high) if wide and high else '',
+                                     'HDR' if kind in ('HDR10', 'HDR10+') else kind)))
+    return ' · '.join(filter(None, (picture, 'Original' if rate is None else f'{max(round(rate / 1e6), 1)} Mbps')))
+
+
 def jellyfin_key():
     """Media Manager's key in Jellyfin, which setup made with Jellyfin's API."""
     return SETTINGS['jellyfin']['key']
@@ -1975,11 +2136,18 @@ def jellyfin(path, body=None, token=None, device=None, method=None, raw=False, t
     return data.decode() if raw else json.loads(data) if data.strip() else None
 
 
+ADMINS = {}     # The administrator found, by key, and when: a play asks for it twice.
+
+
 def jellyfin_user(key, timeout=20):
     """The administrator, whose resume points and watched marks the TV's and phone's Jellyfin apps show."""
+    found = ADMINS.get(key)
+    if found and time.monotonic() - found[1] < 60:
+        return found[0]
     admins = [u['Id'] for u in jellyfin('/Users', token=key, timeout=timeout) if (u.get('Policy') or {}).get('IsAdministrator')]
     if len(admins) != 1:
         raise Refused('Jellyfin needs exactly one administrator for Prism to play as.')
+    ADMINS[key] = (admins[0], time.monotonic())
     return admins[0]
 
 
@@ -1989,7 +2157,31 @@ def jellyfin_movies(timeout=20):
     user = jellyfin_user(key, timeout)
     items = jellyfin(f'/Items?userId={user}&Recursive=true&IncludeItemTypes=Movie&HasTmdbId=true&Fields=ProviderIds,MediaSources'
                      '&EnableImages=false', token=key, timeout=timeout)['Items']
-    return {int(tmdb): i for i in items if (tmdb := str((i.get('ProviderIds') or {}).get('Tmdb') or '')).isdigit()}
+    found = {int(tmdb): i for i in items if (tmdb := str((i.get('ProviderIds') or {}).get('Tmdb') or '')).isdigit()}
+    keep_movie_ids(found)
+    return found
+
+
+def keep_movie_ids(found):
+    """Keeps Jellyfin's ID for each movie, so a play finds its movie without listing them all (video). Written only
+    when one changed."""
+    ids = {str(tmdb): item['Id'] for tmdb, item in found.items() if AN_ID.fullmatch(item.get('Id') or '')}
+    with contextlib.suppress(OSError, ValueError):
+        if json.loads(JELLYFIN_MOVIE_IDS.read_text()) == ids:
+            return
+    with contextlib.suppress(OSError):
+        with tempfile.NamedTemporaryFile('w', dir=STATE, delete=False) as file:
+            json.dump(ids, file)
+        os.replace(file.name, JELLYFIN_MOVIE_IDS)
+
+
+def kept_movie_id(tmdb):
+    """The ID Jellyfin last had for this movie, or None."""
+    try:
+        found = json.loads(JELLYFIN_MOVIE_IDS.read_text()).get(str(tmdb))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return found if isinstance(found, str) and AN_ID.fullmatch(found) else None
 
 
 def movie_logo(tmdb):
@@ -2169,16 +2361,32 @@ def original_language(item, user, token, device):
 
 
 def video(what, id, device):
-    """A movie (by TMDB number) or an episode in Jellyfin, with its own file's details and this Mac's sign-in."""
+    """A movie (by TMDB number) or an episode in Jellyfin, with its own file's details and this Mac's sign-in. A movie
+    is found by the ID Jellyfin last had for it, which is checked, and else among all of Jellyfin's movies (40 to 65 ms
+    more, measured Dec 10)."""
     key = jellyfin_key()
     user = jellyfin_user(key)
-    if what == 'movie':
-        item = jellyfin_movies().get(id)
+
+    def listed(tmdb):
+        item = jellyfin_movies().get(tmdb)
         if not item:
             raise Refused('Jellyfin hasn’t added this movie yet. It does within a few minutes of a download finishing.')
-        id = item['Id']
+        return item['Id']
+    tmdb, known = (id, kept_movie_id(id)) if what == 'movie' else (None, None)
+    if what == 'movie':
+        id = known or listed(tmdb)
     device, token = signed_in(key, user, device)
-    item = jellyfin(f'/Items/{id}?userId={user}&Fields=Chapters,MediaSources,Trickplay', token=token, device=device)
+
+    def read(id):
+        try:
+            return jellyfin(f'/Items/{id}?userId={user}&Fields=Chapters,MediaSources,Trickplay,ProviderIds', token=token, device=device)
+        except urllib.error.HTTPError as error:
+            if not known or error.code not in (400, 404):
+                raise
+            return {}
+    item = read(id)
+    if known and (item.get('Type') != 'Movie' or str((item.get('ProviderIds') or {}).get('Tmdb') or '') != str(tmdb)):
+        item = read(listed(tmdb))     # Gone, or replaced by another file under a new ID.
     if item.get('Type') != ('Movie' if what == 'movie' else 'Episode'):
         raise Refused('That is no longer in Jellyfin.')
     own = next((s for s in item.get('MediaSources') or [] if s.get('Id') == item['Id']), {})
@@ -2186,7 +2394,31 @@ def video(what, id, device):
 
 
 def play_video(what, id, device, from_start, max_bitrate, burn, audio):
+    times = Stopwatch()
+    try:
+        return stream_video(what, id, device, from_start, max_bitrate, burn, audio, times)
+    except BaseException as error:
+        times.steps['failed'] = type(error).__name__
+        raise
+    finally:
+        note_play_times(times, what, id, max_bitrate)
+
+
+def stream_video(what, id, device, from_start, max_bitrate, burn, audio, times):
+    # Automatic (-1): where the device is decides where the stream starts (automatic_cap), found while Jellyfin is asked.
+    located = {}
+    if max_bitrate < 0:
+        locating = threading.Thread(target=lambda: located.update(network=network_of(peer_address())), daemon=True)
+        locating.start()
     user, device, token, item, own = video(what, id, device)
+    times.lap('find')
+    if max_bitrate < 0:
+        locating.join(6)
+        network = located.get('network', 'relayed')
+        max_bitrate = automatic_cap(network, own.get('Bitrate') or 0)
+        times.steps.update(network='home' if network == 'home' else 'relayed' if network == 'relayed' else 'away',
+                           startCap=max_bitrate)
+        times.lap('located')
     id = item['Id']
     pictures = {s['Index'] for s in own.get('MediaStreams') or [] if s.get('Type') == 'Subtitle' and not s.get('IsTextSubtitleStream')}
     if burn >= 0 and burn not in pictures:
@@ -2201,6 +2433,7 @@ def play_video(what, id, device, from_start, max_bitrate, burn, audio):
         audio = -1 if audio is None else audio
     # Picture-based subtitles in English or this audio's language are read into text in the background, for next time.
     start_text_subtitles(id, own, picture_only(own, {'eng', language_of(sound_of(own, audio if audio >= 0 else None) or {}).lower()}))
+    times.lap('language')
     # No subtitle chosen (-1) unless a picture-based one is to be burned in: Jellyfin would otherwise pick one the file
     # marks as its default, and burn it in. It takes the choice only with the version named (the item's own ID). Below
     # the Mac's measured speed (max_bitrate), Jellyfin re-encodes to H.264 instead of copying; burning in re-encodes
@@ -2215,38 +2448,320 @@ def play_video(what, id, device, from_start, max_bitrate, burn, audio):
     bitrate = max_bitrate or VIDEO_PROFILE['MaxStreamingBitrate']
     if burn >= 0 and own.get('Bitrate'):
         bitrate = min(bitrate, own['Bitrate'])
+    # Under a cap, the server encodes the stream itself where it can, keeping HDR (away_plan); Jellyfin streams the rest.
+    plan = away_plan(own, audio, max_bitrate) if max_bitrate and burn < 0 and max_bitrate < (own.get('Bitrate') or 0) else None
     info = jellyfin(f'/Items/{id}/PlaybackInfo?userId={user}', {'MediaSourceId': id,
         'DeviceProfile': VIDEO_PROFILE, 'MaxStreamingBitrate': bitrate,
         'EnableDirectPlay': False, 'EnableDirectStream': False, 'EnableTranscoding': True,
         'AllowVideoStreamCopy': True, 'AllowAudioStreamCopy': True, 'SubtitleStreamIndex': chosen,
         **({'AudioStreamIndex': audio} if audio >= 0 else {})}, token=token, device=device)
+    times.lap('info')
     source = next((s for s in info.get('MediaSources') or [] if s.get('TranscodingUrl')), None)
     if not source:
         raise Refused('Jellyfin can’t stream this one.')
     position = 0 if from_start else viewing(item)['position']
-    # The stream's own playlist, not Jellyfin's list of streams: that list marks an HDR picture, and Apple's player
-    # refuses an HDR entry on a Mac without an HDR screen, though it plays the same stream named directly.
-    master = jellyfin(source['TranscodingUrl'], token=token, device=device, raw=True)
-    stream = next((l for l in master.splitlines() if l and not l.startswith('#')), None)
-    if not stream:
-        raise Refused('Jellyfin can’t stream this one.')
     base = f"http://{stream_host()}:{SETTINGS['jellyfin']['streamPort']}"
     folder = base + source['TranscodingUrl'].split('?')[0].rsplit('/', 1)[0] + '/'
+    # The stream's own playlist, not Jellyfin's list of streams: that list marks an HDR picture, and Apple's player
+    # refuses an HDR entry on a Mac without an HDR screen, though it plays the same stream named directly. A phone's
+    # list is read for its subtitles, which stay Jellyfin's when the server encodes the picture.
+    master = jellyfin(source['TranscodingUrl'], token=token, device=device, raw=True) if not plan or from_phone() else ''
+    times.lap('master')
+    if plan:
+        made = start_away(plan, item, own, token, info['PlaySessionId'], position, master, folder)
+        url, listed = made['url'], made.get('master')
+        # The front door starts encoding at the resume point while Jellyfin is told what plays and the rest is read. A
+        # phone's player picks between twins by its screen, and reading the one it picks starts that one instead:
+        # starting both here takes the hardware twice as long (2.5 s against 1.4, measured Dec 11).
+        warming = threading.Thread(target=warm_away, args=(made['local'], -1 if made['twin'] else position, times), daemon=True)
+    else:
+        stream = next((l for l in master.splitlines() if l and not l.startswith('#')), None)
+        if not stream:
+            raise Refused('Jellyfin can’t stream this one.')
+        url = urllib.parse.urljoin(folder, stream)
+        listed = base + source['TranscodingUrl']
+        # While Jellyfin is told what plays and the rest is read, it starts a Mac's stream at the resume point. A phone's
+        # player picks among the streams in `master` by its screen, and Jellyfin keeps one encoding per asker and title
+        # whichever stream it is, so one started here could be handed to another of them: its stream starts as before.
+        warming = threading.Thread(target=warm_stream, args=(url, 0 if from_phone() else position, times), daemon=True)
+    warming.start()
     jellyfin('/Sessions/Playing', {'ItemId': id, 'MediaSourceId': source['Id'], 'PlaySessionId': info['PlaySessionId'],
                                    'PositionTicks': int(position * TICKS), 'PlayMethod': 'Transcode', 'CanSeek': True,
                                    'IsPaused': True}, token=token, device=device)
-    return {**details(what, user, device, token, item, source), 'session': info['PlaySessionId'],
-            'url': urllib.parse.urljoin(folder, stream), 'mime': None,
-            # A phone's: Jellyfin's list of streams, with this device's sign-in in it as `url` has.
-            **({'master': base + source['TranscodingUrl']} if from_phone() else {}),
+    times.lap('playing')
+    shown = details(what, user, device, token, item, source)
+    times.lap('details')
+    warming.join(WARM_WAIT)
+    times.lap('warm')
+    streamed = plan['total'] if plan else min(source.get('Bitrate') or bitrate, bitrate)
+    picture = next(iter(streams(own, 'Video')), {})
+    if plan:
+        words = stream_words(plan['wide'], plan['high'], {'SDR': 'SDR', 'HLG': 'HLG'}.get(plan['kind'], 'HDR10'), plan['total'])
+    elif burn < 0 and not (max_bitrate and max_bitrate < (own.get('Bitrate') or 0)):
+        words = stream_words(picture.get('Width'), picture.get('Height'), picture.get('VideoRangeType'))
+    else:
+        words = stream_words(0, 0, None, streamed)     # Jellyfin's H.264, its size its own.
+    return {**shown, 'session': info['PlaySessionId'],
+            'url': url, 'mime': None,
+            # A phone's: the list of streams, with this device's sign-in in it as `url` has.
+            **({'master': listed} if from_phone() else {}),
             # What streams, and what the file has: a Mac that measured a slow link once can see the original fits now.
-            'bitrate': min(source.get('Bitrate') or bitrate, bitrate), 'sourceBitrate': source.get('Bitrate') or 0,
+            'bitrate': streamed,
+            'sourceBitrate': source.get('Bitrate') or 0,
+            # The cap it streams under (0 for none): Automatic's start (-1) is the server's to pick. What streams, in words.
+            'cap': max_bitrate, 'stream': words,
+            **({'network': 'home' if located['network'] == 'home' else 'away'} if 'network' in located else {}),
             'position': position,
             'audio': [{'title': safe(s.get('DisplayTitle') or s.get('Language') or 'Audio')[:200], 'index': s['Index'],
                        'language': language_of(s)} for s in sounds],
             'audioIndex': audio if audio >= 0 else source.get('DefaultAudioStreamIndex'),
             # The title's original language ("hin"), or "": the apps go by it where the audio has no language.
             'original': original[0] if original else ''}
+
+
+# The longest a play waits for Jellyfin to have the piece at the resume point (warm_stream): more than that and the
+# player is let go to wait for it itself.
+WARM_WAIT = 4
+
+
+class Stopwatch:
+    """How long each step of a play took, in ms, for play-times.log."""
+    def __init__(self):
+        self.began = self.last = time.monotonic()
+        self.steps = {}
+
+    def lap(self, step):
+        now = time.monotonic()
+        self.steps[step] = round((now - self.last) * 1000)
+        self.last = now
+
+
+def note_play_times(times, what, id, max_bitrate):
+    """A line in play-times.log for this play: when, from where, what, and its steps, so a slow start says which step
+    was slow. Kept to the last few hundred plays."""
+    line = json.dumps({'at': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
+                       'caller': caller() or 'mac', 'what': what, 'id': str(id), 'cap': max_bitrate, **dict(times.steps),
+                       'total': round((time.monotonic() - times.began) * 1000)})
+    with contextlib.suppress(OSError):
+        with PLAY_TIMES.open('a') as file:
+            file.write(line + '\n')
+        if PLAY_TIMES.stat().st_size > 150_000:
+            with tempfile.NamedTemporaryFile('w', dir=STATE, delete=False) as file:
+                file.write('\n'.join(PLAY_TIMES.read_text().splitlines()[-400:]) + '\n')
+            os.replace(file.name, PLAY_TIMES)
+
+
+def warm_stream(url, position, times=None):
+    """Asks Jellyfin, from here, for the piece of the stream that holds `position`, so its encoder starts there once.
+    Left alone, Apple's player asks for the stream's opening part first, which starts the encoder at the start, then
+    for the piece at the resume point, which starts it again there: 0.7 to 1.2 s before the picture, against 0.2 s
+    this way (measured Dec 10). Jellyfin keeps one encoding per asker, told apart by the name it asks under among other
+    things, so this asks under the Mac player's name (PLAYER_AGENT); a player asking under another gets one of its
+    own, as before. Best effort: whatever fails here, the player asks for the piece anyway. From the start the player
+    asks in the right order itself. Only for a Mac, which plays `url` itself (stream_video)."""
+    started = time.monotonic()
+    try:
+        if position <= 0:
+            return
+        parts = urllib.parse.urlsplit(url)
+        local = JELLYFIN.rstrip('/') + urllib.parse.urlunsplit(('', '', parts.path, parts.query, ''))
+
+        def get(address):
+            asking = urllib.request.Request(address, headers={'User-Agent': PLAYER_AGENT})
+            with urllib.request.urlopen(asking, timeout=WARM_WAIT) as response:
+                return response.read()
+        starts, pieces, at = [], [], 0.0
+        for line in get(local).decode().splitlines():
+            if line.startswith('#EXTINF:'):
+                starts.append(at)
+                at += float(line[8:].split(',')[0])
+            elif line and not line.startswith('#'):
+                pieces.append(line)
+        piece = max((i for i, start in enumerate(starts) if start <= position), default=None)
+        if piece is not None and piece < len(pieces):
+            get(urllib.parse.urljoin(local, pieces[piece]))
+    except (OSError, ValueError, http.client.HTTPException):
+        if times:
+            times.steps['warmFailed'] = True
+    finally:
+        if times:
+            times.steps['warmed'] = round((time.monotonic() - started) * 1000)
+
+
+# Away from home the server encodes a capped stream itself: Jellyfin re-encodes only to 8-bit and maps HDR to SDR,
+# whatever it is asked. This keeps HDR10 or HLG, in 10-bit HEVC from the Mac's hardware encoder at a constant bitrate
+# under the cap, in 1 s pieces that the front door hands out, encoding ahead of the player and again from wherever it
+# seeks to (frontdoor.py, Away). Jellyfin's ffmpeg reads the original as Jellyfin sends it, as for smaller copies (a
+# LaunchAgent's processes stall reading the drive), seeking in it by range. At a 12 Mbps cap the picture stays 4K, and
+# the busiest scenes come to 12 to 14 Mbps a piece (measured Dec 11 on four 4K HDR films, 4 to 7 times real time).
+AWAY = STATE / 'away'
+AWAY_DOOR = AWAY / 'door.json'     # Written by the front door while it runs: its ports, for the addresses below.
+# Seconds a piece. Apple's player starts once it has a piece or two, so away, where the link is what it waits on, 1 s
+# pieces put the picture on screen in 2.6 s from Play against 3.5 s for 2 s pieces and 5 s for Jellyfin's 3 s (from
+# a Mac away at 20 Mbps, three rounds each, Dec 11); a keyframe each second costs nothing seen (SSIM and PSNR the same
+# to the third decimal at 10 Mbps on Spider-Verse and Sinners).
+PIECE = 1
+# Each picture fits within this size at a cap of at least this many bits a second.
+AWAY_SIZES = ((7_000_000, 3840, 2160), (3_500_000, 1920, 1080), (2_000_000, 1280, 720), (0, 960, 540))
+SOUND_CODECS = {'eac3': 'ec-3', 'ac3': 'ac-3', 'aac': 'mp4a.40.2'}     # As a list of streams names them.
+
+
+def away_door():
+    """The front door's ports and address while one that hands out away streams runs here, else None."""
+    try:
+        door = json.loads(AWAY_DOOR.read_text())
+        os.kill(int(door['pid']), 0)
+        return door if int(door['port']) > 0 and int(door['forwarded']) > 0 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def away_plan(own, audio, cap):
+    """How the server encodes this title's stream under `cap` bits a second, or None to leave it to Jellyfin: a picture
+    the Mac's hardware decodes (H.264 or HEVC, not interlaced), of a kind a 10-bit HEVC copy keeps (KEPT_RANGES), with
+    the front door running. The sound is copied where Apple's player plays it as it is, else E-AC-3 5.1; below 5 Mbps
+    it is AAC stereo, to leave the picture more."""
+    picture = next(iter(streams(own, 'Video')), None)
+    sound = sound_of(own, audio if audio >= 0 else None)
+    if (not FFMPEG or not picture or picture.get('Codec') not in ('hevc', 'h264') or picture.get('IsInterlaced')
+            or picture.get('VideoRangeType', 'SDR') not in KEPT_RANGES or not picture.get('Width')
+            or not picture.get('Height') or not away_door()):
+        return None
+    _, most_wide, most_high = next(size for size in AWAY_SIZES if cap >= size[0])
+    scale = min(1, most_wide / picture['Width'], most_high / picture['Height'])
+    wide, high = round(picture['Width'] * scale / 2) * 2, round(picture['Height'] * scale / 2) * 2
+    kind = KEPT_RANGES[picture.get('VideoRangeType', 'SDR')]
+    deep = (picture.get('BitDepth') or 8) > 8 or kind != 'SDR'
+    if not sound:
+        sound_options, sound_rate, sound_codec = [], 0, None
+    elif cap < 5_000_000:
+        sound_options, sound_rate, sound_codec = ['-codec:a:0', 'aac', '-ac', '2', '-b:a', '160k'], 160_000, 'aac'
+    elif keeps_sound(sound):
+        # Jellyfin's way: the sound before the start is dropped, as the picture starts at a keyframe made there.
+        sound_options = ['-codec:a:0', 'copy', '-bsf:a', 'noise=drop=lt(pts*tb\\,{start})']
+        sound_rate, sound_codec = int(sound.get('BitRate') or 640_000), sound['Codec']
+    else:
+        sound_options, sound_rate, sound_codec = ['-codec:a:0', 'eac3', '-ac', '6', '-b:a', '640k'], 640_000, 'eac3'
+    # The hardware encoder at a constant bitrate keeps each piece near it; asked for an average, a busy piece can come
+    # to half as much again (16.4 Mbps on an 11.2 Mbps target, against 14.2 constant).
+    video = max(int(cap * 0.92) - sound_rate, 400_000)
+    rate = float(picture.get('RealFrameRate') or picture.get('AverageFrameRate') or 24) or 24
+    colours = [option for name, key in (('-color_primaries', 'ColorPrimaries'), ('-color_trc', 'ColorTransfer'),
+                                         ('-colorspace', 'ColorSpace'))
+               if re.fullmatch('[a-z0-9-]{2,20}', str(picture.get(key) or '')) for option in (name, picture[key])]
+    level = 150 if wide * high > 2_228_224 else 123 if wide * high > 983_040 else 93
+    codecs = (f'hvc1.2.4.L{level}.B0' if deep else f'hvc1.1.6.L{level}.B0') + (f',{SOUND_CODECS[sound_codec]}' if sound_codec else '')
+    return {'picture': picture['Index'], 'sound': sound['Index'] if sound else None, 'soundOptions': sound_options,
+            'wide': wide, 'high': high, 'deep': deep, 'kind': kind, 'colours': colours, 'video': video,
+            'total': video + sound_rate, 'rate': rate, 'keyframes': max(round(rate * PIECE), 1), 'codecs': codecs}
+
+
+def start_away(plan, item, own, token, session, position, master, folder):
+    """The folder the front door hands this stream out from (AWAY/<name>, the name being the stream's only key): what to
+    run, with where to start left for the front door, the stream's playlist, and for a phone a list of streams with
+    Jellyfin's subtitles (`master`, its addresses under `folder`). A phone's HDR picture also gets an SDR twin in sdr/,
+    mapped as Jellyfin maps it, for a screen that doesn't show HDR: Apple's player skips an HDR stream there, and
+    refuses one whose list calls it SDR. Its addresses: on the tailnet for the device, and the front door's own for the
+    helper."""
+    door = away_door()
+    if not door:
+        raise Refused(f'{server_name()} stopped streaming. Try again in a minute.')
+    AWAY.mkdir(mode=0o700, exist_ok=True)
+    name = secrets.token_urlsafe(24)
+    place = AWAY / name
+    place.mkdir(mode=0o700)
+    duration = max((item.get('RunTimeTicks') or 0) / TICKS, PIECE / 2)
+    count = max(int((duration - 0.001) // PIECE) + 1, 1)
+    source = f"{JELLYFIN.rstrip('/')}/Videos/{item['Id']}/stream?static=true&mediaSourceId={own['Id']}&ApiKey={token}"
+
+    def command(into, picture):
+        return [FFMPEG, '-hide_banner', '-loglevel', 'warning', '-nostats', '-nostdin',
+                '-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '4',
+                '-analyzeduration', '200M', '-probesize', '1G', '-ss', '{start}',
+                '-init_hw_device', 'videotoolbox=vt', '-hwaccel', 'videotoolbox', '-hwaccel_output_format', 'videotoolbox_vld',
+                '-noautorotate', '-i', source, '-noautoscale', '-map_metadata', '-1', '-map_chapters', '-1', '-threads', '0',
+                '-map', f"0:{plan['picture']}", *(['-map', f"0:{plan['sound']}"] if plan['sound'] is not None else []),
+                '-codec:v:0', 'hevc_videotoolbox', '-tag:v:0', 'hvc1', '-prio_speed', '1', '-constant_bit_rate', '1',
+                '-b:v', str(plan['video']), '-qmin', '-1', '-qmax', '-1', *picture, '-force_key_frames:0',
+                f'expr:gte(t,n_forced*{PIECE})', '-g:v:0', str(plan['keyframes']), '-keyint_min:v:0', str(plan['keyframes']),
+                *plan['soundOptions'], '-copyts', '-avoid_negative_ts', 'disabled', '-max_muxing_queue_size', '2048',
+                '-f', 'hls', '-max_delay', '5000000', '-hls_time', str(PIECE), '-hls_segment_type', 'fmp4',
+                '-hls_fmp4_init_filename', 'init.mp4', '-start_number', '{piece}', '-hls_segment_filename', str(into / '%d.mp4'),
+                '-hls_playlist_type', 'vod', '-hls_list_size', '0', '-hls_flags', 'temp_file',
+                '-hls_segment_options', 'movflags=+frag_discont+skip_sidx', '-y', str(into / 'encoder.m3u8')]
+    size = f"scale_vt=w={plan['wide']}:h={plan['high']}"
+    commands = {'main': command(place, ['-profile:v:0', 'main10' if plan['deep'] else 'main',
+                                        '-vf', f"{size}:format={'p010' if plan['deep'] else 'nv12'}", *plan['colours']])}
+    if plan['kind'] != 'SDR' and master:
+        (place / 'sdr').mkdir(mode=0o700)
+        # Tagging the colours too would have ffmpeg add a software conversion it can't link to the hardware's frames.
+        commands['sdr'] = command(place / 'sdr', ['-profile:v:0', 'main', '-vf', f'{size}:format=nv12:color_matrix=bt709:'
+                                                  'color_primaries=bt709:color_transfer=bt709'])
+    last = duration - (count - 1) * PIECE
+    playlist = ['#EXTM3U', '#EXT-X-PLAYLIST-TYPE:VOD', '#EXT-X-VERSION:7', f'#EXT-X-TARGETDURATION:{PIECE}',
+                '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-INDEPENDENT-SEGMENTS', '#EXT-X-MAP:URI="init.mp4"']
+    for piece in range(count):
+        playlist += [f'#EXTINF:{PIECE if piece < count - 1 else last:.6f},', f'{piece}.mp4']
+    for variant in commands:
+        (place / ('sdr' if variant == 'sdr' else '') / 'main.m3u8').write_text('\n'.join(playlist + ['#EXT-X-ENDLIST']) + '\n')
+    host = str(door.get('host') or '') or stream_host().strip('[]')
+    address = f"http://{f'[{host}]' if ':' in host else host}:{door['forwarded']}/away/{name}/"
+    if master:
+        (place / 'master.m3u8').write_text(away_master(master, folder, plan, address))
+    save_private(place / 'session.json', {'commands': commands, 'pieces': count, 'start': int(position // PIECE),
+                                          'session': session, 'cap': plan['total'], 'made': time.time()})
+    return {'url': address + 'main.m3u8', 'local': f"http://127.0.0.1:{door['port']}/away/{name}/",
+            'twin': 'sdr' in commands, **({'master': address + 'master.m3u8'} if master else {})}
+
+
+def away_master(master, folder, plan, address):
+    """Jellyfin's list of streams for a phone with this stream in place of Jellyfin's, and its SDR twin after it: its
+    subtitles stay, at their addresses in Jellyfin made whole, as the phone's player draws them from this list."""
+    lines, group = ['#EXTM3U'], None
+    for line in master.splitlines():
+        if line.startswith('#EXT-X-MEDIA:'):
+            lines.append(re.sub(r'URI="([^"]+)"', lambda found: f'URI="{urllib.parse.urljoin(folder, found.group(1))}"', line))
+        elif line.startswith('#EXT-X-STREAM-INF:') and group is None:
+            found = re.search(r'SUBTITLES="([^"]+)"', line)
+            group = found.group(1) if found else ''
+    shared = (f"BANDWIDTH={plan['total']},AVERAGE-BANDWIDTH={plan['total']},RESOLUTION={plan['wide']}x{plan['high']},"
+              f"FRAME-RATE={plan['rate']:.3f}" + (f',SUBTITLES="{group}"' if group else ''))
+    sound = plan['codecs'].partition(',')[2]
+    level = plan['codecs'].split('.')[3]
+    if plan['kind'] != 'SDR':
+        lines += [f'#EXT-X-STREAM-INF:{shared},CODECS="{plan["codecs"]}",VIDEO-RANGE={"HLG" if plan["kind"] == "HLG" else "PQ"}',
+                  address + 'main.m3u8']
+        lines += [f'#EXT-X-STREAM-INF:{shared},CODECS="hvc1.1.6.{level}.B0{"," + sound if sound else ""}",VIDEO-RANGE=SDR',
+                  address + 'sdr/main.m3u8']
+    else:
+        lines += [f'#EXT-X-STREAM-INF:{shared},CODECS="{plan["codecs"]}",VIDEO-RANGE=SDR', address + 'main.m3u8']
+    return '\n'.join(lines) + '\n'
+
+
+def warm_away(local, position, times=None):
+    """Has the front door start encoding at the piece that holds `position` (none if below 0) and waits for it, at most
+    WARM_WAIT: the player asks for that piece first. Best effort, as warm_stream."""
+    started = time.monotonic()
+    try:
+        if position >= 0:
+            asking = urllib.request.Request(f'{local}{int(position // PIECE)}.mp4', method='HEAD')
+            with urllib.request.urlopen(asking, timeout=WARM_WAIT):
+                pass
+    except (OSError, ValueError, http.client.HTTPException):
+        if times:
+            times.steps['warmFailed'] = True
+    finally:
+        if times:
+            times.steps['warmed'] = round((time.monotonic() - started) * 1000)
+
+
+def stop_away(session):
+    """Tells the front door that the stream played under this Jellyfin session ended, so it stops encoding it now."""
+    with contextlib.suppress(OSError):
+        for place in AWAY.iterdir():
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                if json.loads((place / 'session.json').read_text()).get('session') == session:
+                    (place / 'stopped').touch()
 
 
 def details(what, user, device, token, item, source):
@@ -3356,6 +3871,7 @@ def played(what, id, session, source, position, listened, paused, done, device):
               'IsPaused': paused, 'PlayMethod': 'Transcode', 'CanSeek': True}, token=token, device=device)
     if done:
         drop_copies('browse')     # Because You Watched.
+        stop_away(session)
     return {}
 
 
@@ -7074,17 +7590,36 @@ CODE_TRIES = 5
 JOIN_SECONDS = 300
 JOIN_MOST = 5
 JOIN_WAIT = 25     # Seconds /join/<id> waits for an answer before saying it is still waiting.
+REMOVED_DAYS = 30     # How long a removed key's device is told who removed it.
+
+
+def asked_over_ssh():
+    """What the front door asked for over its own ssh key, which sshd passes on as SSH_ORIGINAL_COMMAND: 'caller=mac'
+    for a Mac's call, then 'device=<id>' for the device whose key the call came with. ('mac' or '', the ID or ''); any
+    other command asks for nothing."""
+    found = re.fullmatch('(caller=mac)?(?: ?device=([0-9a-f]{8}))?', os.environ.get('SSH_ORIGINAL_COMMAND', ''))
+    return ('mac' if found.group(1) else '', found.group(2) or '') if found else ('', '')
 
 
 def caller():
     """Who is asking: 'phone' or 'mac' through the front door, else '' (a Mac with its own ssh key, or this Mac).
     The front door's own ssh key is tied to MEDIA_MANAGER_CALLER=phone in authorized_keys, which a Mac's call can't
-    change, so for a Mac's key the front door asks for the command 'caller=mac', which sshd passes on as
-    SSH_ORIGINAL_COMMAND. Only the front door has that key, from 127.0.0.1 alone."""
+    change, so for a Mac's key the front door asks for the command 'caller=mac' (asked_over_ssh). Only the front door
+    has that key, from 127.0.0.1 alone."""
     kind = os.environ.get('MEDIA_MANAGER_CALLER', '')
-    if kind == 'phone' and os.environ.get('SSH_ORIGINAL_COMMAND') == 'caller=mac':
+    if kind == 'phone' and asked_over_ssh()[0]:
         return 'mac'
     return kind
+
+
+def acted_by():
+    """Who made a change, as the other devices name them: the connected device the front door says called
+    (MEDIA_MANAGER_DEVICE, or device=<id> over its ssh key), or this server when made here. None for a Mac with its own
+    ssh key, which isn't listed."""
+    if caller():
+        id = asked_over_ssh()[1] or os.environ.get('MEDIA_MANAGER_DEVICE', '')
+        return next((d.get('name') for d in known_devices() if id and d.get('id') == id), None)
+    return None if os.environ.get('SSH_CONNECTION') else server_name()
 
 
 def from_phone():
@@ -7200,7 +7735,7 @@ def join(name, model, kind, address):
     now = int(time.time())
     with joining_file() as state:
         state['requests'] = [r for r in state['requests'] if r['address'] != address]
-        if len(state['requests']) >= JOIN_MOST:
+        if sum(r['state'] == 'waiting' for r in state['requests']) >= JOIN_MOST:     # Not those answered.
             raise Refused('Too many devices are asking to connect. Try again in a few minutes.')
         taken = {r['id'] for r in state['requests']} | {d.get('id') for d in known} | {'server'}
         id = next(i for i in iter(lambda: secrets.token_hex(4), None) if i not in taken)
@@ -7223,7 +7758,7 @@ def join_wait(id):
                 return {'state': 'expired'}
             if request['state'] == 'denied':
                 state['requests'].remove(request)
-                return {'state': 'denied'}
+                return {'state': 'denied', **({'by': request['by']} if request.get('by') else {})}
             if request['state'] == 'allowed':
                 key = secrets.token_urlsafe(32)
                 with phones_file() as devices:     # Always the joining lock first, then the phones one.
@@ -7250,6 +7785,8 @@ def answer_request(id, answer):
             raise Refused('That device already has an answer, or it stopped asking.')
         request['state'] = answer
         request['expires'] = max(request['expires'], int(time.time()) + 60)     # Time for it to collect the answer.
+        if answer == 'denied' and (by := acted_by()):
+            request['by'] = by     # For the device's "<device> didn't allow this iPhone."
         return {'joining': asking(state['requests'])}
 
 
@@ -7280,15 +7817,28 @@ def devices():
     return {'devices': rows}
 
 
+def take_away(state, id):
+    """Takes a device out of phones.json, keeping its key's hash with who removed it for 30 days, for the front door's
+    refusal of that key ("removed"). Whether it was there."""
+    gone = next((d for d in state['phones'] if d['id'] == id), None)
+    if gone is None:
+        return False
+    state['phones'].remove(gone)
+    now = int(time.time())
+    removed = {k: v for k, v in (state.get('removed') or {}).items() if now - v.get('at', 0) < REMOVED_DAYS * 86400}
+    if by := acted_by():
+        removed[gone['key']] = {'by': by, 'at': now}
+    state['removed'] = removed
+    return True
+
+
 def remove_device(id):
     """Takes a device's key away, so its next call is refused. The server itself always stays."""
     if id == 'server':
         raise Refused(f'{server_name()} itself can’t be removed.')
     with phones_file() as state:
-        kept = [d for d in state['phones'] if d['id'] != id]
-        if len(kept) == len(state['phones']):
+        if not take_away(state, id):
             raise Refused('That device was already removed.')
-        state['phones'] = kept
     return devices()
 
 
@@ -7370,6 +7920,29 @@ def pairing_code():
             'link': 'mediamanager://pair?' + urllib.parse.urlencode({'server': address, 'code': shown})}
 
 
+def pair_mac(name, model):
+    """A Mac that calls over ssh with its own key gets a front door key too, as Connect would give it, so its calls go
+    over HTTP to the helper kept loaded there: a call over ssh takes about 0.7 s before the helper starts, one through
+    the front door a few hundredths. Only over ssh (or on this Mac): ssh already says it's the owner's. A Mac paired
+    this way before, by the same name, gets a new key in place of its old one."""
+    if caller() or not os.environ.get('SSH_CONNECTION'):
+        raise Refused('Only a Mac connected over ssh pairs itself.')
+    address = front_door().get('ipAddress')
+    if not address:
+        raise Refused(f'The front door isn’t installed on {server_name()}.')
+    key = secrets.token_urlsafe(32)
+    with phones_file() as state:
+        before = next((d for d in state['phones'] if d.get('kind') == 'mac' and d.get('via') == 'ssh'
+                       and d.get('name') == name.strip()), None)
+        taken = {d.get('id') for d in state['phones']} | {'server'}
+        id = before['id'] if before else next(i for i in iter(lambda: secrets.token_hex(4), None) if i not in taken)
+        state['phones'] = [d for d in state['phones'] if d is not before]
+        state['phones'].append({'id': id, 'name': name.strip(), 'key': a_hash_of(key), 'added': int(time.time()),
+                                'kind': 'mac', 'model': model.strip(), 'via': 'ssh'})
+    return {'server': address, 'key': key, 'id': id, 'name': name.strip(), 'serverName': server_name(),
+            'owner': str(front_door().get('login') or '')}
+
+
 def phones():
     """As older Mac builds list them."""
     if from_phone():
@@ -7381,10 +7954,8 @@ def unpair(id):
     if from_phone():
         raise Refused('Phones are removed on a Mac.')
     with phones_file() as state:
-        kept = [p for p in state['phones'] if p['id'] != id]
-        if len(kept) == len(state['phones']):
+        if not take_away(state, id):
             raise Refused('That phone was already removed.')
-        state['phones'] = kept
     return phones()
 
 
@@ -7888,7 +8459,8 @@ ACTIONS = {
     'movieLogo': (movie_logo, {'tmdb': whole(1, 2**31)}),
     'episodeStill': (episode_still, {'id': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None}),
     'play': (play, {'what': one_of('movie', 'episode', 'book'), 'id': a_playable, 'device': text(200),
-                    'fromStart': lambda v: type(v) is bool, 'maxBitrate': lambda v: v == 0 or whole(1_000_000, 400_000_000)(v),
+                    'fromStart': lambda v: type(v) is bool,
+                    'maxBitrate': lambda v: v in (0, -1) or whole(1_000_000, 400_000_000)(v),
                     'burn': lambda v: v == -1 or whole(0, 10_000)(v), 'audio': lambda v: v == -1 or whole(0, 10_000)(v)}),
     'save': (save, {'what': one_of('movie', 'episode'), 'id': a_playable, 'device': text(200),
                     'language': lambda v: isinstance(v, str) and re.fullmatch('[A-Za-z-]{0,12}', v) is not None}),
@@ -7913,6 +8485,7 @@ ACTIONS = {
     'thumbnails': (thumbnails, {'id': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None,
                                 'source': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None,
                                 'width': whole(1, 1920), 'sheet': whole(0, 10_000)}),
+    'link': (link, {'speed': number(100_000, 10_000_000_000)}),
     'played': (played, {'what': one_of('movie', 'episode', 'book'), 'id': a_playable, 'session': a_session,
                         'source': lambda v: v == '' or (isinstance(v, str) and AN_ID.fullmatch(v) is not None),
                         'position': number(0, 10**6), 'listened': number(0, 10**5),
@@ -7925,6 +8498,8 @@ ACTIONS = {
     'deletePlan': (delete_plan, DELETE),
     'delete': (delete, {**DELETE, 'digest': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None}),
     'pairingCode': (pairing_code, {}),
+    'pairMac': (pair_mac, {'name': lambda v: isinstance(v, str) and 0 < len(v.strip()) <= 60 and v.isprintable(),
+                           'model': lambda v: isinstance(v, str) and len(v) <= 60 and v.isprintable()}),
     'phones': (phones, {}),
     'unpair': (unpair, {'id': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{8}', v) is not None}),
     # Joining, from any connected device. Seerr's requests and qBittorrent's remove have the plain names.
@@ -7981,7 +8556,105 @@ def answer(raw):
     return run(**message) or {}
 
 
+def reply_to(raw):
+    """A request's reply, as one line of JSON, and the file after it for a Stream (a download)."""
+    data = None
+    try:
+        if len(raw) > 200_000:
+            raise Refused('The request is too large.')
+        data = answer(raw)
+        reply = {'ok': True, 'data': data.reply if isinstance(data, Stream) else data}
+    except Refused as error:
+        reply = {'ok': False, 'message': str(error)}
+    except Exception:     # Raw errors can contain links or keys.
+        reply = {'ok': False, 'message': f'A service on {server_name()} did not answer. If you were changing something, check it before trying again.'}
+    return json.dumps(reply, ensure_ascii=False, allow_nan=False), data if reply['ok'] and isinstance(data, Stream) else None
+
+
+# helper.py --serve <socket>: the helper kept loaded, for the front door. Each call otherwise starts Python and reads
+# this whole file again, a fifth of a second before the call itself does anything. This reads it once, then forks a
+# copy of itself for each call that comes to the socket, which answers that call alone and ends, so no call sees
+# another's state. Each connection: one line of JSON saying who asks ({"caller": "phone" or "mac", "peer": tailnet
+# address, "streamHost": the server's, "device": the calling device's ID}), then the request; the copy says "+" once it has the call, then the reply's
+# line. A connection that gets no "+" was never run, so the front door runs that call the usual way: so it does while
+# this restarts, after this file or settings.json changed (it ends at the next call; the front door starts it again).
+# Downloads still run the usual way, as their file follows the reply.
+SERVE_CALLERS = ('phone', 'mac')
+
+
+def serve(path):
+    watched = [Path(__file__).resolve(), STATE / 'settings.json']
+    mtimes = [w.stat().st_mtime_ns for w in watched]
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)
+    try:
+        listener.bind(path)
+    finally:
+        os.umask(old)
+    listener.listen(64)
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)     # Each copy is reaped by the system once it ends.
+    print('ready', flush=True)
+    while True:
+        try:
+            connection, _ = listener.accept()
+        except InterruptedError:
+            continue
+        if [w.stat().st_mtime_ns if w.exists() else 0 for w in watched] != mtimes:
+            connection.close()
+            listener.close()
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+            return
+        if os.fork() == 0:
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)     # Its own subprocesses are waited for, as usual.
+            listener.close()
+            try:
+                serve_one(connection)
+            finally:
+                os._exit(0)
+        connection.close()
+
+
+def serve_one(connection):
+    connection.sendall(b'+')
+    connection.settimeout(60)
+    received = bytearray()
+    while len(received) <= 210_000 and (chunk := connection.recv(65536)):
+        received += chunk
+    head, _, raw = bytes(received).partition(b'\n')
+    try:
+        who = json.loads(head)
+        kind, peer, host = who['caller'], str(who.get('peer') or ''), str(who.get('streamHost') or '')
+        if kind not in SERVE_CALLERS:
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        connection.sendall(json.dumps({'ok': False, 'message': 'The request could not be read.'}).encode() + b'\n')
+        return
+    for name in ('SSH_CONNECTION', 'SSH_ORIGINAL_COMMAND', 'MEDIA_MANAGER_PEER', 'MEDIA_MANAGER_STREAM_HOST',
+                 'MEDIA_MANAGER_DEVICE'):
+        os.environ.pop(name, None)
+    os.environ['MEDIA_MANAGER_CALLER'] = kind
+    if device := str(who.get('device') or ''):
+        os.environ['MEDIA_MANAGER_DEVICE'] = device
+    if peer:
+        os.environ['MEDIA_MANAGER_PEER'] = peer
+    if host:
+        os.environ['MEDIA_MANAGER_STREAM_HOST'] = host
+    connection.settimeout(None)
+    line, _ = reply_to(raw)     # A download's request isn't sent here; were it, only its reply would come.
+    connection.sendall(line.encode() + b'\n')
+    connection.shutdown(socket.SHUT_WR)
+
+
 def main():
+    if sys.argv[1:2] == ['--serve'] and len(sys.argv) == 3:
+        serve(sys.argv[2])
+        return
+    if sys.argv[1:2] == ['--hold-uploads'] and sys.argv[2:] in (['on'], ['off']):     # The front door, for away streams.
+        hold_uploads(sys.argv[2] == 'on')
+        return
     if sys.argv[1:2] == ['--vpn-worker'] and len(sys.argv) in (3, 4):
         vpn_worker(*sys.argv[2:])
         return
@@ -8061,18 +8734,9 @@ def main():
             reply = {'ok': False, 'message': 'The request could not be read.'}
         print(json.dumps(reply, ensure_ascii=False), flush=True)
         return
-    try:
-        raw = sys.stdin.buffer.read(200_001)
-        if len(raw) > 200_000:
-            raise Refused('The request is too large.')
-        data = answer(raw)
-        reply = {'ok': True, 'data': data.reply if isinstance(data, Stream) else data}
-    except Refused as error:
-        reply = {'ok': False, 'message': str(error)}
-    except Exception:     # Raw errors can contain links or keys.
-        reply = {'ok': False, 'message': f'A service on {server_name()} did not answer. If you were changing something, check it before trying again.'}
-    print(json.dumps(reply, ensure_ascii=False, allow_nan=False), flush=True)
-    if reply['ok'] and isinstance(data, Stream):
+    line, data = reply_to(sys.stdin.buffer.read(200_001))
+    print(line, flush=True)
+    if data:
         # The Mac going away closes standard output or hangs up; the app stopping it locally sends SIGTERM. Each
         # still tells Jellyfin to stop encoding.
         for one in (signal.SIGHUP, signal.SIGTERM):

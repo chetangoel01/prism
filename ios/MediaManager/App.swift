@@ -101,7 +101,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     var isWelcoming = Preview.word("welcome") != nil
 
     /// Names servers said nearby, for Connect before they answer.
-    private var heard: [URL: String] = [:]
+    var heard: [URL: String] = [:]
 
     nonisolated static var last: Last? {
         get { UserDefaults.standard.data(forKey: "lastServer").flatMap { try? JSONDecoder().decode(Last.self, from: $0) } }
@@ -109,14 +109,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     /// The name Connect uses for a server before it answers: as it said nearby, or the last one's. Nothing for an
-    /// address typed or scanned: Connect then says "your server".
+    /// address typed or scanned: Connect then says its address.
     func name(of server: URL) -> String? {
         heard[server] ?? (Self.last?.server == server ? Self.last?.name : nil)
-    }
-
-    func pick(_ server: URL, name: String) {
-        heard[server] = name
-        self.server = server
     }
 
     func paired(welcome: Bool = false) {
@@ -133,10 +128,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         pairing = nil
     }
 
-    /// The server refused this phone's key: another device removed it.
-    func removed() {
+    /// The server refused this phone's key: another device removed it (`by`, when the server knows).
+    func removed(by: String? = nil) {
         guard pairing != nil else { return }
-        notice = "\(Helper.serverName) removed this \(Helper.device)."
+        notice = by.map { "\($0) removed this \(Helper.device)." } ?? "This \(Helper.device) was removed from \(Helper.serverName)."
         forget()
     }
 
@@ -175,8 +170,6 @@ struct AppTabs: View {
     @State private var store = Store.shared
     @State private var player = Player.shared
     @State private var downloads = Downloaded.shared
-    /// A device asking to connect, as the downloads poll found it.
-    @State private var allowing: JoinRequest?
 
     init() {
         // Every screen's answers in one reply, asked for before the screens' own calls, which wait for it.
@@ -189,15 +182,7 @@ struct AppTabs: View {
             if UIDevice.current.userInterfaceIdiom == .pad, sizeClass == .regular { PadTabs() } else { MainTabs() }
         }
         .environment(store)
-        .sheet(item: $allowing, onDismiss: showNextRequest) { request in
-            AllowSheet(request: request) { allow in
-                allowing = nil
-                Task { await store.answer(request, allow: allow) }
-            }
-        }
-        .onChange(of: store.joinRequest, initial: true) { showNextRequest() }
-        // Answered on another device, or it stopped asking.
-        .onChange(of: store.joining) { if let allowing, !store.joining.contains(allowing) { self.allowing = nil } }
+        .modifier(AllowsRequests())
         .task { await Helper.refreshServer() }
         .alert("Couldn’t Do That", isPresented: Binding(get: { store.alert != nil }, set: { if !$0 { store.alert = nil } })) {
             Button("OK") {}
@@ -220,9 +205,35 @@ struct AppTabs: View {
         .task { await Preview.play(store) }
     }
 
+}
+
+/// A device asking to connect, as the downloads poll found it: the Allow sheet, from the top-most screen that shows it,
+/// the tabs or Settings over them, as a sheet presented from the tabs would close Settings.
+struct AllowsRequests: ViewModifier {
+    @State private var store = Store.shared
+    @State private var allowing: JoinRequest?
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $allowing, onDismiss: showNext) { request in
+                AllowSheet(request: request) { allow in
+                    allowing = nil
+                    Task { await store.answer(request, allow: allow) }
+                }
+            }
+            .onChange(of: store.joinRequest, initial: true) { showNext() }
+            // Answered on another device, or it stopped asking.
+            .onChange(of: store.joining) { if let allowing, !store.joining.contains(allowing) { self.allowing = nil } }
+            // Settings closed over the tabs, which show what came meanwhile.
+            .onChange(of: store.askers) { showNext() }
+            .onAppear { store.askers.append(id) }
+            .onDisappear { store.askers.removeAll { $0 == id } }
+    }
+
     /// One request at a time. Dismissed, it is left for another device to answer.
-    private func showNextRequest() {
-        guard allowing == nil, let next = store.joinRequest else { return }
+    private func showNext() {
+        guard allowing == nil, store.askers.last == id, let next = store.joinRequest else { return }
         store.showing(next)
         allowing = next
     }

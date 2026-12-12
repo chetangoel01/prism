@@ -53,11 +53,20 @@ struct MenuBarMenu: View {
         if setup.isGoing {
             let percent = setup.progress.map { ": " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? ""
             Text("Setting up \(setup.name ?? "this Mac")" + percent)
-            Button("Show Setup") {
-                openWindow(id: "setup")
-                NSApp.activate()
-            }
+            Button("Show Setup", action: showSetup)
             if setup.mode == "app" { Button("Stop Setup") { setup.stop() }.disabled(!setup.canStop) }
+            Divider()
+        } else if setup.isUnfinished {
+            // Until setup is ready: it stopped, failed or was cut off, on a Mac with no server yet.
+            Text(setup.ending == .failed ? "Setup didn’t finish" : "Setup stopped")
+            if setup.mode == "app" {
+                Button(setup.ending == .failed ? "Try Again" : "Carry On") {
+                    Task {
+                        do { try await setup.carryOn() } catch { showSetup() }
+                    }
+                }
+            }
+            Button("Show Setup", action: showSetup)
             Divider()
         }
         // A device asking to connect, first: it waits five minutes at most.
@@ -81,7 +90,7 @@ struct MenuBarMenu: View {
             Divider()
         }
         if let failure = store.server == .dockerDown ? store.server.title : store.failure {
-            Text(failure)
+            if !setup.isUnfinished { Text(failure) }     // No server yet, while setup makes this Mac one.
         } else if let list = store.list {
             let listed = Self.listed(list), here = Downloaded.shared.waiting.first
             ForEach(list.warnings, id: \.self) { Text($0) }
@@ -157,6 +166,11 @@ struct MenuBarMenu: View {
     private static func queueOrder(_ a: Download, _ b: Download) -> Bool {
         let (x, y) = (a.queuePosition == 0 ? Int.max : a.queuePosition, b.queuePosition == 0 ? Int.max : b.queuePosition)
         return (x, b.added, a.hash) < (y, a.added, b.hash)
+    }
+
+    private func showSetup() {
+        openWindow(id: "setup")
+        NSApp.activate()
     }
 
     private func show(_ wanted: ContentView.Section) {

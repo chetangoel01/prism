@@ -216,6 +216,12 @@ nonisolated struct Playback: Codable {
     let mime: String?
     /// Bits a second: what streams, and what the file has. Nil for a book.
     let bitrate, sourceBitrate: Int?
+    /// The cap it streams under (0 for none): Automatic asks with -1 and the server picks where it starts, by where this
+    /// device is. What streams, in words ("4K HDR · 11 Mbps"), and whether the device is on the server's network
+    /// ("home") or "away". Nil from a helper older than Dec 11, and for a book or a download.
+    var cap: Int? = nil
+    var stream: String? = nil
+    var network: String? = nil
     let position, duration: Double
     /// The episode after this one in its show.
     struct Next: Codable, Hashable {

@@ -308,7 +308,7 @@ private struct VideoOverlay: View {
                     Picker("Quality", selection: Binding(get: { player.quality }, set: { quality in
                         Task { await player.choose(quality) }
                     })) {
-                        ForEach(Player.Quality.allCases) { Text($0.name).tag($0) }
+                        ForEach(Player.Quality.allCases) { Text($0 == .automatic ? player.automaticName : $0.name).tag($0) }
                     }
                     .pickerStyle(.menu)
                 }

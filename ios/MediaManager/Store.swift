@@ -37,6 +37,8 @@ import SwiftUI
     /// Devices asking to connect, and those this one has already shown: answered, or left for another device to.
     private(set) var joining: [JoinRequest] = []
     private var shownRequests: Set<String> = []
+    /// The screens that can show the Allow sheet, the top-most last (AllowsRequests).
+    var askers: [UUID] = []
 
     /// The next request to show. Five minutes old is too old: a reply kept from before can carry one long gone.
     var joinRequest: JoinRequest? { joining.first { $0.isCurrent && !shownRequests.contains($0.id) } }

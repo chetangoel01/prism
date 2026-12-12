@@ -20,6 +20,8 @@ nonisolated enum Helper {
         var errorDescription: String? {
             switch self {
             case .refused(let message), .otherAccount(let message): message
+            // A Mac with no server yet (not connected, not set up) has nothing to name.
+            case .noAnswer where knownServer == nil, .notPaired where knownServer == nil: "This Mac isn’t connected to a server."
             case .noAnswer: "\(serverName) is not answering."
             case .missing: "The helper is not installed on \(serverName)."
             case .notPaired: "This Mac isn’t connected to \(serverName)."
@@ -28,10 +30,12 @@ nonisolated enum Helper {
     }
 
     /// The server's name in what the app says: as it said when this Mac connected, else the ssh host, which is its
-    /// name, or this Mac's own when it is the server.
-    static var serverName: String {
-        pairing?.serverName ?? route.map { $0.host ?? (SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "this Mac") }
-            ?? "your server"
+    /// name, or this Mac's own when it is the server. A Mac with neither shows Connect, which names the servers it
+    /// finds, and its failures say it has no server.
+    static var serverName: String { knownServer ?? "the server" }
+    private static var knownServer: String? {
+        pairing.map { $0.serverName ?? $0.server.host() ?? "the server" }
+            ?? route.map { $0.host ?? (SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "this Mac") }
     }
     static let device = "Mac", kind = "mac"
 
@@ -58,6 +62,9 @@ nonisolated enum Helper {
     }
     static var isLocal: Bool { route.map { $0.host == nil } ?? false }
     static var usesFrontDoor: Bool { !isLocal && pairing != nil }
+    /// This Mac reaches the server over ssh with its own key (not the tests' stand-in): it pairs itself with the front
+    /// door (Connection.pairOverSSH), and its ssh stays for when the front door doesn't answer.
+    static var hasSSH: Bool { route?.host != nil && ProcessInfo.processInfo.environment["MEDIA_MANAGER_SSH"] == nil }
 
     private static let saved = OSAllocatedUnfairLock<Pairing?>(initialState: Keychain.read())
     static var pairing: Pairing? { saved.withLock { $0 } }
@@ -148,7 +155,15 @@ nonisolated enum Helper {
 
     /// The ping goes over the front door on a connection of its own (FrontDoor.swift, `pingSession`).
     static func send(_ body: Data, timeout: TimeInterval, ping: Bool = false) async throws -> Data {
-        if usesFrontDoor { return try await fetch(try callRequest(body, timeout: timeout), on: ping ? pingSession : session) }
+        if usesFrontDoor {
+            do {
+                return try await fetch(try callRequest(body, timeout: timeout), on: ping ? pingSession : session)
+            } catch Failure.noAnswer where hasSSH {
+                // The front door didn't answer: this Mac's own ssh may still reach the server.
+            } catch Failure.notPaired where hasSSH {
+                // Its key was removed (Connection.removed): ssh goes on, and it pairs again at the next launch.
+            }
+        }
         let (executable, arguments) = try command()
         let (output, status) = try await run(executable, arguments, input: body, timeout: timeout)
         if status == 126 || status == 127 { throw Failure.missing }

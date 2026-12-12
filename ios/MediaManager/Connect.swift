@@ -26,21 +26,28 @@ struct ConnectFlow: View {
         Preview.word("scan") != nil || DataScannerViewController.isSupported && DataScannerViewController.isAvailable
     }
 
+    /// Find, with the server picked pushed over it: back is the system's own, and going back forgets the notice.
+    private var path: Binding<[URL]> {
+        Binding(get: { connection.server.map { [$0] } ?? [] }, set: { path in
+            if path.isEmpty { connection.notice = nil }
+            connection.server = path.last
+        })
+    }
+
     var body: some View {
-        Group {
-            if let waiting {
-                WaitingScreen(waiting: waiting, useCode: useCode) { self.waiting = nil }
-            } else if let server = connection.server {
-                ConnectScreen(server: server, useCode: useCode) { waiting = $0 } back: {
-                    connection.server = nil
-                    connection.notice = nil
+        NavigationStack(path: path) {
+            FindScreen(scan: canScan ? { isScanning = true } : nil) { isAddressing = true }
+                .navigationDestination(for: URL.self) { server in
+                    Group {
+                        if let waiting, waiting.server == server {
+                            WaitingScreen(waiting: waiting, useCode: useCode) { self.waiting = nil }
+                        } else {
+                            ConnectScreen(server: server, useCode: useCode) { waiting = $0 }
+                        }
+                    }
+                    .animation(.smooth, value: waiting?.asking)
                 }
-            } else {
-                FindScreen(scan: canScan ? { isScanning = true } : nil) { isAddressing = true }
-            }
         }
-        .animation(.smooth, value: waiting?.asking)
-        .animation(.smooth, value: connection.server)
         .overlay {
             if isPairing {
                 ProgressView().controlSize(.large)
@@ -54,7 +61,7 @@ struct ConnectFlow: View {
             Text(failure ?? "")
         }
         .sheet(isPresented: $isTyping) {
-            EnterCode(name: $name) { server, code in pair(server, code) }
+            EnterCode(name: $name, server: connection.server) { server, code in pair(server, code) }
         }
         .sheet(isPresented: $isAddressing) {
             EnterAddress { connection.server = $0 }
@@ -104,31 +111,69 @@ private struct FindScreen: View {
     /// Nil where the camera can't read codes.
     let scan: (() -> Void)?
     let enterAddress: () -> Void
+    @Environment(\.dynamicTypeSize) private var size
     @State private var nearby = Nearby()
 
     var body: some View {
-        OnboardingPage {
-            Header(subtitle: "Watch, download and request from your own media server.")
-            if !nearby.servers.isEmpty {
-                NearbyList(servers: nearby.servers) { Connection.shared.pick($0.url, name: $0.name) }.padding(.top, 28)
+        List {
+            Section {
+                Header(subtitle: "Watch, download and request from your own media server.")
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
             }
-            // The server can only be a Mac or a Linux computer, so the phone points there. README's own address, which
-            // local/scan.sh allows.
-            Text("No server yet? Prism on a Mac sets one up, or [one line in Terminal](https://github.com/chetangoel01/prism/blob/main/README.md#a-server-of-your-own) on a Mac or a Linux computer.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
-                .padding(.top, 20)
-        } actions: {
-            if let scan {
-                Button(action: scan) { Label("Scan Code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity) }
-                    .buttonStyle(.glassProminent)
-                Button("Enter Address", action: enterAddress).buttonStyle(.borderless)
-            } else {
-                Button(action: enterAddress) { Text("Enter Address").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
+            Section {
+                ForEach(nearby.servers) { server in
+                    NavigationLink(value: server.url) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(server.name)
+                                // Its address when another has its name, else its Mac's model.
+                                let detail = nearby.servers.count(where: { $0.name == server.name }) > 1 ? server.address : server.model
+                                if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+                            }
+                        } icon: {
+                            SettingsIcon(symbol: "server.rack", color: .blue)
+                        }
+                    }
+                    // Grey, as the page is white over its glow.
+                    .listRowBackground(Color(.secondarySystemBackground))
+                }
+            } header: {
+                if !nearby.servers.isEmpty { Text("Nearby") }
+            } footer: {
+                // The server can only be a Mac or a Linux computer, so the phone points there. README's own address,
+                // which local/scan.sh allows.
+                Text("No server yet? Prism on a Mac sets one up, or [one line in Terminal](https://github.com/chetangoel01/prism/blob/main/README.md#a-server-of-your-own) on a Mac or a Linux computer.")
             }
         }
+        .scrollContentBackground(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+        .background(alignment: .top) {
+            Glow().containerRelativeFrame(.vertical) { height, _ in height * 0.56 }.ignoresSafeArea()
+        }
+        // A line over the buttons once the text is so large that the page scrolls under them.
+        .scrollEdgeEffectStyle(size.isAccessibilitySize ? .hard : .soft, for: .bottom)
+        .safeAreaBar(edge: .bottom) {
+            VStack(spacing: 14) {
+                if let scan {
+                    Button(action: scan) { Label("Scan Code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity) }
+                        .buttonStyle(.glassProminent)
+                    Button("Enter Address", action: enterAddress).buttonStyle(.borderless)
+                } else {
+                    Button(action: enterAddress) { Text("Enter Address").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
+                }
+            }
+            .controlSize(.large)
+            .fontWeight(.semibold)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 16)
+            .frame(maxWidth: 480)
+        }
+        // Its name, for the back button's menu on the server picked; the page's own title is the header.
+        .navigationTitle("Servers")
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear { nearby.start() }
         .onDisappear { nearby.stop() }
     }
@@ -172,55 +217,19 @@ private struct FindScreen: View {
             byAddress[url] = Server(name: name.replacing(/\ \(\d+\)$/, with: ""), model: record["model"] ?? "", url: url)
         }
         servers = byAddress.values.sorted { ($0.name, $0.address) < ($1.name, $1.address) }
-    }
-}
-
-private struct NearbyList: View {
-    let servers: [Nearby.Server]
-    let pick: (Nearby.Server) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Nearby").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
-            ForEach(servers) { server in
-                Button { pick(server) } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: "server.rack")
-                            .font(.title3)
-                            .foregroundStyle(.blue)
-                            .frame(width: 40, height: 40)
-                            .background(.blue.opacity(0.12), in: .rect(cornerRadius: 10, style: .continuous))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(server.name).foregroundStyle(.primary)
-                            // Its address when another has its name, else its Mac's model.
-                            let detail = servers.count(where: { $0.name == server.name }) > 1 ? server.address : server.model
-                            if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
-                        }
-                        .lineLimit(1)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                    }
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 24, style: .continuous))
+        for server in servers { Connection.shared.heard[server.url] = server.name }
     }
 }
 
 /// A server picked: who it is, with its newest posters, and Connect. Or why it can't be reached.
 private struct ConnectScreen: View {
     enum Trouble: Equatable {
-        case tailscaleOff, otherAccount(String), refused(String), quiet
+        case tailscaleOff, otherAccount(String), refused(String), old, quiet
     }
 
     let server: URL
     let useCode: () -> Void
     let asked: (ConnectFlow.Waiting) -> Void
-    let back: () -> Void
     @State private var connection = Connection.shared
     @State private var hello: Helper.Hello?
     @State private var trouble: Trouble?
@@ -234,7 +243,7 @@ private struct ConnectScreen: View {
 
     var body: some View {
         OnboardingPage(posters: trouble == nil ? hello?.posters ?? [] : []) {
-            Header(subtitle: "Your movies, shows and books from \(serverName(name)), at home and away.")
+            Header(subtitle: "Your movies, shows and books from \(serverName(name, server)), at home and away.")
             Group {
                 if let trouble {
                     TroubleCard(trouble: trouble, name: name, server: server)
@@ -252,8 +261,15 @@ private struct ConnectScreen: View {
             switch trouble {
             case .tailscaleOff, .otherAccount:
                 Button(action: Tailscale.open) { Text("Open Tailscale").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
-            case .quiet, .refused:
+            case .quiet:
                 Button { Task { await check() } } label: { Text("Try Again").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
+            case .refused:
+                Button { Task { await check() } } label: { Text("Try Again").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
+                Button(action: useCode) { Label("Use a Code Instead", systemImage: "qrcode") }.buttonStyle(.borderless)
+            case .old:
+                Button(action: useCode) { Label("Use a Code Instead", systemImage: "qrcode").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glassProminent)
+                Button("Try Again") { Task { await check() } }.buttonStyle(.borderless)
             case nil:
                 Button(action: connect) {
                     Group { if isAsking { ProgressView() } else { Text("Connect") } }.frame(maxWidth: .infinity)
@@ -263,9 +279,15 @@ private struct ConnectScreen: View {
                 Button(action: useCode) { Label("Use a Code Instead", systemImage: "qrcode") }.buttonStyle(.borderless)
             }
         }
-        .overlay(alignment: .topLeading) { CornerButton(symbol: "chevron.backward", label: "Other Servers", action: back) }
-        .task(id: server) { await check() }
-        .onChange(of: phase) { if phase == .active, trouble != nil { Task { await check() } } }
+        // Read again now and then while it shows, so a rename or the server stopping shows here too.
+        .task(id: server) {
+            while !Task.isCancelled {
+                await check()
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
+        // Back in the app, it may have been renamed, stopped or started meanwhile.
+        .onChange(of: phase) { if phase == .active { Task { await check() } } }
         .alert("Couldn’t Connect", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") {}
         } message: {
@@ -279,7 +301,13 @@ private struct ConnectScreen: View {
             return
         }
         do {
-            hello = try await Helper.hello(server)
+            let hello = try await Helper.hello(server)
+            self.hello = hello
+            // A server from before joining has no version, and can't take Connect.
+            guard hello.version != nil else {
+                trouble = .old
+                return
+            }
             trouble = nil
             if Preview.word("join") != nil, !Self.hasAsked {
                 Self.hasAsked = true
@@ -289,6 +317,8 @@ private struct ConnectScreen: View {
             trouble = .otherAccount(message)
         } catch Helper.Failure.refused(let message) {
             trouble = .refused(message)
+        } catch is Helper.OldServer {
+            trouble = .old
         } catch is CancellationError {
         } catch {
             trouble = .quiet
@@ -305,6 +335,8 @@ private struct ConnectScreen: View {
                 trouble = .otherAccount(message)
             } catch Helper.Failure.noAnswer {
                 trouble = .quiet
+            } catch is Helper.OldServer {
+                trouble = .old
             } catch {
                 failure = error.localizedDescription
             }
@@ -316,20 +348,23 @@ private struct ConnectScreen: View {
 /// The server answered: its name, and whose tailnet this phone found it on.
 private struct Online: View {
     let hello: Helper.Hello
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        // On one line, or at the largest text sizes over several.
+        let shape = size.isAccessibilitySize ? AnyShape(.rect(cornerRadius: 20, style: .continuous)) : AnyShape(.capsule)
         HStack(spacing: 6) {
             Circle().fill(.green).frame(width: 8, height: 8)
-            Text(hello.name).fontWeight(.medium)
-            Text(hello.owner.isEmpty ? "· on your tailnet" : "· on your tailnet as \(person(hello.owner))").foregroundStyle(.secondary)
+            let tailnet = hello.owner.isEmpty ? " · on your tailnet" : " · on your tailnet as \(person(hello.owner))"
+            Text("\(Text(hello.name).fontWeight(.medium))\(Text(tailnet).foregroundStyle(.secondary))")
         }
         .font(.subheadline)
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
+        .lineLimit(size.isAccessibilitySize ? nil : 1)
+        .minimumScaleFactor(size.isAccessibilitySize ? 1 : 0.8)
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-        .background(Color(.secondarySystemGroupedBackground), in: .capsule)
-        .overlay { Capsule().strokeBorder(.quaternary, lineWidth: 0.5) }
+        .background(Color(.secondarySystemGroupedBackground), in: shape)
+        .overlay { shape.stroke(.quaternary, lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
     }
 }
@@ -363,6 +398,7 @@ private struct TroubleCard: View {
         case .tailscaleOff: "shield.slash"
         case .otherAccount: "person.crop.circle.badge.exclamationmark"
         case .refused: "exclamationmark.triangle"
+        case .old: "arrow.up.circle"
         case .quiet: "wifi.exclamationmark"
         }
     }
@@ -371,15 +407,17 @@ private struct TroubleCard: View {
         switch trouble {
         case .tailscaleOff: "Tailscale is off"
         case .otherAccount: "Another Tailscale account"
-        case .refused: "\(serverName(name, starting: true)) can’t connect this \(Helper.device)"
-        case .quiet: "\(serverName(name, starting: true)) isn’t answering"
+        case .refused: "\(serverName(name, server)) can’t connect this \(Helper.device)"
+        case .old: "\(serverName(name, server)) runs an older Prism"
+        case .quiet: "\(serverName(name, server)) isn’t answering"
         }
     }
 
     private var message: String {
         switch trouble {
-        case .tailscaleOff: "This \(Helper.device) reaches \(serverName(name)) through Tailscale. Turn it on, then come back here."
+        case .tailscaleOff: "This \(Helper.device) reaches \(serverName(name, server)) through Tailscale. Turn it on, then come back here."
         case .otherAccount(let message), .refused(let message): message
+        case .old: "Update it by running setup on it again, or connect with a code from Prism on a Mac."
         case .quiet:
             // When it last answered, if it is the server this phone was connected to.
             if Connection.last?.server == server, let since = Reach.shared.since {
@@ -432,42 +470,57 @@ private struct WaitingScreen: View {
     let useCode: () -> Void
     let done: () -> Void
     @State private var connection = Connection.shared
+    /// Polls that got no answer in a row: after two, the server is said not to answer.
+    @State private var unanswered = 0
+    @Environment(\.dynamicTypeSize) private var size
 
     private var name: String? { waiting.hello?.name ?? connection.name(of: waiting.server) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-            HStack(spacing: 16) {
-                Image(systemName: Helper.kind)
-                    .font(.system(size: 26))
-                    .foregroundStyle(.blue)
-                    .frame(width: 58, height: 58)
-                    .background(.blue.opacity(0.12), in: .rect(cornerRadius: 16, style: .continuous))
-                HStack(spacing: 5) {
-                    ForEach(0 ..< 3, id: \.self) { _ in Circle().fill(.tertiary).frame(width: 5, height: 5) }
+        ScrollView {
+            VStack(spacing: 0) {
+                HStack(spacing: 16) {
+                    Image(systemName: Helper.kind)
+                        .font(.system(size: 26))
+                        .foregroundStyle(.blue)
+                        .frame(width: 58, height: 58)
+                        .background(.blue.opacity(0.12), in: .rect(cornerRadius: 16, style: .continuous))
+                    HStack(spacing: 5) {
+                        ForEach(0 ..< 3, id: \.self) { _ in Circle().fill(.tertiary).frame(width: 5, height: 5) }
+                    }
+                    Image(systemName: allowing)
+                        .font(.system(size: 24))
+                        .frame(width: 58, height: 58)
+                        .background(.fill.tertiary, in: .rect(cornerRadius: 16, style: .continuous))
                 }
-                Image(systemName: "laptopcomputer")
-                    .font(.system(size: 24))
-                    .frame(width: 58, height: 58)
-                    .background(.fill.tertiary, in: .rect(cornerRadius: 16, style: .continuous))
-            }
-            .padding(.bottom, 30)
-            Text("Allow This \(Helper.device)").font(.largeTitle.bold()).multilineTextAlignment(.center)
-            Text("Open Prism on \(devices("or").map { "your " + $0 } ?? "another device"). Check it shows this number, then choose Allow.")
+                .padding(.bottom, 30)
+                Text("Allow This \(Helper.device)").font(.largeTitle.bold()).multilineTextAlignment(.center)
+                Text("Open Prism on \(devices("or").map { "your " + $0 } ?? "another device"). Check it shows this number, then choose Allow.")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 10)
+                DigitTiles(number: waiting.asking.number, size: 60).padding(.top, 32)
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(unanswered >= 2 ? "\(serverName(name, waiting.server)) isn’t answering. Still waiting…" : "Waiting for Allow…")
+                }
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.top, 10)
-            DigitTiles(number: waiting.asking.number, size: 60).padding(.top, 32)
-            HStack(spacing: 8) {
-                ProgressView()
-                Text("Waiting for Allow…")
+                .padding(.top, 28)
+                Text("Sent to your \(devices("and") ?? "other devices")").font(.subheadline).foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 4)
             }
-            .foregroundStyle(.secondary)
-            .padding(.top, 28)
-            Text("Sent to your \(devices("and") ?? "other devices")").font(.subheadline).foregroundStyle(.tertiary).padding(.top, 4)
-            Spacer()
-            Spacer()
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            .frame(maxWidth: 480)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.center, for: .alignment)
+        // A line over the buttons once the text is so large that the page scrolls under them.
+        .scrollEdgeEffectStyle(size.isAccessibilitySize ? .hard : .soft, for: .bottom)
+        .safeAreaBar(edge: .bottom) {
             Button {
                 cancel()
                 done()
@@ -478,21 +531,28 @@ private struct WaitingScreen: View {
             .buttonStyle(.borderless)
             .controlSize(.large)
             .fontWeight(.semibold)
+            .padding(.bottom, 16)
         }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 16)
-        .frame(maxWidth: 480)
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .topLeading) {
-            CornerButton(symbol: "xmark", label: "Cancel") {
-                cancel()
-                done()
+        // Leaving always takes the request back: no back button or swipe, only Cancel.
+        .navigationBarBackButtonHidden()
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel", role: .cancel) {
+                    cancel()
+                    done()
+                }
             }
         }
         // The key is handed out once: the phone locking while it waits would lose it.
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .task { await wait() }
+    }
+
+    /// The devices that can allow it: a Mac, an iPhone or an iPad when they are all of one kind.
+    private var allowing: String {
+        let kinds = ["mac", "iphone", "ipad"].filter { (waiting.asking.devices[$0] ?? 0) > 0 }
+        return kinds == ["mac"] ? "laptopcomputer" : kinds.count == 1 ? kinds[0] : "laptopcomputer.and.iphone"
     }
 
     /// "Mac, other iPhone and iPad", with "or" for "and" as asked: each kind that has a key, more than one in the plural,
@@ -518,11 +578,15 @@ private struct WaitingScreen: View {
             let answer: Helper.Answer
             do {
                 answer = try await Helper.answer(waiting.server, asking.id)
+                unanswered = 0
             } catch is CancellationError {
                 return
             } catch {
                 // No answer for now, as when the network changes: ask again until the request runs out.
-                if Date.now.timeIntervalSince1970 > asking.expires { return finish("That request expired. Ask again.") }
+                unanswered += 1
+                if Date.now.timeIntervalSince1970 > asking.expires {
+                    return finish("\(serverName(name, waiting.server)) stopped answering. Ask again once it’s back.")
+                }
                 try? await Task.sleep(for: .seconds(2))
                 continue
             }
@@ -533,7 +597,9 @@ private struct WaitingScreen: View {
                                            serverName: waiting.hello?.name, owner: waiting.hello?.owner))
                 connection.paired(welcome: true)
                 return
-            case "denied": return finish("\(serverName(name, starting: true)) didn’t allow this \(Helper.device).")
+            case "denied":
+                return finish(answer.by.map { "\($0) didn’t allow this \(Helper.device)." }
+                              ?? "This \(Helper.device) wasn’t allowed to connect to \(serverName(name, waiting.server)).")
             case "expired": return finish("That request expired. Ask again.")
             default: continue
             }
@@ -549,6 +615,7 @@ private struct WaitingScreen: View {
 /// Connected: what the app does, whether downloads may use cellular, and Start Watching. Once, right after Connect.
 struct WelcomeScreen: View {
     @State private var downloads = Downloaded.shared
+    @Environment(\.dynamicTypeSize) private var size
 
     private var downloadLine: String {
         let height = DownloadChoice.suited
@@ -571,10 +638,11 @@ struct WelcomeScreen: View {
                 if Interfaces.hasCellular {
                     VStack(alignment: .leading, spacing: 8) {
                         Toggle(isOn: $downloads.overCellular) { Label("Download over Cellular", systemImage: "cellularbars") }
+                            .tint(.green)
                             .padding(.horizontal, 18)
                             .padding(.vertical, 12)
                             .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 26, style: .continuous))
-                        Text("Downloads wait for Wi-Fi unless this is on. It’s also in Server → This \(Helper.device).")
+                        Text("Downloads wait for Wi-Fi unless this is on. It’s also in Settings → Downloads.")
                             .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 18)
                     }
                     .padding(.top, 32)
@@ -585,7 +653,10 @@ struct WelcomeScreen: View {
             .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .bottom) {
+        .defaultScrollAnchor(.center, for: .alignment)
+        // A line over the buttons once the text is so large that the page scrolls under them.
+        .scrollEdgeEffectStyle(size.isAccessibilitySize ? .hard : .soft, for: .bottom)
+        .safeAreaBar(edge: .bottom) {
             Button { Connection.shared.isWelcoming = false } label: { Text("Start Watching").frame(maxWidth: .infinity) }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
@@ -612,7 +683,8 @@ struct WelcomeScreen: View {
     }
 }
 
-/// Another device asks to connect while this one is: Allow it, if it shows the same number.
+/// Another device asks to connect while this one is: Allow it, if it shows the same number. On an iPhone as tall as it
+/// needs, on an iPad the form sheet fitted to it, and it scrolls when the text is too large for either.
 struct AllowSheet: View {
     let request: JoinRequest
     let answer: (Bool) -> Void
@@ -625,29 +697,43 @@ struct AllowSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Image(systemName: request.symbol)
-                .font(.system(size: 28))
-                .frame(width: 64, height: 64)
-                .background(.fill.tertiary, in: .rect(cornerRadius: 16, style: .continuous))
-            Text("Allow “\(request.name)”?").font(.title2.bold()).multilineTextAlignment(.center).padding(.top, 18)
-            Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top, 8)
-            DigitTiles(number: request.number, size: 50).padding(.top, 22)
-            HStack(spacing: 12) {
-                Button { answer(false) } label: { Text("Don’t Allow").frame(maxWidth: .infinity) }.buttonStyle(.glass)
-                Button { answer(true) } label: { Text("Allow").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
+        ScrollView {
+            VStack(spacing: 0) {
+                Image(systemName: request.symbol)
+                    .font(.system(size: 28))
+                    .frame(width: 64, height: 64)
+                    .background(.fill.tertiary, in: .rect(cornerRadius: 16, style: .continuous))
+                Text("Allow “\(request.name)”?").font(.title2.bold()).multilineTextAlignment(.center).padding(.top, 18)
+                Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top, 8)
+                DigitTiles(number: request.number, size: 50).padding(.top, 22)
+                // Side by side, or stacked when the text is too large for that.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { buttons }
+                    VStack(spacing: 12) { buttons }
+                }
+                .controlSize(.large)
+                .fontWeight(.semibold)
+                .padding(.top, 26)
             }
-            .controlSize(.large)
-            .fontWeight(.semibold)
-            .padding(.top, 26)
+            .padding(.horizontal, 24)
+            .padding(.top, 28)
+            .padding(.bottom, 12)
+            .frame(maxWidth: 480)
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 28)
-        .padding(.bottom, 12)
-        .frame(maxWidth: 480)
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-        .presentationDetents([.height(height)])
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(idealWidth: 480)
+        .presentationDetents(Helper.device == "iPad" ? [.large] : [.height(height)])
+        .presentationSizing(.form.fitted(horizontal: false, vertical: true))
+        // Opaque, where a sheet this short is glass and the posters under it tint it.
+        .presentationBackground(Color(.systemGroupedBackground))
+    }
+
+    @ViewBuilder private var buttons: some View {
+        Button { answer(false) } label: { Text("Don’t Allow").frame(maxWidth: .infinity) }.buttonStyle(.glass)
+        // Blue over Settings too, whose sheet tints its buttons black.
+        Button { answer(true) } label: { Text("Allow").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent).tint(.blue)
     }
 }
 
@@ -672,24 +758,39 @@ private struct DigitTiles: View {
     }
 }
 
-/// Find and Connect: the app's mark, its name and a line, over a glow or the server's posters, and the buttons below.
+/// Connect: the app's mark, its name and a line, over a glow or the server's posters, low on the page, and the buttons
+/// below. It scrolls when the text is too large for it.
 private struct OnboardingPage<Content: View, Actions: View>: View {
     var posters: [String] = []
     @ViewBuilder var content: Content
     @ViewBuilder var actions: Actions
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            content
-            VStack(spacing: 14) { actions }.controlSize(.large).fontWeight(.semibold).padding(.top, 24)
+        ScrollView {
+            VStack(spacing: 0) { content }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 8)
+                .frame(maxWidth: 480)
+                .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 16)
-        .frame(maxWidth: 480)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.bottom, for: .alignment)
+        // A line over the buttons once the text is so large that the page scrolls under them.
+        .scrollEdgeEffectStyle(size.isAccessibilitySize ? .hard : .soft, for: .bottom)
+        .safeAreaBar(edge: .bottom) {
+            VStack(spacing: 14) { actions }
+                .controlSize(.large)
+                .fontWeight(.semibold)
+                .padding(.horizontal, 24)
+                .padding(.top, 16)
+                .padding(.bottom, 16)
+                .frame(maxWidth: 480)
+        }
         .background(alignment: .top) {
             ZStack(alignment: .top) {
+                // At the largest text sizes the page fills the screen, and the posters would sit under its words.
+                let posters = size.isAccessibilitySize ? [] : posters
                 Glow().opacity(posters.isEmpty ? 1 : 0)
                 PosterWall(posters: posters)
             }
@@ -814,28 +915,9 @@ private struct PosterWall: View {
     }
 }
 
-/// A server's name in a sentence: "your server" before it has said its name, "Your server" to start one, kept on one
-/// line.
-private func serverName(_ name: String?, starting: Bool = false) -> String {
-    name ?? (starting ? "Your\u{00A0}server" : "your\u{00A0}server")
-}
-
-/// A round glass button in the top corner: back, or cancel.
-private struct CornerButton: View {
-    let symbol: String
-    let label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.title3.weight(.medium)).frame(width: 44, height: 44)
-        }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .accessibilityLabel(label)
-        .padding(.leading, 16)
-        .padding(.top, 8)
-    }
+/// A server's name in a sentence, or before it has said one the address it was found at. Kept on one line.
+private func serverName(_ name: String?, _ server: URL) -> String {
+    (name ?? server.host() ?? server.absoluteString).replacing(" ", with: "\u{00A0}")
 }
 
 /// A server's address typed: its tailnet address and port, or its ts.net name.
@@ -843,6 +925,8 @@ private struct EnterAddress: View {
     let picked: (URL) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
+    /// Connect pressed on an address that can't be one: the footer says what can.
+    @State private var isRefused = false
 
     private var address: URL? { Connection.serverAddress(text) }
 
@@ -856,15 +940,23 @@ private struct EnterAddress: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .onSubmit(done)
+                        .onChange(of: text) { isRefused = false }
                 } footer: {
-                    Text("The server’s tailnet address and port, or its ts.net name.")
+                    if isRefused {
+                        Text("Use the server’s Tailscale address and port, like 100.64.0.1:4172, or its ts.net name. Its home network address won’t work away from home.")
+                            .foregroundStyle(.red)
+                    } else {
+                        Text("The server’s tailnet address and port, or its ts.net name.")
+                    }
                 }
             }
             .navigationTitle("Enter Address")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Connect", role: .confirm, action: done).disabled(address == nil) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Connect", role: .confirm, action: done).disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
         }
         .presentationDetents([.medium])
@@ -873,7 +965,10 @@ private struct EnterAddress: View {
     }
 
     private func done() {
-        guard let address else { return }
+        guard let address else {
+            isRefused = !text.trimmingCharacters(in: .whitespaces).isEmpty
+            return
+        }
         picked(address)
         dismiss()
     }
@@ -884,8 +979,15 @@ private struct EnterCode: View {
     @Binding var name: String
     let pair: (URL, String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var server = ""
+    @State private var server: String
     @State private var code = ""
+
+    /// Opened from a server's Connect page, with that server's address.
+    init(name: Binding<String>, server: URL?, pair: @escaping (URL, String) -> Void) {
+        _name = name
+        _server = State(initialValue: server.map { [$0.host() ?? "", $0.port.map { ":\($0)" } ?? ""].joined() } ?? "")
+        self.pair = pair
+    }
 
     private var address: URL? { Connection.serverAddress(server) }
 

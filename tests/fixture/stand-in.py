@@ -51,7 +51,9 @@ The saved preferences (`preferences`, `setPreferences`) are kept in <state>-pref
 the helper keeps them, with its defaults and a rougher check: a key it doesn't know or a value of the wrong kind refuses the
 change. MEDIA_MANAGER_STAND_IN_PREFERENCES (JSON) starts them with those values, for pictures.
 Its devices are three made up and any it allowed, each allowed one with the key "stand-in-<id>", which the front door
-checks with --key <id> (the device, or nothing once it is removed). MEDIA_MANAGER_STAND_IN_NAME names the server
+checks with --key <id> (the device, or once it is removed, who removed it). Who removed or didn't allow a device is the
+device the front door names (MEDIA_MANAGER_DEVICE), or the server when the stand-in is called directly, as the helper
+says it. As the helper, only the requests still waiting count toward the five that may ask at once. MEDIA_MANAGER_STAND_IN_NAME names the server
 (Media Server by default). Each line of <state>-calls.txt also says who called (the front door's MEDIA_MANAGER_CALLER).
 MEDIA_MANAGER_STAND_IN_PARTS lists the optional parts it has, as the helper's `parts`, comma-separated (empty for none;
 all but koreaderSync by default, and "+koreaderSync" is those and it). As the helper, it refuses a missing part's
@@ -297,7 +299,7 @@ def joined(way, argument):
         asked = json.loads(sys.stdin.read() or '{}')
         with joining_file() as kept:
             kept['requests'] = [r for r in kept['requests'] if r['address'] != asked['address']]
-            if len(kept['requests']) >= 5:
+            if sum(r['state'] == 'waiting' for r in kept['requests']) >= 5:
                 refuse('Too many devices are asking to connect. Try again in a few minutes.')
             now = int(time.time())
             request = {'id': secrets.token_hex(4), 'number': f'{secrets.randbelow(10_000):04d}', 'name': asked['name'],
@@ -315,12 +317,20 @@ def joined(way, argument):
             if request['state'] != 'waiting':
                 kept['requests'].remove(request)
                 if request['state'] == 'denied':
-                    return {'state': 'denied'}
+                    return {'state': 'denied', **({'by': request['by']} if request.get('by') else {})}
                 kept['devices'].append({k: request[k] for k in ('id', 'name', 'model', 'kind')} | {'added': int(time.time()), 'seen': None})
                 return {'state': 'allowed', 'key': f"stand-in-{request['id']}", 'id': request['id'], 'name': request['name']}
         if time.monotonic() >= ends:
             return {'state': 'waiting'}
         time.sleep(0.5)
+
+
+def acted_by(kept):
+    """As the helper's: the device whose key the front door says the call came with, or the server when called directly."""
+    if not os.environ.get('MEDIA_MANAGER_CALLER'):
+        return NAME
+    id = os.environ.get('MEDIA_MANAGER_DEVICE')
+    return next((d['name'] for d in kept['devices'] if id and d['id'] == id), None)
 
 
 def joining_action(action, fields):
@@ -330,9 +340,13 @@ def joining_action(action, fields):
             if request is None:
                 refuse('That device already has an answer, or it stopped asking.')
             request['state'] = 'allowed' if action == 'allow' else 'denied'
+            if action == 'deny' and (by := acted_by(kept)):
+                request['by'] = by
         if action == 'removeDevice':
             if fields['id'] == 'server':
                 refuse(f'{NAME} itself can’t be removed.')
+            if by := acted_by(kept):
+                kept.setdefault('removed', {})[fields['id']] = by
             kept['devices'] = [d for d in kept['devices'] if d['id'] != fields['id']]
         if action in ('devices', 'removeDevice'):
             return server_devices(kept)
@@ -1446,7 +1460,11 @@ def main():
     if len(sys.argv) > 2 and sys.argv[1] == '--key':
         with joining_file() as kept:
             device = next((d for d in kept['devices'] if d['id'] == sys.argv[2]), None)
-        return print(json.dumps(device)) if device else sys.exit(1)
+            by = (kept.get('removed') or {}).get(sys.argv[2])
+        if device:
+            return print(json.dumps(device))
+        print(json.dumps({'by': by} if by else {}))     # Who removed it, for the front door's refusal.
+        sys.exit(1)
     if MODE == 'offline':
         sys.exit(255)
     if len(sys.argv) > 1 and sys.argv[1] in ('--hello', '--join', '--join-wait', '--join-cancel', '--redeem'):

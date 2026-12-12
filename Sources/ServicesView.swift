@@ -52,6 +52,8 @@ struct Part {
         case "audiobookshelf": Part(name: "Book Library", product: "Audiobookshelf", symbol: "headphones",
                                     whileRestarting: "Anyone listening or reading is cut off while Audiobookshelf restarts.")
         case "jellyfin": Part(name: "Streaming", product: "Jellyfin", symbol: "play.tv")
+        case "bazarr": Part(name: "Subtitles", product: "Bazarr", symbol: "captions.bubble",
+                            whileRestarting: "Subtitle searches stop while Bazarr restarts.")
         case "selector": Part(name: "Source Selection", product: "Media selector", symbol: "sparkle.magnifyingglass")
         default: Part(name: id, product: "", symbol: "shippingbox")
         }

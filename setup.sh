@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sets up a Media Manager server on this Mac, or on Linux in Docker, in one line:
+# Sets up a Prism server on this Mac, or on Linux in Docker, in one line:
 #
 #     curl -fsSL https://raw.githubusercontent.com/chetangoel01/prism/main/setup.sh | sh
 #
@@ -55,6 +55,19 @@ stop() {
   fail "$1"
 }
 
+# Homebrew's Python on a Mac, which setup.py and the helper run on, where it's missing: about half a minute.
+homebrew_python() {
+  step=python
+  if [ -x "$PYTHON" ]; then
+    event python skipped ""
+  else
+    printf '%s\n' "Installing Python with Homebrew."
+    event python running "Installing Python."
+    "$BREW" install --quiet python || stop "Homebrew couldn’t install Python. Run setup again."
+    event python done ""
+  fi
+}
+
 mkdir -p "$STATE"
 : > "$PROGRESS"
 event run running "" ", \"mode\": \"$mode\", \"pid\": $$"
@@ -63,17 +76,17 @@ event checks running ""
 computer=Mac
 case "$(uname -s)" in
   Darwin)
-    [ "$(uname -m)" = arm64 ] || stop "Media Manager's server needs a Mac with Apple silicon."
+    [ "$(uname -m)" = arm64 ] || stop "Prism's server needs a Mac with Apple silicon."
     version=$(sw_vers -productVersion)
-    [ "${version%%.*}" -ge 15 ] || stop "This Mac has macOS $version. Media Manager's server needs macOS 15 or later."
+    [ "${version%%.*}" -ge 15 ] || stop "This Mac has macOS $version. Prism's server needs macOS 15 or later."
     PYTHON=/opt/homebrew/bin/python3
     if [ -z "$ANSWERS" ]; then
       step=homebrew
-      [ -x "$BREW" ] || stop 'Media Manager needs Homebrew. Install it with this line, then run setup again:
+      [ -x "$BREW" ] || stop 'Prism needs Homebrew. Install it with this line, then run setup again:
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-      [ -x "$PYTHON" ] || "$BREW" install --quiet python || stop "Homebrew couldn’t install Python. Run setup again."
       event clt skipped ""
       event homebrew skipped ""
+      homebrew_python
       step=checks
     fi ;;
   Linux)
@@ -81,20 +94,20 @@ case "$(uname -s)" in
     [ -z "$ANSWERS" ] || stop "Prism sets up a server only on the Mac it runs on."
     case "$(uname -m)" in
       x86_64 | aarch64) ;;
-      *) stop "Media Manager's server needs a 64-bit Intel, AMD or ARM computer." ;;
+      *) stop "Prism's server needs a 64-bit Intel, AMD or ARM computer." ;;
     esac
     PYTHON=$(command -v python3) && "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
-      stop "Media Manager needs Python 3.10 or later. Install it from your distribution's packages, then run setup again."
+      stop "Prism needs Python 3.10 or later. Install it from your distribution's packages, then run setup again."
     command -v docker >/dev/null ||
-      stop "Media Manager needs Docker Engine. Docker's steps for each distribution are at
+      stop "Prism needs Docker Engine. Docker's steps for each distribution are at
 https://docs.docker.com/engine/install/ Then run setup again."
     docker buildx version >/dev/null 2>&1 ||
       printf '%s\n' "Docker's buildx isn't installed, so setup builds with Docker's older builder. Install buildx (docker-buildx-plugin from Docker, docker-buildx on Ubuntu) to keep setup working once Docker removes that builder."
     docker info >/dev/null 2>&1 ||
       stop "Docker isn't answering you. If it's running, add yourself to the docker group with \`sudo usermod -aG docker $(id -un)\`, log out and in again, then run setup again."
-    command -v tailscale >/dev/null || stop 'Media Manager needs Tailscale. Install it with this line, then run setup again:
+    command -v tailscale >/dev/null || stop 'Prism needs Tailscale. Install it with this line, then run setup again:
 curl -fsSL https://tailscale.com/install.sh | sh' ;;
-  *) stop "Media Manager's server runs on a Mac with Apple silicon, or on Linux in Docker." ;;
+  *) stop "Prism's server runs on a Mac with Apple silicon, or on Linux in Docker." ;;
 esac
 
 kb=$(df -kP "$HOME" | awk 'NR == 2 {print $4}')
@@ -108,8 +121,8 @@ esac
 if [ -z "$source" ]; then
   source=$(mktemp -d)
   trap 'rm -rf "$source"' EXIT
-  curl -fsSL "$ARCHIVE" | tar -xz -C "$source" --strip-components 1 ||
-    stop "Setup couldn't download Media Manager from $ARCHIVE. Check the Mac is online, then run setup again."
+  curl -fsSL "$ARCHIVE" | tar -xz -C "$source" --strip-components 1 2>/dev/null ||
+    stop "Setup couldn't download Prism from $ARCHIVE. Check this $computer is online, then run setup again."
 fi
 
 if [ -z "$ANSWERS" ]; then
@@ -191,7 +204,16 @@ if [ -z "$parts" ]; then
 else
   sentence="Prism’s setup needs your Mac’s password once, for $(printf '%s' "$what" |
     awk 'NF {a[n++] = $0} END {for (i = 0; i < n; i++) printf "%s%s", a[i], (i == n - 2 ? " and " : i < n - 2 ? ", " : "")}')."
-  event password asking "$sentence"
+  # Started by Prism, which runs the root step itself when this event names it, so macOS's dialog names Prism: it builds
+  # the same command from these parts and its own hashes, and writes back the status and what root said.
+  APP=${MEDIA_MANAGER_APP:-}
+  REPLY=$STATE/setup-root-reply
+  rm -f "$REPLY"
+  if [ -n "$APP" ]; then
+    event password asking "$sentence" ", \"parts\": \"${parts# }\", \"app\": $APP"
+  else
+    event password asking "$sentence"
+  fi
   case $parts in *clt*) ;; *) event clt skipped "" ;; esac
   case $parts in *homebrew*) ;; *) event homebrew skipped "" ;; esac
   signed
@@ -220,11 +242,21 @@ status=\$?
 if [ \$status = 0 ]; then cat \"\$folder/log\"; else cat \"\$folder/log\" >&2; fi
 cd / && rm -rf \"\$folder\"
 exit \$status"
-  if said=$(osascript -e 'on run argv' -e 'do shell script (item 1 of argv) with administrator privileges with prompt (item 2 of argv) without altering line endings' -e 'end run' "$command" "$sentence" 2>&1); then
-    printf '%s\n' "$said"
-  else
-    printf '%s\n' "$said"
-    case $(printf '%s\n' "$said" | tail -n 1 | sed -n 's/.*(\(-\{0,1\}[0-9]\{1,\}\))$/\1/p') in
+  if [ -n "$APP" ]; then
+    until [ -f "$REPLY" ]; do
+      kill -0 "$APP" 2>/dev/null || stop "Prism quit while setup waited for your Mac’s password. Choose Try Again."
+      sleep 1
+    done
+    status=$(head -n 1 "$REPLY") said=$(tail -n +2 "$REPLY")
+    rm -f "$REPLY"
+  elif said=$(osascript -e 'on run argv' -e 'do shell script (item 1 of argv) with administrator privileges with prompt (item 2 of argv) without altering line endings' -e 'end run' "$command" "$sentence" 2>&1); then
+    status=0
+  else     # osascript ends what it says with the status, in brackets.
+    status=$(printf '%s\n' "$said" | tail -n 1 | sed -n 's/.*(\(-\{0,1\}[0-9]\{1,\}\))$/\1/p')
+  fi
+  printf '%s\n' "$said"
+  if [ "$status" != 0 ]; then
+    case $status in
       -128) stop "Setup needs your Mac’s password to go on." ;;
       86) stop "$mismatch" ;;
     esac
@@ -236,6 +268,5 @@ exit \$status"
   case $parts in *vpn) ;; *) event vpn skipped "" ;; esac
 fi
 
-step=homebrew
-[ -x "$PYTHON" ] || "$BREW" install --quiet python || stop "Homebrew couldn’t install Python. Run setup again."
+homebrew_python
 exec "$PYTHON" "$source/server/setup.py" --answers "$ANSWERS"

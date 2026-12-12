@@ -9,7 +9,9 @@ IPv4>:4172 to --forwarded-port, each connection starting with a PROXY protocol l
 There Tailscale's whois says whose that address is, and any login header is ignored. Every request needs the owner's
 login (from frontdoor.json, which frontdoor.py --configure writes) and every call a connected device's key (Authorization:
 Bearer). Requests go to the helper unchanged, so its ACTIONS stays the only list of what may be done. A Mac's key runs
-the helper as a Mac (MEDIA_MANAGER_CALLER=mac), any other key as a phone.
+the helper as a Mac (MEDIA_MANAGER_CALLER=mac), any other key as a phone, and the helper is told which device's key it
+was (MEDIA_MANAGER_DEVICE), so it can say who removed or didn't allow a device. A key that isn't connected is refused
+with a 401, which says who removed its device ("by") for 30 days after.
 
     POST /call                     the helper's JSON request, as the Macs send it; its JSON reply. {"action":"ping"}
                                    is answered here at once, for the app's check that the server can be reached.
@@ -19,7 +21,8 @@ the helper as a Mac (MEDIA_MANAGER_CALLER=mac), any other key as a phone.
     POST /pair                     {"code", "name"}: a code made on a Mac, once, gives the phone its own key.
     GET  /hello                    who the server is and pictures for the Connect screens (no key).
     POST /join                     {"name", "model", "kind"}: a device asks to connect (no key). {"id", "number", ...}
-    GET  /join/<id>                waits up to 25 s for the answer; an allowed device gets its key, once (no key).
+    GET  /join/<id>                waits up to 25 s for the answer; an allowed device gets its key, once (no key). A
+                                   denied one is told who didn't allow it ("by"), when the helper knows.
     DELETE /join/<id>              the device stopped asking (no key).
 
 While --forwarded-port listens, the front door is advertised on the local network (Bonjour, _mediamanager._tcp) with
@@ -54,6 +57,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import socketserver
 import subprocess
 import sys
@@ -62,6 +66,7 @@ import threading
 import time
 import urllib.parse
 
+RELEASE = 1     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
 TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
                                                            '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
@@ -168,6 +173,16 @@ def device_with(key):
     return found
 
 
+def removed_by(key):
+    """The device that removed this key's device, as the helper kept it for 30 days (take_away), or None."""
+    try:
+        removed = json.loads((STATE / 'phones.json').read_text()).get('removed') or {}
+        kept = removed.get(hashlib.sha256(key.encode()).hexdigest()) or {}
+        return str(kept['by']) if time.time() - kept.get('at', 0) < 30 * 86400 else None
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return None
+
+
 SEEN, SEEN_LOCK, LAST_NOTED = STATE / 'seen.json', threading.Lock(), {}
 
 
@@ -212,12 +227,323 @@ def login_of(address):
     return login
 
 
-def helper_environment(kind='phone'):
+def helper_environment(kind='phone', peer='', device=''):
+    """The helper's environment for a call: who asks, which device's key it came with (for "removed by"), from which
+    address (for where a stream starts), and the server's address on the tailnet, for the stream's."""
     environment = dict(os.environ, MEDIA_MANAGER_CALLER=kind)
-    environment.pop('SSH_CONNECTION', None)
+    for name in ('SSH_CONNECTION', 'MEDIA_MANAGER_PEER', 'MEDIA_MANAGER_DEVICE'):
+        environment.pop(name, None)
+    if peer:
+        environment['MEDIA_MANAGER_PEER'] = peer
+    if device:
+        environment['MEDIA_MANAGER_DEVICE'] = device
     if CONFIG.get('streamHost'):
         environment['MEDIA_MANAGER_STREAM_HOST'] = CONFIG['streamHost']
     return environment
+
+
+class Kept:
+    """The helper kept loaded (helper.py --serve), which answers a call in a few hundredths of a second where starting
+    the helper takes a fifth. Started with the front door and again whenever it ended (it ends once helper.py or
+    settings.json changes); until it says it's ready, calls run the helper as before. Not over ssh, where calls need
+    sshd for the drive, nor for a stand-in."""
+    def __init__(self, path=None):
+        self.path = path or STATE / 'helper.sock'
+        self.process, self.ready, self.lock = None, False, threading.Lock()
+
+    def usable(self):
+        with self.lock:
+            if self.process is not None and self.process.poll() is None:
+                return self.ready
+            if CALL or STAND_IN or len(self.path.as_posix()) > 100:
+                return False
+            self.ready = False
+            try:
+                environment = dict(helper_environment(''), OBJC_DISABLE_INITIALIZE_FORK_SAFETY='YES')
+                self.process = subprocess.Popen(HELPER + ['--serve', str(self.path)], stdin=subprocess.DEVNULL,
+                                                stdout=subprocess.PIPE, env=environment, start_new_session=True)
+            except OSError:
+                self.process = None
+                return False
+            threading.Thread(target=self.wait_ready, args=(self.process,), daemon=True).start()
+            return False
+
+    def wait_ready(self, process):
+        if process.stdout.readline().strip() == b'ready':
+            with self.lock:
+                self.ready = self.process is process
+        process.stdout.close()
+
+    def call(self, kind, peer, given, timeout, device=''):
+        """The helper's reply, b'' if it took the call and didn't answer, or None if it never took it (run it as before).
+        One that didn't take it has ended, or soon does (a change), and is started again for the calls after."""
+        if not self.usable():
+            return None
+        answered = self.ask(kind, peer, given, timeout, device)
+        if answered is None:
+            with self.lock:
+                process, self.ready = self.process, False
+            if process is not None:
+                try:
+                    process.wait(2)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+            self.usable()
+        return answered
+
+    def ask(self, kind, peer, given, timeout, device=''):
+        taken = False
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.settimeout(5)
+                connection.connect(str(self.path))
+                who = {'caller': kind, 'peer': peer, 'streamHost': CONFIG.get('streamHost') or '', 'device': device}
+                connection.sendall(json.dumps(who).encode() + b'\n' + given)
+                connection.shutdown(socket.SHUT_WR)
+                connection.settimeout(timeout)
+                taken = connection.recv(1) == b'+'
+                if not taken:
+                    return None
+                reply = bytearray()
+                while chunk := connection.recv(1 << 20):
+                    reply += chunk
+                return bytes(reply)
+        except OSError:
+            return b'' if taken else None
+
+    def stop(self):
+        with self.lock:
+            if self.process is not None and self.process.poll() is None:
+                self.process.terminate()
+            self.process = None
+
+
+KEPT = Kept()
+
+
+# Streams the server encodes itself, away from home (the helper's start_away): each in its own folder under away/,
+# named by the stream's key, with what to run and its playlists. Pieces are handed out as the encoder writes them,
+# whole only (it renames each when done). A piece asked for that the encoder won't reach soon starts it again from
+# there, as Jellyfin does when a player seeks. It stops once it is AHEAD pieces past the player and starts again from
+# where it stopped as the player comes within RESUME, so a paused or abandoned stream isn't encoded to the end; pieces
+# more than BEHIND before the player are deleted. A stream nobody asked for in IDLE seconds stops, and its folder goes
+# after KEEP, or when the helper marks it stopped (the app says it ended).
+AWAY = STATE / 'away'
+# A stream's own files, and its SDR twin's in sdr/ (an HDR picture mapped to SDR, for a phone whose screen shows no HDR).
+AWAY_PATH = re.compile(r'/away/([A-Za-z0-9_-]{32})/(?:(sdr)/)?(main\.m3u8|master\.m3u8|init\.mp4|(\d{1,6})\.mp4)')
+PIECE = 1     # Seconds a piece, as the helper's.
+PIECE_WAIT = 25     # Seconds a request waits for a piece being encoded.
+# In pieces: 24 s, 2 min, 75 s, 2 min.
+GAP, AHEAD, RESUME, BEHIND = (max(round(seconds / PIECE), 1) for seconds in (24, 120, 75, 120))
+IDLE, LONG_IDLE, KEEP = 90, 1800, 6 * 3600     # Seconds.
+
+
+class Encoding:
+    def __init__(self, name, variant):
+        self.root = AWAY / name
+        self.folder = self.root / variant if variant != 'main' else self.root
+        self.plan = json.loads((self.root / 'session.json').read_text())
+        self.command = self.plan['commands'][variant]
+        self.process, self.first, self.asked, self.asked_at = None, 0, -1, time.monotonic()
+        self.played = False     # A player asked for its pieces: until then only the helper started it, to have it ready.
+        self.lock = threading.Lock()
+
+    def running(self):
+        return self.process is not None and self.process.poll() is None
+
+    def done(self):
+        """The pieces written whole."""
+        with contextlib.suppress(OSError):
+            return {int(n[:-4]) for n in os.listdir(self.folder) if n.endswith('.mp4') and n[:-4].isdigit()}
+        return set()
+
+    def newest(self, done=None):
+        """The last piece written in a row from where the encoder last started (pieces past a gap are from an earlier
+        start), or the one before where it started."""
+        done, piece = self.done() if done is None else done, self.first
+        while piece in done:
+            piece += 1
+        return piece - 1
+
+    def start(self, piece):
+        """Encodes from this piece on, in place of whatever was encoding."""
+        self.stop()
+        command = [part.replace('{start}', f'{piece * PIECE:.3f}').replace('{piece}', str(piece)) for part in self.command]
+        with open(self.folder / 'encoder.log', 'ab') as log:
+            log.write(f'--- from piece {piece}\n'.encode())
+            log.flush()
+            self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log)
+        self.first = piece
+
+    def stop(self):
+        if self.running():
+            self.process.terminate()
+            try:
+                self.process.wait(5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.process = None
+
+    def wanted(self, piece):
+        """Makes sure this piece is written or soon will be: notes it as the player's place and starts the encoder there
+        unless it is on its way."""
+        with self.lock:
+            self.asked, self.asked_at = piece, time.monotonic()
+            if (self.folder / f'{piece}.mp4').exists():
+                return
+            if not self.running() or piece < self.first or piece > self.newest() + GAP:
+                self.start(piece)
+
+    def wait_for(self, name, ready):
+        """The file once `ready` says so, within PIECE_WAIT, else None (the encoder ended without it, or is too slow)."""
+        path, until = self.folder / name, time.monotonic() + PIECE_WAIT
+        while time.monotonic() < until:
+            with self.lock:
+                if ready(path):
+                    return path
+                if not self.running():
+                    return None
+            time.sleep(0.05)
+        return None
+
+    def opened(self):
+        """A playlist was read: the player is starting. An encoder that never ran starts at the piece it resumes in, but
+        for one of twins: Apple's player reads both, then asks for the start of the one it picks."""
+        with self.lock:
+            self.asked_at = time.monotonic()
+            if len(self.plan['commands']) == 1 and not self.running() and not (self.folder / 'init.mp4').exists():
+                self.start(self.plan['start'])
+
+    def piece(self, piece):
+        if piece >= self.plan['pieces']:
+            return None
+        self.wanted(piece)
+        return self.wait_for(f'{piece}.mp4', lambda path: path.exists())
+
+    def init(self):
+        """The stream's start, which the encoder writes with its first piece. One that never ran starts at the piece the
+        player resumes in."""
+        with self.lock:
+            self.asked_at = time.monotonic()
+            if not self.running() and not (self.folder / 'init.mp4').exists():
+                self.start(self.plan['start'])
+        return self.wait_for('init.mp4', lambda path: path.exists() and (bool(self.done()) or not self.running()))
+
+    def tend(self):
+        """Once a second: stops or restarts the encoder by the player's place, and deletes pieces far behind it. False
+        once the stream is over and its folder gone."""
+        with self.lock:
+            idle = time.monotonic() - self.asked_at
+            if (self.root / 'stopped').exists() or idle > KEEP or not self.folder.exists():
+                self.stop()
+                shutil.rmtree(self.root, ignore_errors=True)     # Its twin's tending finds its folder gone.
+                return False
+            if idle > IDLE:
+                self.stop()
+                if idle > LONG_IDLE:     # Paused a long while: what was encoded goes, all but the stream's start.
+                    for piece in self.done():
+                        with contextlib.suppress(OSError):
+                            (self.folder / f'{piece}.mp4').unlink()
+                return True
+            if self.asked < 0:
+                return True
+            done = self.done()
+            newest = self.newest(done)
+            if self.running() and newest - self.asked > AHEAD:
+                self.stop()
+            elif (self.played and not self.running() and self.asked <= newest < self.plan['pieces'] - 1
+                  and newest - self.asked < RESUME):
+                self.start(newest + 1)
+            for piece in done:
+                if piece < self.asked - BEHIND:
+                    with contextlib.suppress(OSError):
+                        (self.folder / f'{piece}.mp4').unlink()
+            return True
+
+
+ENCODINGS, ENCODINGS_LOCK = {}, threading.Lock()
+
+
+def played(name, stream):
+    """A player asks for this stream's pieces. A phone's player picks one of the twins by its screen: should the other
+    have started (its playlist read too), it stops, leaving the hardware to this one."""
+    stream.played = True
+    with ENCODINGS_LOCK:
+        twins = [found for (key, _), found in ENCODINGS.items() if key == name and found is not stream and not found.played]
+    for twin in twins:
+        with twin.lock:
+            twin.stop()
+
+
+def encoding(name, variant='main'):
+    """The stream with this key (or its twin), or None if there is none (or it ended)."""
+    with ENCODINGS_LOCK:
+        found = ENCODINGS.get((name, variant))
+        if found is None and not (AWAY / name / 'stopped').exists():
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                found = ENCODINGS[name, variant] = Encoding(name, variant)
+        return found
+
+
+HOLDING_AFTER = 120     # Seconds after the last away stream was asked for that torrents upload freely again.
+PLAYING_WITHIN = 30     # Seconds since a player asked for a piece that a stream counts as playing.
+HOLDS_UPLOADS = not STAND_IN
+
+
+def hold_uploads(on):
+    """qBittorrent's uploads held back while a stream plays away, and let go after (the helper's hold_uploads)."""
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(HELPER + ['--hold-uploads', 'on' if on else 'off'], stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=60, env=helper_environment(''))
+
+
+def tend_away():
+    """Tends each stream once a second (Encoding.tend), and once a minute deletes the folders of streams no front door
+    has tended in KEEP, from before this one started. While one plays, torrents' uploads are held back."""
+    swept, played_at, holding = 0, -float(HOLDING_AFTER), (AWAY / 'held.json').exists()
+    while True:
+        time.sleep(1)
+        with ENCODINGS_LOCK:
+            tending = list(ENCODINGS.items())
+        now = time.monotonic()
+        if any(found.played and now - found.asked_at < PLAYING_WITHIN for _, found in tending):
+            played_at = now
+        if (now - played_at < HOLDING_AFTER) != holding and HOLDS_UPLOADS:
+            holding = not holding
+            threading.Thread(target=hold_uploads, args=(holding,), daemon=True).start()
+        for key, found in tending:
+            if not found.tend():
+                with ENCODINGS_LOCK:
+                    ENCODINGS.pop(key, None)
+        if time.monotonic() - swept > 60:
+            swept = time.monotonic()
+            with contextlib.suppress(OSError):
+                for place in AWAY.iterdir():
+                    with ENCODINGS_LOCK:
+                        known = any(name == place.name for name, _ in ENCODINGS)
+                    if place.is_dir() and not known and ((place / 'stopped').exists()
+                                                         or time.time() - place.stat().st_mtime > KEEP):
+                        shutil.rmtree(place, ignore_errors=True)
+
+
+def open_away(port, forwarded):
+    """Says where the front door is, for the helper's addresses (away/door.json), while it runs."""
+    AWAY.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.NamedTemporaryFile('w', dir=AWAY, delete=False) as file:
+        json.dump({'pid': os.getpid(), 'port': port, 'forwarded': forwarded or 0,
+                   'host': CONFIG.get('streamHost') or ('127.0.0.1' if STAND_IN else '')}, file)
+    os.replace(file.name, AWAY / 'door.json')
+    threading.Thread(target=tend_away, daemon=True).start()
+
+
+def stop_away():
+    with ENCODINGS_LOCK:
+        for found in ENCODINGS.values():
+            with contextlib.suppress(Exception):
+                found.stop()
+    with contextlib.suppress(OSError):
+        (AWAY / 'door.json').unlink()
 
 
 class Door(http.server.BaseHTTPRequestHandler):
@@ -231,7 +557,8 @@ class Door(http.server.BaseHTTPRequestHandler):
         pass     # Lines are written in reply() without the query or any header.
 
     def reply(self, status, body, kind='application/json'):
-        sys.stderr.write(f'{self.command} {urllib.parse.urlsplit(self.path).path} {status}\n')
+        # A stream's address is its key: it stays out of the log.
+        sys.stderr.write(f"{self.command} {re.sub('/away/[^/]+', '/away/…', urllib.parse.urlsplit(self.path).path)} {status}\n")
         self.send_response(status)
         self.send_header('Content-Type', kind)
         # A screen's answers are mostly words, which gzip takes to a third or less; the device unpacks them itself.
@@ -245,10 +572,10 @@ class Door(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def refuse(self, status, message):
+    def refuse(self, status, message, **more):
         # The request's body may be unread. serve reuses connections, so it would be read as the next request.
         self.close_connection = True
-        self.reply(status, json.dumps({'ok': False, 'message': message}).encode())
+        self.reply(status, json.dumps({'ok': False, 'message': message, **more}).encode())
 
     def login(self):
         """As Tailscale's serve sets it. A request without one did not come through serve."""
@@ -270,20 +597,91 @@ class Door(http.server.BaseHTTPRequestHandler):
         return True
 
     def has_key(self):
-        given = self.headers.get('Authorization', '')
+        given, by = self.headers.get('Authorization', ''), None
         if STAND_IN:
             # Only the stand-in's own keys are checked, so a removed device is refused as it would be by a real key.
             if not given.startswith('Bearer stand-in-'):
                 return True
             found = subprocess.run(HELPER + ['--key', given[16:].strip()], capture_output=True, timeout=30)
-            self.device = json.loads(found.stdout) if found.returncode == 0 else None
+            with contextlib.suppress(ValueError, AttributeError):
+                self.device, by = (json.loads(found.stdout), None) if found.returncode == 0 else (None, json.loads(found.stdout).get('by'))
         else:
             self.device = device_with(given[7:].strip()) if given.startswith('Bearer ') else None
+            by = None if self.device or not given.startswith('Bearer ') else removed_by(given[7:].strip())
         if self.device is None:
-            self.refuse(401, f'This device isn’t connected to {server_name()}. Connect it again.')
+            # Who removed it, when the server knows: the device says so.
+            self.refuse(401, f'This device isn’t connected to {server_name()}. Connect it again.', **({'by': by} if by else {}))
             return False
         note_seen(self.device['id'])
         return True
+
+    def may_stream(self):
+        """A stream the server encodes (away/): for the owner's devices, through serve, or a process on this Mac (the
+        helper starting one), which reaches the plain port without serve's headers. Its address carries its key."""
+        if type(self) is Door and not self.headers.get('Tailscale-User-Login') and not self.headers.get('X-Forwarded-For'):
+            return True
+        return self.is_his()
+
+    def away(self, head=False):
+        found = AWAY_PATH.fullmatch(urllib.parse.urlsplit(self.path).path)
+        if not found:
+            return self.refuse(404, 'Unknown address.')
+        if not self.may_stream():
+            return
+        stream, name = encoding(found.group(1), found.group(2) or 'main'), found.group(3)
+        if stream is None:
+            return self.refuse(404, 'This stream has ended. Play it again.')
+        if found.group(4) is not None and int(found.group(4)) >= stream.plan['pieces']:
+            return self.refuse(404, 'This stream has no piece there.')
+        if not head and name.endswith('.mp4'):
+            played(found.group(1), stream)
+        if name == 'master.m3u8':
+            path = stream.root / name
+        elif name == 'main.m3u8':
+            stream.opened()
+            path = stream.folder / name
+        else:
+            path = stream.init() if name == 'init.mp4' else stream.piece(int(found.group(4)))
+        if path is None:
+            return self.refuse(504, f'{server_name()} is slow to encode this stream.')
+        self.send_file(path, 'application/vnd.apple.mpegurl' if name.endswith('.m3u8') else 'video/mp4', head,
+                       quiet=found.group(4) is not None)
+
+    def send_file(self, path, kind, head, quiet=False):
+        try:
+            file = open(path, 'rb')
+        except OSError:
+            return self.refuse(404, 'This stream has ended. Play it again.')
+        with file:
+            if not quiet:
+                sys.stderr.write(f"{self.command} {re.sub('/away/[^/]+', '/away/…', urllib.parse.urlsplit(self.path).path)} 200\n")
+            # A playlist lists a line for each piece of the title: gzipped, a two-hour one comes to a tenth.
+            packed = (gzip.compress(file.read(), 6) if kind == 'application/vnd.apple.mpegurl'
+                      and 'gzip' in self.headers.get('Accept-Encoding', '') else None)
+            try:
+                self.send_response(200)
+                self.send_header('Content-Type', kind)
+                if packed is not None:
+                    self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Content-Length', str(len(packed) if packed is not None else os.fstat(file.fileno()).st_size))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                if head:
+                    pass
+                elif packed is not None:
+                    self.wfile.write(packed)
+                else:
+                    shutil.copyfileobj(file, self.wfile, 1 << 20)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True     # The player went away, or moved on.
+
+    def do_HEAD(self):
+        if urllib.parse.urlsplit(self.path).path.startswith('/away/'):
+            return self.away(head=True)
+        self.close_connection = True
+        self.send_response(404)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
 
     def caller(self):
         """A Mac's key runs the helper as a Mac. Any other kind, or none (phones paired before Connect), is a phone."""
@@ -300,11 +698,11 @@ class Door(http.server.BaseHTTPRequestHandler):
             return None
         return self.rfile.read(length)
 
-    def run(self, command, given, timeout=LONGEST, kind='phone'):
+    def run(self, command, given, timeout=LONGEST, kind='phone', peer='', device=''):
         try:
             with AT_ONCE if command[0] == '/usr/bin/ssh' else contextlib.nullcontext():
                 done = subprocess.run(command, input=given, capture_output=True, timeout=timeout,
-                                      env=helper_environment(kind))
+                                      env=helper_environment(kind, peer, device))
         except subprocess.TimeoutExpired:
             return self.refuse(504, f'{server_name()} took too long to answer.')
         except OSError:
@@ -338,9 +736,19 @@ class Door(http.server.BaseHTTPRequestHandler):
             if given.strip() == b'{"action":"ping"}':
                 return self.reply(200, b'{"ok": true, "data": {}}')
             kind = self.caller()
-            # Over ssh the key's forced command says phone; a Mac's call asks for a command that says mac instead.
-            command = (CALL + ['caller=mac'] if kind == 'mac' else CALL) if CALL else HELPER
-            return self.run(command, given, kind=kind)
+            # Which device's key: the helper says who removed or didn't allow a device by it.
+            device = str((self.device or {}).get('id') or '')
+            device = device if re.fullmatch('[0-9a-f]{8}', device) else ''
+            answered = KEPT.call(kind, self.address(), given, LONGEST, device)
+            if answered is not None:
+                if not answered.strip():
+                    return self.refuse(502, f'The helper on {server_name()} did not answer.')
+                return self.reply(200, answered)
+            # Over ssh the key's forced command says phone; a Mac's call asks for a command that says mac instead, and
+            # each names the device.
+            asked = ['caller=mac'] * (kind == 'mac') + [f'device={device}'] * bool(device)
+            command = CALL + asked if CALL else HELPER
+            return self.run(command, given, kind=kind, peer=self.address(), device=device)
         if STAND_IN:
             try:
                 name = str(json.loads(given).get('name') or 'iPhone')[:60]
@@ -358,6 +766,8 @@ class Door(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         parts = urllib.parse.urlsplit(self.path)
+        if parts.path.startswith('/away/'):
+            return self.away()
         if parts.path == '/hello':
             if self.is_his():
                 self.run(HELPER + ['--hello'], b'', timeout=60)
@@ -386,7 +796,7 @@ class Door(http.server.BaseHTTPRequestHandler):
     def save(self, given):
         try:
             helper = subprocess.Popen(HELPER, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                      env=helper_environment(self.caller()))
+                                      env=helper_environment(self.caller(), self.address()))
         except OSError:
             return self.refuse(502, f'The helper is not installed on {server_name()}.')
         try:
@@ -505,6 +915,8 @@ def stop(*_):
     for running in ADVERTISING:
         with contextlib.suppress(OSError):
             running.terminate()
+    stop_away()
+    KEPT.stop()
     if STAND_IN and not os.environ.get('MEDIA_MANAGER_HOME'):
         shutil.rmtree(STATE, ignore_errors=True)
     os._exit(0)
@@ -522,4 +934,6 @@ if __name__ == '__main__':
         threading.Thread(target=advertise, args=(OPTIONS.port, '127.0.0.1'), daemon=True).start()
     if not STAND_IN:
         threading.Thread(target=read_ahead, daemon=True).start()
+    open_away(OPTIONS.port, None if STAND_IN else OPTIONS.forwarded_port)
+    KEPT.usable()     # Started now, so it's ready by the first call.
     Server(('127.0.0.1', OPTIONS.port), Door).serve_forever()

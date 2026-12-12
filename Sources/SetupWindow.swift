@@ -35,6 +35,8 @@ struct SetupWindow: View {
             setup.isWindowOpen = false
             Dock.update()
         }
+        // A run started here from a page other than the questions (Choose VPN File… on the last page) goes on here.
+        .onChange(of: setup.isStarting) { if setup.isStarting, page != nil { page = .install } }
         .task {
             await setup.attach()
             // A run goes on where it is: in this window, or in Terminal.
@@ -135,7 +137,7 @@ private struct SetupChooser: View {
             HStack(alignment: .top, spacing: 16) {
                 choice(symbol: "sparkles", title: "Set It Up for Me", isRecommended: true,
                        text: "Prism installs and connects everything. You answer three questions, type your Mac’s "
-                           + "password once and choose Allow a few times. It takes about 10 minutes.") {
+                           + "password once and choose Allow a few times. It takes 10 to 15 minutes.") {
                     choose(.questions)
                 }
                 choice(symbol: "terminal", title: "Show Me the Commands", isRecommended: false,
@@ -192,7 +194,9 @@ private struct SetupQuestions: View {
     @State private var media: URL?
     @State private var name: String
     @State private var vpn: URL?
-    @State private var picking: Picking?
+    /// Which Choose… opened the panel. Kept until the next, as the panel's result comes after it closes.
+    @State private var picking = Picking.media
+    @State private var isPicking = false
     @State private var isStarting = false
     @State private var failure: String?
 
@@ -230,7 +234,7 @@ private struct SetupQuestions: View {
                             Text("No folder chosen").foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Choose…") { picking = .media }
+                        Button("Choose…") { pick(.media) }
                     }
                 } header: {
                     Text("Where is your media?")
@@ -268,7 +272,7 @@ private struct SetupQuestions: View {
                         } else {
                             Text("No file chosen").foregroundStyle(.secondary)
                             Spacer()
-                            Button("Choose…") { picking = .vpn }
+                            Button("Choose…") { pick(.vpn) }
                         }
                     }
                 } header: {
@@ -287,8 +291,9 @@ private struct SetupQuestions: View {
                 Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Label("Asks for your Mac’s password once. It takes about 10 minutes, and this Mac should stay awake.",
-                      systemImage: "lock")
+                // From setup's step times: Apple's tools and Homebrew, then qBittorrent behind the VPN, take longest.
+                Label("Asks for your Mac’s password once. It takes about \(vpn != nil && !Setup.shared.hasHomebrew ? 15 : 10) "
+                      + "minutes, and this Mac should stay awake.", systemImage: "lock")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
@@ -303,17 +308,41 @@ private struct SetupQuestions: View {
             .disabled(media == nil || trimmed.isEmpty || vpnFile == .notWireGuard || isStarting)
         }
         .controlSize(.large)
-        .fileImporter(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }),
-                      allowedContentTypes: picking == .vpn ? [.data] : [.folder]) { result in
-            guard case .success(let url) = result else { return }
-            if picking == .vpn { vpn = url } else { media = url }
+        .fileImporter(isPresented: $isPicking, allowedContentTypes: picking == .vpn ? [.data] : [.folder],
+                      onCompletion: picked)
+        .task {
+            // tests/setup-screens.py: "pick:vpn:/path" is that Choose… and its panel closing with the file, in the order
+            // fileImporter has them: the panel is gone before its result comes.
+            guard let word = Preview.word("pick"), let colon = word.firstIndex(of: ":") else { return }
+            try? await Task.sleep(for: .seconds(1))
+            picking = word[..<colon] == "vpn" ? .vpn : .media
+            isPicking = false
+            picked(.success(URL(filePath: String(word[word.index(after: colon)...]))))
         }
     }
 
-    /// "Media Drive › Media", or the folder's place in the home folder.
+    private func pick(_ kind: Picking) {
+        picking = kind
+        isPicking = true
+    }
+
+    private func picked(_ result: Result<URL, any Error>) {
+        guard case .success(let url) = result else { return }
+        failure = nil
+        if picking == .vpn {
+            vpn = url
+        } else if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+            media = url
+        } else {
+            failure = "“\(url.lastPathComponent)” isn’t a folder. Choose the folder for your media."
+        }
+    }
+
+    /// "Media Drive › Media", "The whole drive", or the folder's place in the home folder.
     private static func place(_ url: URL) -> String {
         let parts = url.pathComponents
-        if parts.count > 2, parts[1] == "Volumes" { return parts.dropFirst(2).joined(separator: " › ") }
+        if parts.count == 3, parts[1] == "Volumes" { return "The whole drive" }
+        if parts.count > 3, parts[1] == "Volumes" { return parts.dropFirst(2).joined(separator: " › ") }
         return (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
     }
 
@@ -410,7 +439,7 @@ private struct SetupCommands: View {
         let password = latest("password")
         TerminalStep(number: 4, state: .of(password), title: "Type your Mac’s password once",
                      line: password?.state == "asking" ? "Terminal is asking for it."
-                         : password?.detail.nonEmpty ?? "For Tailscale and the VPN tunnel.")
+                         : password?.detail.nonEmpty ?? "For Tailscale, and the VPN if you give it one.")
         Divider()
         let tailscale = latest("tailscale")
         TerminalStep(number: 5, state: .of(tailscale), title: "Sign in to Tailscale",
@@ -422,8 +451,9 @@ private struct SetupCommands: View {
         }
         Divider()
         let services = SetupInstall.services.compactMap(latest)
+        // The VPN's tunnel comes with the password, before the sign-in: Installing starts once that's done.
         let installing: StepState = services.contains { $0.state == "failed" } ? .failed
-            : latest("frontdoor")?.isOver == true ? .done : services.isEmpty ? .todo : .now
+            : latest("frontdoor")?.isOver == true ? .done : latest("tailscale")?.isOver != true ? .todo : .now
         let last = services.max { $0.t < $1.t }
         TerminalStep(number: 6, state: installing, title: "Installing",
                      line: last.flatMap { last in
@@ -435,8 +465,9 @@ private struct SetupCommands: View {
         Divider()
         let allows = SetupInstall.programs.compactMap { latest("allow." + $0.id) }
         let asking = allows.first { $0.state == "asking" }, refused = allows.first { $0.state == "failed" }
+        // Skipped early when the folder needs no asking, but ticked only once the services are in.
         let allow: StepState = refused != nil ? .failed : asking != nil ? .now
-            : latest("allow")?.state == "skipped" || latest("ready") != nil ? .done : .todo
+            : latest("ready") != nil || latest("allow")?.state == "skipped" && installing == .done ? .done : .todo
         TerminalStep(number: 7, state: allow, title: "Choose Allow when macOS asks",
                      line: refused.map(SetupInstall.refusal)
                          ?? asking.map { "macOS is asking about \($0.listed ?? "a service") now." }

@@ -18,9 +18,9 @@ import SwiftUI
 
         let t: Double
         let step, state: String
-        var detail, error, mode, link, listed, pane, name: String?
+        var detail, error, mode, link, listed, pane, name, parts: String?
         var progress, left: Double?
-        var pid: Int32?
+        var pid, app: Int32?
         var todo: [Todo]?
 
         var isOver: Bool { ["done", "skipped"].contains(state) }
@@ -40,11 +40,16 @@ import SwiftUI
     private static let answersFile = state.appending(path: "setup-answers.json")
     private static let vpnCopy = state.appending(path: "setup-vpn.conf")
     private static let agent = state.appending(path: "setup-agent.plist")
+    /// The root step's status and what it said, for setup.sh, which waits for it.
+    private static let rootReply = state.appending(path: "setup-root-reply")
     private static let label = "local.media-manager.setup"
     private static var job: String { "gui/\(getuid())/\(label)" }
 
-    /// README's line, from the public repository.
-    static let command = "curl -fsSL https://raw.githubusercontent.com/chetangoel01/prism/main/setup.sh | sh"
+    /// Show Me the Commands: this app's own setup.sh, which uses the server/ beside it, so both ways install the same
+    /// server. README's line, from the public repository, is for a Mac without the app.
+    static var command: String {
+        "sh " + quoted(Bundle.main.resourceURL?.appending(path: "setup/setup.sh").path ?? "setup.sh")
+    }
     /// Homebrew's own line, which setup.sh asks for in Terminal when Homebrew is missing.
     static let homebrewCommand =
         #"/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)""#
@@ -72,6 +77,10 @@ import SwiftUI
     @ObservationIgnored private var attaching: Task<Void, Never>?
     @ObservationIgnored private var read: (Date, Int)?
     @ObservationIgnored private var foundServer = false
+    /// Where setup.log was when this app started a run, so Show Details shows only that run's lines.
+    @ObservationIgnored private var logStart: UInt64 = 0
+    /// The password event this app has run the root step for.
+    @ObservationIgnored private var rootAsked: Double?
 
     // MARK: What the events say
 
@@ -114,8 +123,16 @@ import SwiftUI
     /// Off until setup.py has started: before, the password step's processes are root's.
     var canStop: Bool { isGoing && !isStopping && mode == "app" && runs.contains { $0.mode == nil && $0.pid != nil } }
 
-    /// The window to open at launch: a run going on, or one that stopped without saying so.
-    var wantsWindow: Bool { isGoing || ending == .interrupted }
+    /// A run going on, or one that stopped, failed or was cut off on a Mac with no server yet: the window opens for it
+    /// at launch, once, and from the Dock, and Connect and the menu bar say so. On a Mac that's a server already (a run
+    /// again for the VPN, say), or connects to another, a run that didn't finish waits in the setup window.
+    var isUnfinished: Bool {
+        isGoing || [.stopped, .failed, .interrupted].contains(ending)
+            && !Connection.shared.isLocal && Connection.shared.pairing == nil && !Helper.hasSSH
+    }
+
+    /// Opens the setup window, for the Dock: kept by the views that can.
+    @ObservationIgnored var show: (() -> Void)?
 
     // MARK: Following the progress file
 
@@ -173,12 +190,17 @@ import SwiftUI
             let tail = (try? FileHandle(forReadingFrom: Self.log)).flatMap { handle -> Data? in
                 defer { try? handle.close() }
                 let size = (try? handle.seekToEnd()) ?? 0
-                try? handle.seek(toOffset: size > 8000 ? size - 8000 : 0)
+                try? handle.seek(toOffset: max(size > 8000 ? size - 8000 : 0, logStart <= size ? logStart : 0))
                 return try? handle.readToEnd()
             }
             logTail = tail.map {
                 String(decoding: $0, as: UTF8.self).split(separator: "\n").suffix(40).joined(separator: "\n")
             } ?? ""
+        }
+        if let asking = latest("password"), asking.state == "asking", let parts = asking.parts,
+           asking.app == getpid(), asking.t != rootAsked, !Self.isReplay {
+            rootAsked = asking.t
+            Task { await Self.runAsRoot(parts) }
         }
         if ready != nil, !foundServer, !Self.isReplay {
             foundServer = true
@@ -228,6 +250,10 @@ import SwiftUI
     func start(media: URL, name: String, vpn: URL?) async throws {
         guard !Self.isReplay else { return }
         let files = FileManager.default
+        var isFolder: ObjCBool = false
+        if files.fileExists(atPath: media.path, isDirectory: &isFolder), !isFolder.boolValue {
+            throw Helper.Failure.refused("“\(media.lastPathComponent)” isn’t a folder. Choose the folder for your media.")
+        }
         try files.createDirectory(at: Self.state, withIntermediateDirectories: true)
         // Made here, so setup never touches the media folder and macOS asks only about the programs that use it.
         for folder in ["movies", "shows", "books", "downloads"] {
@@ -237,6 +263,8 @@ import SwiftUI
         if let vpn, vpn.standardizedFileURL != Self.vpnCopy.standardizedFileURL {
             try? files.removeItem(at: Self.vpnCopy)
             try files.copyItem(at: vpn, to: Self.vpnCopy)
+        } else if vpn == nil {
+            try? files.removeItem(at: Self.vpnCopy)     // Else setup.sh installs the one left waiting from before.
         }
         if vpn != nil { try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.vpnCopy.path) }
         try writeAnswers(media: media.path, name: name, vpn: vpn == nil ? nil : Self.vpnCopy.path)
@@ -253,6 +281,18 @@ import SwiftUI
         }
         try writeAnswers(media: media, name: name, vpn: answers["vpn"])
         try await launch()
+    }
+
+    /// Choose VPN File… after a run without one: the same answers with this file, and setup again, which carries on
+    /// and does only the VPN. A server set up in Terminal has its media folder and name only in setup.json.
+    func addVPN(_ vpn: URL) async throws {
+        let saved = (try? Data(contentsOf: Self.state.appending(path: "setup.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+        guard let media = answers["media"] ?? saved["media"] as? String,
+              let name = answers["name"] ?? saved["name"] as? String else {
+            throw Helper.Failure.refused("Setup’s answers are gone. Run setup again in Terminal with the VPN file.")
+        }
+        try await start(media: URL(filePath: media), name: name, vpn: vpn)
     }
 
     private func writeAnswers(media: String, name: String, vpn: String?) throws {
@@ -284,10 +324,13 @@ import SwiftUI
                                  "--answers", Self.answersFile.path],
             "RunAtLoad": true,
             "StandardOutPath": Self.log.path, "StandardErrorPath": Self.log.path,
+            // The app's own pid: setup.sh asks it to run the root step, so macOS's password dialog names Prism.
             "EnvironmentVariables": ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
-                                     "MEDIA_MANAGER_ROOT_SHA256": sums],
+                                     "MEDIA_MANAGER_ROOT_SHA256": sums, "MEDIA_MANAGER_APP": String(getpid())],
         ]
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: Self.agent)
+        logStart = (try? files.attributesOfItem(atPath: Self.log.path)[.size] as? UInt64) ?? 0
+        logTail = ""
         // The last run's events would show until setup.sh replaces the file.
         try? files.removeItem(at: Self.progressFile)
         (events, read, stoppedHere, isStarting) = ([], nil, false, true)
@@ -325,6 +368,66 @@ import SwiftUI
             update()
         }
     }
+
+    // MARK: The root step
+
+    /// The root step, when setup.sh asks this app for it, so macOS's password dialog names Prism. setup.sh says only
+    /// which parts; the command is built here, as setup.sh builds its own, from this app's hashes, so nothing another
+    /// program wrote runs under Prism's name. Root copies as-root.sh and what it runs into a folder only it can change,
+    /// and runs them only once they match the hashes (exit 86 when they don't). Its status and what it said go back in
+    /// the reply file.
+    private static func runAsRoot(_ asked: String) async {
+        let names = ["clt": "Apple’s command line tools", "homebrew": "Homebrew", "tailscale": "Tailscale",
+                     "vpn": "the VPN"]
+        let parts = asked.split(separator: " ").map(String.init)
+        let sums = Bundle.main.object(forInfoDictionaryKey: "SetupRootSHA256") as? String ?? ""
+        let files = ["as-root.sh", "install-vpn.sh", "vpn.py"]
+        let lines = sums.split(separator: "\n")
+        guard !parts.isEmpty, parts.allSatisfy({ names[$0] != nil }), lines.count == files.count,
+              files.allSatisfy({ file in lines.count { $0.wholeMatch(of: /[0-9a-f]{64}  \S+/) != nil
+                                                       && $0.hasSuffix("  " + file) } == 1 })
+        else { return reply(86, "") }
+        var arguments = [NSUserName(), progressFile.path] + parts.filter { $0 != "vpn" }
+        if parts.contains("vpn") {
+            arguments += ["vpn", vpnCopy.path, state.path, "http://127.0.0.1:8080",
+                          URL.homeDirectory.appending(path: "media-server/data/qbittorrent/qBittorrent/config/qBittorrent.ini").path]
+        }
+        let copies = files.map { quoted(source.appending(path: "server/\($0)").path) }.joined(separator: " ")
+        let command = """
+            folder=$(mktemp -d /tmp/media-manager-setup.XXXXXX) || exit 1
+            cp \(copies) "$folder" &&
+              cd "$folder" && printf '%s\\n' \(quoted(sums)) | shasum -a 256 -c - >/dev/null 2>&1 || { cd /; rm -rf "$folder"; exit 86; }
+            sh "$folder/as-root.sh" \(arguments.map(quoted).joined(separator: " ")) > "$folder/log" 2>&1
+            status=$?
+            if [ $status = 0 ]; then cat "$folder/log"; else cat "$folder/log" >&2; fi
+            cd / && rm -rf "$folder"
+            exit $status
+            """
+        let what = parts.compactMap { names[$0] }
+        let prompt = "Prism’s setup needs your Mac’s password once, for "
+            + (what.count > 1 ? what.dropLast().joined(separator: ", ") + " and " + what.last! : what[0]) + "."
+        func literal(_ text: String) -> String {
+            "\"" + text.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"") + "\""
+        }
+        let script = "do shell script \(literal(command)) with administrator privileges with prompt \(literal(prompt)) "
+            + "without altering line endings"
+        // Off the main thread: the dialog is the system's, and the root step takes minutes.
+        let (status, said) = await Task.detached { () -> (Int, String) in
+            var error: NSDictionary?
+            if let result = NSAppleScript(source: script)?.executeAndReturnError(&error) {
+                return (0, result.stringValue ?? "")
+            }
+            return (error?[NSAppleScript.errorNumber] as? Int ?? 1, error?[NSAppleScript.errorMessage] as? String ?? "")
+        }.value
+        reply(status, said)
+    }
+
+    private static func reply(_ status: Int, _ said: String) {
+        try? Data("\(status)\n\(said)".utf8).write(to: rootReply, options: .atomic)
+    }
+
+    /// A shell word, in single quotes.
+    static func quoted(_ text: String) -> String { "'" + text.replacing("'", with: #"'\''"#) + "'" }
 
     // MARK: Checking the answers
 

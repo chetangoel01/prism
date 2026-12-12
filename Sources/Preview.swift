@@ -7,7 +7,8 @@ import SwiftUI
 /// "search:dune", "open:1", "size:940x480", "look:dark" and "click:300,200"; each screen reads the ones
 /// it knows. tests/setup-screens.py's: "setup:install" opens the Setup window on that page (chooser, questions,
 /// commands or install), "going:0" has the run's job gone, "brew:missing" a Mac without Homebrew, "details:1" Show
-/// Details open and "setupheight:880" the window that tall; the events come from MEDIA_MANAGER_SETUP_STATE (Setup).
+/// Details open, "setupheight:880" the window that tall and "pick:vpn:/path" the VPN row's Choose… given that file; the
+/// events come from MEDIA_MANAGER_SETUP_STATE (Setup).
 enum Preview {
     private static let environment = ProcessInfo.processInfo.environment
     private static let words = (environment["MEDIA_MANAGER_STATE"] ?? "").split(separator: " ")

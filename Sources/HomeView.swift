@@ -216,7 +216,7 @@ struct HomeView: View {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(9))
             if Task.isCancelled { return }
-            if !heroIsHovered { withAnimation(.easeInOut(duration: 0.8)) { featured = (featured + 1) % heroes.count } }
+            if !heroIsHovered, !store.menuIsOpen { withAnimation(.easeInOut(duration: 0.8)) { featured = (featured + 1) % heroes.count } }
         }
     }
 

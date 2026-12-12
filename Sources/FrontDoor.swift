@@ -6,7 +6,7 @@ nonisolated func person(_ login: String) -> String { login.hasSuffix("@github") 
 /// The front door's HTTP, which the iPhone and iPad always use, and a Mac once it has connected with Connect: a call
 /// or a download with this device's own key, and the addresses that need no key (/hello, /join, /pair). Each app keeps
 /// the pairing itself (`pairing`, `keep`), names itself (`device`, `kind`) and says what a refused key means
-/// (`Connection.shared.removed()`).
+/// (`Connection.shared.removed(by:)`).
 nonisolated extension Helper {
     /// Where the front door is and this device's key, kept in the Keychain. Nothing about the server is built in. Its
     /// name and owner came with Connect from Dec 8, 2026; a pairing from before has them filled in by `refreshServer`.
@@ -78,12 +78,14 @@ nonisolated extension Helper {
         return Failure.noAnswer
     }
 
-    /// Throws unless the front door said yes. A 401 means another device removed this one.
+    /// Throws unless the front door said yes. A 401 means another device removed this one: the front door names it
+    /// when it knows.
     static func check(_ response: URLResponse, _ body: Data) async throws {
         switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
         case 200: return
         case 401:
-            await MainActor.run { Connection.shared.removed() }
+            let by = refusal(body)?.by
+            await MainActor.run { Connection.shared.removed(by: by) }
             throw Failure.notPaired
         case 403: throw Failure.otherAccount(message(body) ?? "This \(device) is signed in to Tailscale with another account.")
         case 400 ..< 500: throw Failure.refused(message(body) ?? "\(serverName) refused that.")
@@ -92,7 +94,15 @@ nonisolated extension Helper {
         }
     }
 
-    private static func message(_ data: Data) -> String? { (try? JSONDecoder().decode(Reply<Nothing>.self, from: data))?.message }
+    private struct Refusal: Decodable {
+        let message, by: String?
+    }
+
+    private static func refusal(_ data: Data) -> Refusal? { try? JSONDecoder().decode(Refusal.self, from: data) }
+    private static func message(_ data: Data) -> String? { refusal(data)?.message }
+
+    /// A server from before Connect (Dec 2026): its front door has no /hello or /join, and answers 404.
+    struct OldServer: Error {}
 
     /// One of the front door's own addresses, which need no key: /pair, /hello and /join.
     static func ask<Value: Decodable>(_ server: URL, _ method: String, _ path: String, _ body: [String: String]? = nil,
@@ -103,12 +113,18 @@ nonisolated extension Helper {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        return try decode(try await fetch(request))
+        let data: Data, response: URLResponse
+        do { (data, response) = try await session.data(for: request) } catch { throw unanswered(error, request) }
+        if path == "hello" || path == "join", (response as? HTTPURLResponse)?.statusCode == 404 { throw OldServer() }
+        try await check(response, data)
+        return try decode(data)
     }
 
-    /// Who the server is and its newest posters and backdrops, for Connect.
+    /// Who the server is and its newest posters and backdrops, for Connect. `version` is nil from a server older than
+    /// joining (Dec 2026), which can't connect a device by Connect.
     struct Hello: Decodable, Sendable {
         let name, owner: String
+        let version: Int?
         let posters, backdrops: [String]
     }
 
@@ -119,10 +135,11 @@ nonisolated extension Helper {
         let devices: [String: Int]
     }
 
-    /// The answer, once there is one: "waiting", "allowed" (with this device's key), "denied" or "expired".
+    /// The answer, once there is one: "waiting", "allowed" (with this device's key), "denied" (with the device that
+    /// didn't allow it, when the server knows) or "expired".
     struct Answer: Decodable, Sendable {
         let state: String
-        let key, id, name: String?
+        let key, id, name, by: String?
     }
 
     static func hello(_ server: URL, timeout: TimeInterval = 8) async throws -> Hello {
@@ -148,7 +165,9 @@ nonisolated extension Helper {
     /// Dec 8, 2026, which has no `serverInfo`.
     @MainActor static func refreshServer() async {
         struct Info: Decodable { let name, owner: String }
-        guard pairing != nil, let info: Info = try? await call("serverInfo"), var kept = pairing,
+        // Written only into the pairing it was asked for: one made meanwhile, for another server, keeps its own name.
+        guard let asked = pairing, let info: Info = try? await call("serverInfo"), var kept = pairing,
+              kept.server == asked.server, kept.key == asked.key,
               kept.serverName != info.name || kept.owner != info.owner else { return }
         kept.serverName = info.name
         kept.owner = info.owner

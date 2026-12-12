@@ -1255,6 +1255,12 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
     private var changes = 0
     private var askedForPictures: (hashes: Set<String>, time: Date)?
     private var lastRead = Date.distantPast
+    /// Since when a menu is open, the menu bar item's most often.
+    @ObservationIgnored private var menuOpened: Date?
+    /// For two minutes at most while a menu is open, nothing is read again and Home's picture doesn't turn: anything
+    /// new the menu shows rebuilds it, and the picture turning redraws it, either closing the submenu open in it, a
+    /// request's Allow among them.
+    var menuIsOpen: Bool { (menuOpened?.timeIntervalSinceNow ?? -.infinity) > -120 }
 
     /// Whether a window of the app can be seen. The menu bar item's own window does not count.
     static var isOnShow: Bool {
@@ -1266,6 +1272,11 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
     init() {
         Notifier.shared.store = self
         Task { await keepRefreshing() }
+        for (name, open) in [(NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.menuOpened = open ? .now : nil }
+            }
+        }
     }
 
     /// Every 5 seconds while a window is on show, and the stack's parts every 30. With only the menu bar item, the
@@ -1273,6 +1284,10 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
     private func keepRefreshing() async {
         var turn = 0
         while !Task.isCancelled {
+            if menuIsOpen {
+                try? await Task.sleep(for: .seconds(1))
+                continue
+            }
             if Store.isOnShow || lastRead.timeIntervalSinceNow < -25 { await refresh() }
             // At once the first time a window is on show, for what needs attention.
             if Store.isOnShow, turn % 6 == 0 || services == nil { Task { await readServices() } }

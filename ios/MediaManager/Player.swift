@@ -28,6 +28,8 @@ import SwiftUI
 
     /// How long Up Next counts down before the next episode plays.
     static let countdown = 15.0
+    /// Seconds of picture fetched before it starts.
+    private static let startAfter = 2.0
 
     let player = AVPlayer()
     private(set) var playback: Playback?
@@ -114,6 +116,8 @@ import SwiftUI
     /// How far a book's skip buttons and the remote's skip, in seconds (Settings' Books).
     var skipBack: Int { Preferences.shared.values.skipBack }
     var skipForward: Int { Preferences.shared.values.skipForward }
+    /// When the server was last told the link's speed (`link`), which it keeps for this network away.
+    @ObservationIgnored private var linkTold = Date.distantPast
     /// This phone's speed to the server, from the last stream. Kept between launches.
     @ObservationIgnored private var linkSpeed: Double {
         get { UserDefaults.standard.double(forKey: "linkSpeed") }
@@ -161,13 +165,17 @@ import SwiftUI
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: playable.kind == .book ? .spokenAudio : .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         quality = Quality(rawValue: UserDefaults.standard.object(forKey: qualityKey) as? Int ?? -1) ?? .automatic
-        cap = quality == .automatic ? Self.cap(linkSpeed) : quality.rawValue
+        // Automatic leaves the start to the server (-1): the original at home, 12 Mbps away, less on a network it knows
+        // is slower. From there it follows what the stream fetches.
+        cap = quality == .automatic ? -1 : quality.rawValue
+        linkTold = .distantPast
         do {
             let reply: Playback = if let kept = Downloaded.shared.title(for: playable) {
                 await Downloaded.shared.playback(of: kept, fromStart: fromStart)
             } else {
-                try await Helper.call("play", fields(playable, fromStart: fromStart), timeout: 60)
+                try await ask(playable, fromStart: fromStart)
             }
+            if cap < 0 { cap = reply.cap ?? 0 }
             // Closed or replaced while it started: that session ends at once.
             if isCurrent() {
                 if !wasShown {
@@ -298,9 +306,27 @@ import SwiftUI
         self.quality = quality
         UserDefaults.standard.set(quality.rawValue, forKey: qualityKey)
         hasSwitched = quality != .automatic     // Automatic may still switch once, as it does when a movie starts.
-        let cap = quality == .automatic ? Self.cap(linkSpeed) : quality.rawValue
-        guard playback?.isBook == false, cap != self.cap else { return }
+        // Automatic asks the server again where to start (-1), unless a reading of this stream already says.
+        let cap = quality == .automatic ? -1 : quality.rawValue
+        guard playback?.isBook == false, playback?.isKept == false, cap != self.cap else { return }
         await switchStream(cap: cap)
+    }
+
+    /// The server's play. A helper older than Dec 11 refuses Automatic's -1: that one starts by this phone's last
+    /// measured speed, as before.
+    private func ask(_ playable: Playable, fromStart: Bool) async throws -> Playback {
+        do {
+            return try await Helper.call("play", fields(playable, fromStart: fromStart), timeout: 60)
+        } catch Helper.Failure.refused where cap < 0 {
+            cap = Self.cap(linkSpeed)
+            return try await Helper.call("play", fields(playable, fromStart: fromStart), timeout: 60)
+        }
+    }
+
+    /// The Quality menu's Automatic, with what streams: "Automatic · 4K HDR · 12 Mbps".
+    var automaticName: String {
+        guard quality == .automatic, let stream = playback?.stream, !stream.isEmpty else { return Quality.automatic.name }
+        return "\(Quality.automatic.name) · \(stream)"
     }
 
     private func say(_ words: String) {
@@ -491,7 +517,14 @@ import SwiftUI
         watchers.forEach { $0.cancel() }
         (self.playback, isOpen, startedAt, chapter, subtitlesApplied, applied) = (playback, true, position, nil, false, nil)
         let options: [String: Any] = playback.mime.map { [AVURLAssetOverrideMIMETypeKey: $0] } ?? [:]
+        let streams = !playback.isBook && !playback.isKept
+        // The player asks under its own name, not the Mac's "Prism": it picks among Jellyfin's streams by the screen
+        // (an iPad's isn't HDR), and Jellyfin keeps one encoding per asker and title, whichever stream it is, so a stream
+        // the server started under the player's name could be handed to another of them (measured Dec 11).
         let item = AVPlayerItem(asset: AVURLAsset(url: playback.master ?? playback.url, options: options))
+        // The picture starts once two seconds have come, not the five or more the player waits for on its own; once it
+        // plays, the player goes back to filling up as far ahead as it likes (watch).
+        if streams { item.preferredForwardBufferDuration = Self.startAfter }
         player.replaceCurrentItem(with: item)
         // Before the stream is ready, so Jellyfin starts encoding here, not at the start and then again here.
         if position > 0 {
@@ -555,6 +588,7 @@ import SwiftUI
                 var wasPlaying = false
                 for await status in control {
                     self?.isPaused = status == .paused
+                    if status == .playing, item.preferredForwardBufferDuration > 0 { item.preferredForwardBufferDuration = 0 }
                     // A movie that pauses says where; a book waits for the minute, for Audiobookshelf's sign-in limit.
                     if wasPlaying, status == .paused, self?.playback?.isBook == false { self?.report() }
                     wasPlaying = status == .playing
@@ -588,6 +622,10 @@ import SwiftUI
                   full > 0, event.observedBitrate > 0 else { return }
             let speed = event.observedBitrate
             linkSpeed = speed
+            if playback.network == "away", Date.now.timeIntervalSince(linkTold) > 120 {
+                linkTold = .now
+                Task { let _: Nothing? = try? await Helper.call("link", ["speed": min(speed, 10_000_000_000)]) }
+            }
             let fits = Double(full) * 1.2 < speed
             let cap = fits ? 0 : Self.cap(speed)
             let tooSlow = Double(bitrate) * 1.2 > speed
@@ -598,9 +636,10 @@ import SwiftUI
         }
     }
 
-    /// Bits a second to ask Jellyfin for: well under the link's speed, which varies. 0 asks for the original.
+    /// Bits a second to ask for: well under the link's speed, which varies, and no more than the server's own HEVC needs
+    /// to look as the original does (12 Mbps, picked from side-by-side pictures, Dec 11). 0 asks for the original.
     private static func cap(_ speed: Double) -> Int {
-        speed > 0 ? Int(min(max(speed * 0.6, 1_000_000), 400_000_000)) : 0
+        speed > 0 ? Int(min(max(speed * 0.6, 1_000_000), 12_000_000)) : 0
     }
 
     /// The same title from where the person is, in a stream that carries at most this many bits a second, with the
@@ -623,10 +662,11 @@ import SwiftUI
         guard let old = playback, !old.isBook, !old.isKept, let playing else { return false }
         let was = self.cap
         self.cap = cap
-        guard let reply: Playback = try? await Helper.call("play", fields(playing, fromStart: false), timeout: 60) else {
+        guard let reply: Playback = try? await ask(playing, fromStart: false) else {
             self.cap = was
             return false
         }
+        if self.cap < 0 { self.cap = reply.cap ?? 0 }
         guard self.playing == playing, playback?.session == old.session, isOpen else {
             send(reply, position: reply.position, done: true)
             return false

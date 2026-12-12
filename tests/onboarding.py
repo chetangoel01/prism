@@ -5,7 +5,7 @@
 
 A Mac with no ssh connects with Connect, works through the front door with its own key (calls, a download through
 /save), then a phone asks to connect and the Mac allows it, and each is removed again: the phone removes the Mac,
-which lands back on Connect, then removes itself. checks.txt says what passed, frontdoor.log has every request the
+which lands back on Connect saying the phone removed it (mac-removed.png), then removes itself. checks.txt says what passed, frontdoor.log has every request the
 front door answered, calls.txt every call the stand-in answered and who made it, and the pictures show the Mac at each
 step. The stand-in is named Studio, so every place the Mac
 names its server shows whether it took the name from Connect.
@@ -177,7 +177,7 @@ def phone_joins(port, pairing):
     asked = asked.get('data') or {}
     check('A phone asks to connect and gets a number', status == 200 and len(asked.get('number', '')) == 4, asked)
     check('The phone hears there are two Macs that can allow it', asked.get('devices', {}).get('mac') == 2, asked.get('devices'))
-    app, window = mac('Home', 'window:settings scroll:devices', windows=2)
+    app, window = mac('Home', 'window:settings settings:devices', windows=2)
     try:
         time.sleep(8)
         shoot(window, 'mac-devices-asking')

@@ -8,11 +8,17 @@ import SwiftUI
 struct SettingsView: View {
     enum Page: String { case general, playback, downloads, books, discover, devices }
 
-    /// tests/screens.py: "settings:playback" opens on that tab.
-    @State private var page = Page(rawValue: Preview.word("settings") ?? "") ?? .general
+    /// The tab on show. tests/screens.py: "settings:playback" opens on that tab. A device asking's notification sets
+    /// Devices (Notifier.showDevices).
+    @Observable final class Shown {
+        static let shared = Shown()
+        var page = Page(rawValue: Preview.word("settings") ?? "") ?? .general
+    }
+
+    @State private var shown = Shown.shared
 
     var body: some View {
-        TabView(selection: $page) {
+        TabView(selection: $shown.page) {
             SwiftUI.Tab("General", systemImage: "gearshape", value: Page.general) { GeneralSettings() }
             SwiftUI.Tab("Playback", systemImage: "play", value: Page.playback) { PlaybackSettings() }
             SwiftUI.Tab("Downloads", systemImage: "arrow.down", value: Page.downloads) { DownloadSettings() }

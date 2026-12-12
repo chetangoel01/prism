@@ -46,6 +46,7 @@ struct MediaManagerApp: App {
             }
             FindCommand()
             TextSizeCommands(store: store)
+            SetupCommand()
         }
 
         SwiftUI.Settings {
@@ -90,6 +91,21 @@ struct MediaManagerApp: App {
             MenuBarLabel().modifier(Preview.Lifecycle()).environment(store)
         }
         .menuBarExtraStyle(.menu)
+    }
+}
+
+/// Prism Setup in the Window menu on a Mac setup made the server, for its last page: the pairing code, and Choose VPN
+/// File… when downloads are off.
+private struct SetupCommand: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(before: .windowList) {
+            if Connection.shared.isLocal && Setup.shared.mode != nil {
+                Button("Prism Setup") { openWindow(id: "setup") }
+                Divider()
+            }
+        }
     }
 }
 
@@ -138,6 +154,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         !Store.showsMenuBarItem && !Setup.shared.isGoing
     }
 
+    /// Prism in the Dock while setup goes on, or didn't finish, shows setup.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard Setup.shared.isUnfinished, let show = Setup.shared.show else { return true }
+        show()
+        return false
+    }
+
     /// The preferences as another device may have changed them, and downloads watched long enough ago.
     func applicationDidBecomeActive(_ notification: Notification) {
         Downloaded.shared.sweep()
@@ -166,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await Preferences.shared.load() }
         Task { await Downloaded.shared.sendPlaces() }     // Watched in a download while the server was away.
         Task { await Setup.shared.attach() }     // A setup run that went on while the app was closed.
+        Task { await Connection.shared.pairOverSSH() }     // Calls over HTTP from then on, where ssh took 0.7 s each.
         let event = NSAppleEventManager.shared().currentAppleEvent
         let atLogin = event?.eventID == kAEOpenApplication
             && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
@@ -367,9 +391,10 @@ struct ContentView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { MainWindow.shared.fit($0) }
         .task { Preview.windowAppeared() }
         .task {
-            // A setup run going on, or one that stopped without saying so, opens its window at launch.
+            // A setup run going on, or one that didn't finish, opens its window at launch.
+            Setup.shared.show = { openWindow(id: "setup") }
             await Setup.shared.attach()
-            if Setup.shared.wantsWindow && !Self.offeredSetup || Preview.word("setup") != nil {
+            if Setup.shared.isUnfinished && !Self.offeredSetup || Preview.word("setup") != nil {
                 openWindow(id: "setup")
             }
             Self.offeredSetup = true

@@ -32,13 +32,34 @@ import SystemConfiguration
         notice = nil
     }
 
-    /// The front door refused this Mac's key: another device removed it.
-    func removed() {
-        guard pairing != nil else { return }
-        notice = "\(Helper.serverName) removed this Mac."
+    /// The front door refused this Mac's key: another device removed it (`by`, when the server knows). A Mac with its
+    /// own ssh goes on over ssh.
+    func removed(by: String? = nil) {
+        guard let pairing else { return }
+        let server = pairing.serverName ?? pairing.server.host() ?? pairing.server.absoluteString
         Helper.keep(nil)
-        pairing = nil
+        self.pairing = nil
+        if Helper.hasSSH { return }
+        notice = by.map { "\($0) removed this Mac." } ?? "This Mac was removed from \(server)."
         Reach.shared.forget()
+    }
+
+    /// A Mac that reaches the server over ssh with its own key pairs itself with the front door, once (the helper's
+    /// pairMac): its calls then go over HTTP to the helper kept loaded there, a few hundredths of a second each where
+    /// one over ssh takes about 0.7 s before the helper starts. A server older than Dec 11 refuses, and ssh goes on.
+    func pairOverSSH() async {
+        guard pairing == nil, Helper.hasSSH else { return }
+        struct Paired: Decodable {
+            let server: URL
+            let key, id, name: String
+            let serverName, owner: String?
+        }
+        guard let made: Paired = try? await Helper.call("pairMac", ["name": ConnectPage.computerName,
+                                                                   "model": await ConnectPage.model()]),
+              pairing == nil else { return }
+        Helper.keep(.init(server: made.server, key: made.key, id: made.id, name: made.name, serverName: made.serverName,
+                          owner: made.owner))
+        paired()
     }
 }
 
@@ -54,17 +75,21 @@ struct ConnectPage: View {
     @Environment(Store.self) private var store
     @Environment(\.openWindow) private var openWindow
     @State private var connection = Connection.shared
+    @State private var setup = Setup.shared
     /// Nil while it is read; `.missing` when this Mac has no Tailscale.
     @State private var tailnet: Tailnet?
     /// Nil while it looks.
     @State private var found: [Found]?
     @State private var chosen: Found?
+    /// A server that refused this Mac's Tailscale login, in its own words, when none answered.
+    @State private var otherAccount: String?
     @State private var asking: Helper.Asking?
     @State private var isAsking = false
     @State private var failure: String?
     @State private var isEntering = false
 
     private var name: String? { chosen?.hello.name }
+    private var isOn: Bool { if case .on? = tailnet { true } else { false } }
 
     var body: some View {
         GeometryReader { space in
@@ -84,13 +109,20 @@ struct ConnectPage: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.top, 8)
-                    checks.padding(.top, 28)
-                    action.padding(.top, 24)
-                    Text(failure ?? connection.notice ?? "You’ll allow it on another device, or on \(name ?? "your server") itself.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 12)
+                    // While setup makes this Mac the server, Tailscale and the server are setup's to do.
+                    if setup.isUnfinished {
+                        setupState.padding(.top, 28)
+                    } else {
+                        checks.padding(.top, 28)
+                        action.padding(.top, 24)
+                    }
+                    if let line = failure ?? connection.notice ?? name.map({ "You’ll allow it on another device, or on \($0) itself." }) {
+                        Text(line)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 12)
+                    }
                     // A link's height, so the page still fits its budget in the smallest window.
                     Button("Make This Mac the Server") { openWindow(id: "setup") }
                         .buttonStyle(.link)
@@ -119,13 +151,27 @@ struct ConnectPage: View {
         }
     }
 
+    private var setupState: some View {
+        VStack(spacing: 24) {
+            CheckRow(state: setup.isGoing ? .working : .problem,
+                     title: setup.isGoing ? "Setup is running" : setup.ending == .failed ? "Setup didn’t finish" : "Setup stopped",
+                     line: setup.isGoing ? "It’s making this Mac the server." : setup.sentence ?? "")
+                .background(Look.raised, in: .rect(cornerRadius: 18, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.quaternary, lineWidth: 0.5) }
+            Button("Show Setup") { openWindow(id: "setup") }.buttonStyle(PrimaryButton(onPage: true))
+        }
+    }
+
     private var checks: some View {
         VStack(spacing: 0) {
             switch tailnet {
             case nil: CheckRow(state: .working, title: "Tailscale", line: "Checking this Mac’s Tailscale.")
             case .missing?: CheckRow(state: .problem, title: "Tailscale isn’t on this Mac",
                                      line: "Install it from tailscale.com and sign in, then come back here.")
-            case .off?: CheckRow(state: .problem, title: "Tailscale is off", line: "Turn it on in the Tailscale app, then come back here.")
+            case .off(let app)?:
+                CheckRow(state: .problem, title: "Tailscale is off",
+                         line: app ? "Turn it on in the Tailscale app, then come back here."
+                             : "Turn it on with “tailscale up” in Terminal, then come back here.")
             case .on(let login, _)?: CheckRow(state: .done, title: "Tailscale is on", line: "This Mac is on your tailnet as \(person(login)).")
             }
             Divider().padding(.leading, 52)
@@ -140,14 +186,19 @@ struct ConnectPage: View {
     @ViewBuilder private var server: some View {
         if case .on? = tailnet {
             if let chosen {
-                CheckRow(state: .done, title: "\(chosen.hello.name) answers", line: "Found at \(chosen.server.host() ?? "").") {
+                // A server from before joining answers /hello without a version, and can't take Connect.
+                let isOld = chosen.hello.version == nil
+                CheckRow(state: isOld ? .problem : .done,
+                         title: isOld ? "\(chosen.hello.name) needs an update" : "\(chosen.hello.name) answers",
+                         line: isOld ? Self.oldServer(chosen.hello.name) : "Found at \(chosen.server.host() ?? "").") {
                     if let found, found.count > 1 {
-                        // Several servers on the tailnet: which one.
+                        // Several servers on the tailnet: which one, ticked.
                         Menu("Choose") {
                             // Two with one name say where each is.
                             ForEach(found) { one in
                                 let twin = found.contains { $0.server != one.server && $0.hello.name == one.hello.name }
-                                Button(twin ? "\(one.hello.name) (\(one.server.host() ?? ""))" : one.hello.name) { pick(one) }
+                                Toggle(twin ? "\(one.hello.name) (\(one.server.host() ?? ""))" : one.hello.name,
+                                       isOn: Binding(get: { one.server == chosen.server }, set: { _ in pick(one) }))
                             }
                         }
                         .fixedSize()
@@ -155,6 +206,10 @@ struct ConnectPage: View {
                 }
             } else if found == nil {
                 CheckRow(state: .working, title: "Your server", line: "Asking each device on your tailnet.")
+            } else if let otherAccount {
+                CheckRow(state: .problem, title: "Another Tailscale account", line: otherAccount) {
+                    Button("Enter Address…") { isEntering = true }
+                }
             } else {
                 CheckRow(state: .problem, title: "No server found", line: "No device on your tailnet answers.") {
                     Button("Enter Address…") { isEntering = true }
@@ -170,7 +225,7 @@ struct ConnectPage: View {
         case .missing?:
             Button("Get Tailscale") { NSWorkspace.shared.open(URL(string: "https://tailscale.com/download/mac")!) }
                 .buttonStyle(PrimaryButton(onPage: true))
-        case .off?:
+        case .off(app: true)?:
             Button("Open Tailscale") { Tailnet.open() }.buttonStyle(PrimaryButton(onPage: true))
         default:
             Button {
@@ -180,7 +235,7 @@ struct ConnectPage: View {
             }
             .buttonStyle(PrimaryButton(onPage: true))
             .keyboardShortcut(.defaultAction)
-            .disabled(chosen == nil || isAsking)
+            .disabled(chosen == nil || chosen?.hello.version == nil || isAsking || !isOn)
         }
     }
 
@@ -201,25 +256,40 @@ struct ConnectPage: View {
         let read = await Tailnet.read()
         tailnet = read
         guard case .on(_, let peers) = read else { return }
-        // A server already chosen, or typed, stays while it answers.
-        if let chosen, (try? await Helper.hello(chosen.server, timeout: 2)) != nil { return }
-        let answered = await withTaskGroup(of: Found?.self) { group in
+        // A server already chosen, or typed, stays while it answers. One that now refuses this login says so.
+        var refused: String?
+        if let chosen {
+            do {
+                _ = try await Helper.hello(chosen.server, timeout: 2)
+                return
+            } catch Helper.Failure.otherAccount(let message) {
+                refused = message
+            } catch {}
+        }
+        let answers = await withTaskGroup(of: Result<Found, any Error>.self) { group in
             for address in peers {
                 group.addTask {
                     let server = URL(string: "http://\(address):4172")!
-                    return (try? await Helper.hello(server, timeout: 2)).map { Found(server: server, hello: $0) }
+                    do { return .success(Found(server: server, hello: try await Helper.hello(server, timeout: 2))) } catch { return .failure(error) }
                 }
             }
-            var all: [Found] = []
-            for await one in group { if let one { all.append(one) } }
-            return all.sorted { $0.hello.name < $1.hello.name }
+            var all: [Result<Found, any Error>] = []
+            for await one in group { all.append(one) }
+            return all
         }
+        let answered = answers.compactMap { try? $0.get() }.sorted { $0.hello.name < $1.hello.name }
+        for case .failure(Helper.Failure.otherAccount(let message)) in answers { refused = refused ?? message }
         found = answered
         chosen = answered.first
+        otherAccount = answered.isEmpty ? refused : nil
     }
+
+    /// What Connect says of a server older than joining.
+    static func oldServer(_ name: String) -> String { "\(name) runs an older Prism. Update it by running setup on it again." }
 
     private func pick(_ one: Found) {
         chosen = one
+        otherAccount = nil
         if !(found ?? []).contains(where: { $0.server == one.server }) { found = (found ?? []) + [one] }
     }
 
@@ -230,6 +300,10 @@ struct ConnectPage: View {
         Task {
             do {
                 asking = try await Helper.join(found.server, name: Self.computerName, model: await Self.model())
+            } catch is Helper.OldServer {
+                failure = Self.oldServer(found.hello.name)
+            } catch Helper.Failure.noAnswer {
+                failure = "\(found.hello.name) isn’t answering."
             } catch {
                 failure = error.localizedDescription
             }
@@ -243,6 +317,7 @@ struct ConnectPage: View {
         connection.notice = notice
         guard Helper.pairing != nil else { return }
         connection.paired()
+        Notifier.shared.askPermission()     // Now, so the first device asking gets its banner.
         Task {
             await Reach.shared.check()
             await store.refreshEverything()
@@ -251,12 +326,12 @@ struct ConnectPage: View {
 
     /// What this Mac is called in Sharing settings, as the other devices will list it. MEDIA_MANAGER_MAC_NAME stands in
     /// for it in tests' pictures, which would otherwise show the name of whichever Mac took them.
-    private static var computerName: String {
+    static var computerName: String {
         ProcessInfo.processInfo.environment["MEDIA_MANAGER_MAC_NAME"] ?? (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Mac"
     }
 
     /// "MacBook Pro", "Mac mini": as the server's own is read for Find Your Server.
-    private static func model() async -> String {
+    static func model() async -> String {
         guard let (output, _) = try? await Helper.run("/usr/sbin/system_profiler", ["SPHardwareDataType", "-json"], input: Data(), timeout: 10),
               let read = try? JSONSerialization.jsonObject(with: output) as? [String: [[String: Any]]],
               let name = read["SPHardwareDataType"]?.first?["machine_name"] as? String else { return "Mac" }
@@ -328,6 +403,8 @@ private struct WaitingSheet: View {
     let asking: Helper.Asking
     let found: ConnectPage.Found
     let finish: (String?) -> Void
+    /// Polls in a row that got no answer: from the second, the sheet says the server isn't answering.
+    @State private var failures = 0
 
     var body: some View {
         VStack(spacing: 14) {
@@ -344,7 +421,7 @@ private struct WaitingSheet: View {
                 .accessibilityLabel(asking.number.map(String.init).joined(separator: " "))
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Waiting for Allow…")
+                Text(failures >= 2 ? "\(found.hello.name) isn’t answering. Still waiting…" : "Waiting for Allow…")
             }
             .foregroundStyle(.secondary)
             Button("Cancel") {
@@ -370,17 +447,22 @@ private struct WaitingSheet: View {
                 return
             } catch {
                 // No answer for now, as when the network changes: ask again until the request runs out.
-                if Date.now.timeIntervalSince1970 > asking.expires { return finish("That request expired. Ask again.") }
+                failures += 1
+                if Date.now.timeIntervalSince1970 > asking.expires {
+                    return finish("\(found.hello.name) stopped answering. Ask again once it’s back.")
+                }
                 try? await Task.sleep(for: .seconds(2))
                 continue
             }
+            failures = 0
             switch answer.state {
             case "allowed":
                 guard let key = answer.key, let id = answer.id, let name = answer.name else { return finish("That request expired. Ask again.") }
                 Helper.keep(Helper.Pairing(server: found.server, key: key, id: id, name: name,
                                            serverName: found.hello.name, owner: found.hello.owner))
                 return finish(nil)
-            case "denied": return finish("\(found.hello.name) didn’t allow this Mac.")
+            case "denied":
+                return finish(answer.by.map { "\($0) didn’t allow this Mac." } ?? "This Mac wasn’t allowed to connect to \(found.hello.name).")
             case "expired": return finish("That request expired. Ask again.")
             default: continue
             }
@@ -399,9 +481,12 @@ private struct EnterAddress: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Enter Address").font(.title3.bold())
+            Text("The server’s tailnet address and port, or its ts.net name.").foregroundStyle(.secondary)
             TextField("100.64.0.1:4172", text: $text).textFieldStyle(.roundedBorder).onSubmit(go)
+                .onChange(of: text) { failure = nil }
             if let failure { Text(failure).font(.callout).foregroundStyle(.secondary) }
             HStack {
+                if isChecking { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Find") { go() }.keyboardShortcut(.defaultAction).disabled(text.isEmpty || isChecking)
@@ -412,24 +497,32 @@ private struct EnterAddress: View {
     }
 
     private func go() {
-        guard let server = Self.address(text) else { return failure = "That isn’t an address." }
+        let typed = text.trimmingCharacters(in: .whitespaces)
+        guard let server = Self.address(typed) else { return failure = "That isn’t an address." }
+        failure = nil
         isChecking = true
         Task {
             do {
                 picked(server, try await Helper.hello(server, timeout: 8))
                 dismiss()
+            } catch Helper.Failure.otherAccount(let message) {
+                failure = message
+            } catch is Helper.OldServer {
+                failure = ConnectPage.oldServer(typed)
             } catch {
-                failure = "\(server.host() ?? text) didn’t answer as a Prism server."
+                failure = "\(typed) didn’t answer as a Prism server."
             }
             isChecking = false
         }
     }
 
-    /// "192.0.2.10" as http://192.0.2.10:4172, the front door on the tailnet; a ts.net name over https.
+    /// "192.0.2.10" as http://192.0.2.10:4172, the front door on the tailnet; a ts.net name over https. Nil unless the
+    /// host is an IP address or a DNS name.
     static func address(_ typed: String) -> URL? {
         let text = typed.trimmingCharacters(in: .whitespaces)
-        if text.contains("://") { return URL(string: text) }
-        let host = text.split(separator: ":").first.map(String.init) ?? text
+        guard let url = URL(string: text.contains("://") ? text : "http://\(text)"), let host = url.host(percentEncoded: true),
+              host.wholeMatch(of: /[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[?[0-9A-Fa-f:.]+\]?/) != nil else { return nil }
+        if text.contains("://") { return url }
         if host.hasSuffix(".ts.net") { return URL(string: "https://\(host)") }
         return URL(string: "http://\(text.contains(":") ? text : text + ":4172")")
     }
@@ -487,7 +580,9 @@ private struct BackdropWall: View {
 /// This Mac's Tailscale, from its command line (the app's, or Homebrew's): on or off, whose tailnet, and the tailnet
 /// addresses of the other devices online.
 enum Tailnet {
-    case missing, off
+    case missing
+    /// `app`: the Tailscale app's own command answered, not Homebrew's, which has no app to open.
+    case off(app: Bool)
     case on(login: String, peers: [String])
 
     private static let commands = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale",
@@ -497,7 +592,7 @@ enum Tailnet {
         guard let command = commands.first(where: FileManager.default.isExecutableFile) else { return .missing }
         guard let (output, _) = try? await Helper.run(command, ["status", "--json"], input: Data(), timeout: 5),
               let status = try? JSONSerialization.jsonObject(with: output) as? [String: Any],
-              status["BackendState"] as? String == "Running" else { return .off }
+              status["BackendState"] as? String == "Running" else { return .off(app: command == commands[0]) }
         let users = status["User"] as? [String: [String: Any]] ?? [:]
         let me = (status["Self"] as? [String: Any])?["UserID"].map { "\($0)" }
         let peers = (status["Peer"] as? [String: [String: Any]] ?? [:]).values

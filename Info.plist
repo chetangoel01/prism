@@ -13,7 +13,10 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- As the iPhone app's: everything it loads over the network is the server's, over plain http inside the tailnet,
+       which WireGuard encrypts: the front door at its tailnet address, and Jellyfin's streams. ATS can't name an IP
+       address, and refuses one with only ...ForMedia here (error -1022, checked Dec 11). -->
   <key>NSAppTransportSecurity</key><dict>
-    <key>NSAllowsArbitraryLoadsForMedia</key><true/>
+    <key>NSAllowsArbitraryLoads</key><true/>
   </dict>
 </dict></plist>

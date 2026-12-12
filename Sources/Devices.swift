@@ -186,8 +186,9 @@ enum Notify: String, CaseIterable, Identifiable {
 /// device asking to connect (with Allow and Don't Allow; the menu bar item's menu and Settings → Devices show it too).
 /// Each is noticed as the app reads the server, which it goes on doing from the menu bar, and told once: what was told
 /// is kept by ID, and the first time a kind is read, what is there already is only noted. While the app is in front its
-/// own screens show the first three, so they aren't posted then. Permission is asked for at the first one, not at
-/// launch. None under tests: the test app shares the installed app's permission, and the Mac may be in use. "notify:1",
+/// own screens show the first three, so they aren't posted then. Permission is asked for when this Mac connects, so the
+/// first device asking gets its banner, or else at the first one; never at launch. A click on a device asking's
+/// notification opens Settings → Devices. None under tests: the test app shares the installed app's permission, and the Mac may be in use. "notify:1",
 /// for tests/onboarding-flows.py's picture, posts a request to connect anyway where the Mac already allows them,
 /// silently, and takes it away again.
 @Observable final class Notifier: NSObject, UNUserNotificationCenterDelegate {
@@ -218,6 +219,13 @@ enum Notify: String, CaseIterable, Identifiable {
             UNNotificationAction(identifier: "deny", title: "Don’t Allow"),
             UNNotificationAction(identifier: "allow", title: "Allow"),
         ], intentIdentifiers: [])])
+    }
+
+    /// When this Mac connects with Connect.
+    func askPermission() {
+        guard isOn, !isPicture, !hasAsked else { return }
+        hasAsked = true
+        Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) }
     }
 
     func set(_ kind: Notify, _ on: Bool) {
@@ -343,8 +351,21 @@ enum Notify: String, CaseIterable, Identifiable {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let (id, action) = (response.notification.request.identifier, response.actionIdentifier)
+        if action == UNNotificationDefaultActionIdentifier, response.notification.request.content.categoryIdentifier == "join" {
+            await Notifier.shared.showDevices()
+        }
         guard action == "allow" || action == "deny" else { return }
         await Notifier.shared.store?.change(action, ["id": id])
+    }
+
+    /// Settings → Devices, where the request waits with its number. Through the app menu's Settings…, as ⌘, opens it:
+    /// SwiftUI's openSettings is only for views, and no view of the app may be open.
+    func showDevices() {
+        SettingsView.Shown.shared.page = .devices
+        NSApp.activate()
+        if let menu = NSApp.mainMenu?.items.first?.submenu, let index = menu.items.firstIndex(where: { $0.keyEquivalent == "," }) {
+            menu.performActionForItem(at: index)
+        }
     }
 
     /// Shown while the app is in front too.

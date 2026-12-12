@@ -96,9 +96,13 @@ struct SettingsScreen: View {
             .confirmationDialog("Disconnect from \(Helper.serverName)?", isPresented: $isForgetting, titleVisibility: .visible) {
                 Button("Disconnect", role: .destructive) { Task { await disconnect() } }
             } message: {
-                Text("This \(Helper.device) forgets its key, and \(Helper.serverName) stops listing it. To use it again, connect it and allow it on another device.")
+                Text(Reach.shared.isOnline
+                     ? "This \(Helper.device) forgets its key, and \(Helper.serverName) stops listing it. To use it again, connect it and allow it on another device."
+                     : "This \(Helper.device) forgets its key. \(Helper.serverName) isn’t answering, so it keeps listing this \(Helper.device) until it’s removed in Settings → Devices on another device.")
             }
         }
+        // Over Settings and its pages, rather than closing it to show over the tabs.
+        .modifier(AllowsRequests())
     }
 
     private func row(_ page: SettingsPage, _ title: String, _ symbol: String, _ color: Color, value: String? = nil) -> some View {
@@ -115,12 +119,19 @@ struct SettingsScreen: View {
         if let read: Devices = try? await Helper.call("devices") { devices = read.devices }
     }
 
-    /// The server takes its key away too, where it can be reached: offline, this phone forgets it all the same.
+    /// The server takes its key away too, where it can be reached: offline, this phone forgets it all the same, and
+    /// Connect says the server still lists it.
     private func disconnect() async {
-        if let id = Helper.pairing?.id { let _: Nothing? = try? await Helper.call("removeDevice", ["id": id], timeout: 8) }
+        let server = Helper.serverName
+        var told = false
+        if let id = Helper.pairing?.id {
+            let removed: Nothing? = try? await Helper.call("removeDevice", ["id": id], timeout: 8)
+            told = removed != nil
+        }
         Connection.shared.forget()
         // A poll can meet the removed key first and say another device removed it; the person did it themselves.
-        Connection.shared.notice = nil
+        Connection.shared.notice = told ? nil
+            : "\(server) didn’t answer, so it still lists this \(Helper.device). Remove it in Settings → Devices on another device."
     }
 }
 

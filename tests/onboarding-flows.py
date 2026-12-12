@@ -108,7 +108,7 @@ def phone_asks(udid):
 
 def mac_sees(request):
     """The Mac shows the iPhone's request in Settings → Devices, its menu and a notification."""
-    app, window = mac('window:settings scroll:devices', windows=2)
+    app, window = mac('window:settings settings:devices', windows=2)
     try:
         time.sleep(8)
         shoot_mac(window, 'mac-devices-asking')

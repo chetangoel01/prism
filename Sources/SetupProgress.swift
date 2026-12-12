@@ -7,7 +7,7 @@ struct SetupInstall: View {
 
     /// B2's rows: the name, and the steps that drive it.
     static let rows: [(name: String, steps: [String])] = [
-        ("Apple’s command line tools", ["clt"]), ("Homebrew", ["homebrew"]), ("Tailscale", ["tailscale"]),
+        ("Apple’s command line tools", ["clt"]), ("Homebrew", ["homebrew", "python"]), ("Tailscale", ["tailscale"]),
         ("VPN tunnel", ["vpn"]), ("Jellyfin", ["jellyfin"]), ("Radarr and Sonarr", ["radarr", "sonarr"]),
         ("Prowlarr", ["prowlarr"]), ("Seerr", ["seerr"]), ("Audiobookshelf", ["audiobookshelf"]),
         ("qBittorrent", ["qbittorrent"]), ("Bazarr", ["bazarr"]), ("Prism", ["frontdoor"]),
@@ -40,8 +40,8 @@ struct SetupInstall: View {
                   subtitle: setup.sentence ?? timeLeft) {
             VStack(alignment: .leading, spacing: 14) {
                 if setup.ending == nil { ProgressView(value: setup.progress) }
-                if setup.isGoing, setup.latest("password")?.state == "asking" {
-                    Note(symbol: "lock.fill", text: "Enter your Mac’s password in the dialog.")
+                if setup.isGoing, let password = setup.latest("password"), password.state == "asking" {
+                    Note(symbol: "lock.fill", text: password.detail.nonEmpty ?? "Enter your Mac’s password in the dialog.")
                 }
                 if setup.isGoing, let tailscale = setup.latest("tailscale"), tailscale.state == "asking" {
                     Note(symbol: "person.badge.key.fill", text: "Sign in to Tailscale in your browser.") {
@@ -50,27 +50,48 @@ struct SetupInstall: View {
                         }
                     }
                 }
-                // Two columns, so every row is in sight in a window of a usual size.
-                HStack(alignment: .top, spacing: -20) {
-                    ForEach([Self.rows.prefix(6), Self.rows.suffix(6)], id: \.first?.name) { column in
-                        Form {
-                            ForEach(column, id: \.name) { row in
-                                let events = row.steps.compactMap(setup.latest)
-                                let state = Self.state(events, of: row.steps.count, ended: setup.ending != nil)
-                                // A row setup stopped in says nothing it was doing.
-                                StateRow(state: state, title: row.name,
-                                         line: state == "stopped" ? nil : events.max { $0.t < $1.t }?.detail.nonEmpty)
+                if setup.isGoing, Self.services.dropFirst().contains(where: { setup.latest($0) != nil }) {
+                    Label("As each service starts, macOS shows a notice and lists it in Login Items.", systemImage: "bell")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                // Two columns, so every row is in sight in a window of a usual size; in a short one, they scroll as one.
+                ScrollView {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach([Self.rows.prefix(6), Self.rows.suffix(6)], id: \.first?.name) { column in
+                            GroupBox {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    ForEach(Array(column.enumerated()), id: \.element.name) { index, row in
+                                        if index > 0 { Divider() }
+                                        self.row(row).padding(.vertical, 7).padding(.horizontal, 4)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                }
                             }
                         }
-                        .formStyle(.grouped)
-                        .scrollContentBackground(.hidden)
                     }
                 }
-                .padding(.horizontal, -20)
-                .padding(.top, -20)
+                .scrollBounceBehavior(.basedOnSize)
             }
         } footer: {
             SetupFooter(changeAnswers: changeAnswers)
+        }
+    }
+
+    @ViewBuilder private func row(_ row: (name: String, steps: [String])) -> some View {
+        // Homebrew's Python comes after the root step, from setup.sh: until it has an event, Homebrew's own decides,
+        // and Python says nothing unless it's installing.
+        let steps = row.steps.filter { $0 != "python" || setup.latest($0) != nil }
+        let events = steps.compactMap(setup.latest)
+        let state = Self.state(events, of: steps.count, ended: setup.ending != nil)
+        // No VPN file: the tunnel and qBittorrent are off, not done, unless an earlier run set them up.
+        if ["vpn", "qbittorrent"].contains(row.steps[0]), setup.answers["vpn"] == nil,
+           setup.latest("qbittorrent")?.state != "done", !events.isEmpty, events.allSatisfy({ $0.state == "skipped" }) {
+            StateRow(state: "off", title: row.name, line: "Off: no VPN file, so no downloads.")
+        } else {
+            // A row setup stopped in says nothing it was doing.
+            StateRow(state: state, title: row.name,
+                     line: state == "stopped" ? nil : events.filter { $0.step != "python" || $0.detail.nonEmpty != nil }
+                        .max { $0.t < $1.t }?.detail.nonEmpty)
         }
     }
 
@@ -163,13 +184,15 @@ private struct StateRow: View {
                 case "running": ProgressView().controlSize(.small)
                 case "asking": Image(systemName: "hand.raised.circle.fill").foregroundStyle(.white, Color.accentColor)
                 case "failed": Image(systemName: "xmark.circle.fill").foregroundStyle(.white, .red)
+                case "stopped": Image(systemName: "pause.circle.fill").foregroundStyle(.white, .secondary)
+                case "off": Image(systemName: "minus.circle.fill").foregroundStyle(.white, .tertiary)
                 default: Image(systemName: "circle").foregroundStyle(.tertiary)
                 }
             }
             .font(.system(size: 20))
             .frame(width: 22)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).foregroundStyle(state == "waiting" ? .secondary : .primary)
+                Text(title).foregroundStyle(["waiting", "off"].contains(state) ? .secondary : .primary)
                 if let line, !line.isEmpty {
                     Text(line).font(.callout).foregroundStyle(isAsking ? Color.accentColor : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -220,7 +243,7 @@ private struct SetupFooter: View {
 
     // The log as wide as the page, with the buttons on Show Details' line.
     private var details: some View {
-        DisclosureGroup("Show Details", isExpanded: $setup.showsDetails) {
+        DisclosureGroup(isExpanded: $setup.showsDetails) {
             ScrollView {
                 Text(setup.logTail.isEmpty ? " " : setup.logTail)
                     .font(.system(size: 11, design: .monospaced))
@@ -229,9 +252,13 @@ private struct SetupFooter: View {
                     .padding(8)
             }
             .defaultScrollAnchor(.bottom)
-            .frame(height: 140)
+            // Shorter in a short window, so the rows above keep room.
+            .containerRelativeFrame(.vertical) { height, _ in min(140, max(70, height - 560)) }
             .background(.fill.quaternary, in: .rect(cornerRadius: 8))
             .padding(.top, 14)
+        } label: {
+            // The words open it too, as well as the triangle.
+            Button("Show Details") { withAnimation { setup.showsDetails.toggle() } }.buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .topTrailing) {
@@ -248,9 +275,11 @@ private struct SetupFooter: View {
                 if !opensSettings { Button("Change Answers", action: changeAnswers) }
                 Button("Try Again", action: carryOn).buttonStyle(.borderedProminent).disabled(isWorking)
             case .stopped?, .interrupted?:
+                Button("Change Answers", action: changeAnswers)
                 Button("Carry On", action: carryOn).buttonStyle(.borderedProminent).disabled(isWorking)
             default:
                 Button(setup.isStopping ? "Stopping…" : "Stop") { setup.stop() }.disabled(!setup.canStop)
+                    .help(setup.canStop || setup.isStopping ? "" : "Setup can stop once the steps that need your password are done.")
             }
         }
         .controlSize(.large)
@@ -272,6 +301,8 @@ struct SetupReady: View {
     @State private var setup = Setup.shared
     @State private var code: PairingCode?
     @State private var password: String?
+    @State private var isPickingVPN = false
+    @State private var vpnFailure: String?
 
     var body: some View {
         SetupPage(step: 4, skipsAllow: setup.latest("allow")?.state == "skipped",
@@ -349,8 +380,12 @@ struct SetupReady: View {
                 }
             }
         case "vpn":
-            todo("lock.shield", "Downloads are off", "Set up again with your VPN’s WireGuard file to turn them on.") {
-                EmptyView()
+            todo("lock.shield", "Downloads are off", vpnFailure ?? "Choose your VPN’s WireGuard file to turn them on.") {
+                Button("Choose VPN File…") { isPickingVPN = true }
+                    .fileImporter(isPresented: $isPickingVPN, allowedContentTypes: [.data]) { result in
+                        guard case .success(let vpn) = result else { return }
+                        addVPN(vpn)
+                    }
             }
         case "autologin":
             todo("person.badge.clock", "Turn on automatic login",
@@ -380,6 +415,18 @@ struct SetupReady: View {
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 4)
+    }
+
+    /// Setup again with the file, which carries on and does only the VPN: the window follows that run.
+    private func addVPN(_ vpn: URL) {
+        vpnFailure = nil
+        guard Setup.check(vpn: vpn) != .notWireGuard else {
+            vpnFailure = "“\(vpn.lastPathComponent)” isn’t a WireGuard file. Choose the one from your VPN."
+            return
+        }
+        Task {
+            do { try await setup.addVPN(vpn) } catch { vpnFailure = error.localizedDescription }
+        }
     }
 
     /// A code at once, then a new one when it runs out or the list of devices grows, as a device used it.

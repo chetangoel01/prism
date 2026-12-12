@@ -26,7 +26,7 @@ struct DownloadSettings: View {
                     Text("1080p").tag("1080")
                     Text("720p").tag("720")
                 }
-                Toggle("Use Cellular Data", isOn: Bindable(downloads).overCellular).tint(.green)
+                Toggle("Download over Cellular", isOn: Bindable(downloads).overCellular).tint(.green)
                 Toggle(isOn: $nextEpisode) {
                     Text("Download Next Episode")
                     Text("When you finish a downloaded episode")

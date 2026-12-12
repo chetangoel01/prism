@@ -1,12 +1,15 @@
 # Prism
 
 Prism is a native macOS app, with an iPhone and iPad app, for a media server you run at home. The server plays your
-movies and shows with Jellyfin, finds new ones with Radarr, Sonarr and Prowlarr, takes requests with Seerr, downloads
-with qBittorrent behind a VPN, and keeps audiobooks and ebooks in Audiobookshelf. Prism puts all of that in one place:
-what to watch next, what you asked for, what is downloading, and what is on this device to watch or read offline.
+movies and shows with Jellyfin, finds new ones with Radarr, Sonarr and Prowlarr, takes requests with Seerr (a web page
+for asking for movies and shows), downloads with qBittorrent behind a VPN, and keeps audiobooks and ebooks in
+Audiobookshelf. Prism puts all of that in one place: what to watch next, what you asked for, what is downloading, and
+what is on this device to watch or read offline.
 
 The apps never talk to those services themselves. A small helper on the server, `server/helper.py`, is the only thing
-they call, and `setup.sh` builds a server with everything it needs on a Mac or a Linux computer.
+they call. Devices reach it through the front door, `server/frontdoor.py`, a small web server that lets in only your
+own devices on your tailnet (the private network Tailscale makes of your devices). `setup.sh` builds a server with
+everything it needs on a Mac or a Linux computer.
 
 What is in this repository:
 
@@ -18,6 +21,25 @@ What is in this repository:
 | `setup.sh` | Sets up a server in one command |
 | `tests/` | The stand-in server and the suites that check the apps and the server against it |
 | `AppIcon.icon` | The icon, an Icon Composer document both apps share |
+
+## Before you start
+
+There are no releases: you build the apps yourself. Getting started is three steps: [build the
+apps](#building-the-apps), [set up a server](#a-server-of-your-own), then [connect](#connecting) each device: an
+iPhone or iPad with the pairing code setup shows at the end, or with Connect, and a Mac with Connect. You need:
+
+- **A Mac to build on**, with Apple silicon, macOS 27 and Xcode with the macOS 27 and iOS 27 SDKs. An iPhone or iPad
+  build also needs an Apple development team. Prism itself runs on macOS 27 and iOS 27.
+- **A server**: a Mac with Apple silicon on macOS 15 or later, or a 64-bit Linux computer. It can be the Mac you build
+  on.
+- **A Tailscale account**, free for personal use. The server and every device sign in to it, and reach each other on
+  your tailnet wherever they are.
+- **Optionally, a paid Proton VPN plan, for downloads.** Downloads go through a WireGuard VPN with port forwarding,
+  which Proton has only on paid plans. On a Mac, another VPN that forwards a port by NAT-PMP, as Proton does, may work;
+  on Linux it has to be Proton, as setup runs the VPN in Gluetun (a VPN in a container) set up for Proton's port
+  forwarding. Without a VPN the server streams and takes requests, but doesn't download.
+- **An indexer**: a site that lists what can be downloaded, added in Prowlarr once the server is up. Radarr and Sonarr
+  search it for what you request; with none, nothing downloads.
 
 ## What Prism is and how it works
 
@@ -92,7 +114,8 @@ attention or the downloads can't be read, and a dotted circle while the server i
 limit, Open Prism, Settings… and Quit. While it is on, closing the window leaves the app running there; with it off,
 closing the window quits the app. While Prism is setting up a server on its Mac (see
 [A server of your own](#a-server-of-your-own)), the item is on show even when turned off: it shows a server symbol and
-how far setup has got, and its menu starts with Setting up and the server's name, Show Setup and Stop Setup. Open at
+how far setup has got, and its menu starts with Setting up and the server's name, Show Setup and Stop Setup; after a
+run that stopped or failed, with "Setup stopped" or "Setup didn't finish", Carry On or Try Again, and Show Setup. Open at
 Login (in Settings → General) is offered only to a copy in an `Applications` folder.
 
 ### The iPhone and iPad app
@@ -105,9 +128,9 @@ With a keyboard, ⌘[ and ⌘] go back and forward through the tab's pages, as o
 Narrower than that, in Slide Over or a narrow Split View, it has the iPhone's layout.
 
 Movies and episodes play in Apple's own player, with Picture in Picture, AirPlay and its subtitle menu. They download to
-the device in a background session, one at a time, waiting for Wi-Fi unless Use Cellular Data is on. Audiobooks play
-behind a Now Playing screen and go on with the phone locked; ebooks open in the same reader as the Mac's, with Listen
-Along. Downloads are left out of backups.
+the device in a background session, one at a time, waiting for Wi-Fi unless Download over Cellular is on. Audiobooks
+play behind a Now Playing screen and go on with the phone locked; ebooks open in the same reader as the Mac's, with
+Listen Along. Downloads are left out of backups.
 
 ### The helper
 
@@ -153,7 +176,7 @@ has: the helper lists them as `parts`, and refuses an action for a part it hasn'
 | --- | --- | --- |
 | Audiobookshelf | The Books tab | Setup |
 | A VPN | Downloads, speed limits, the queue and the VPN's country | Setup, with a WireGuard config |
-| Jellyfin's ffmpeg | Smaller copies to download (1440p, 1080p, 720p) | Setup on a Mac (Jellyfin's own, with VideoToolbox) |
+| Jellyfin's ffmpeg | Smaller copies to download (1440p, 1080p, 720p), and away streams that keep HDR | Setup on a Mac (Jellyfin's own, with VideoToolbox) |
 | Shelfmark | Book downloads, Get Ebook and Get Audiobook | `shelfmark` in `settings.json`: its `url` and `login` |
 | A Hardcover token | Book ratings, reviews and Books' Discover | `hardcover.token` in `settings.json`, a Hardcover API token without `Bearer` |
 | A KOReader sync login | Reading places shared with KOReader | `koreader` in `settings.json`: `url`, `user` and `key`, the MD5 of the password |
@@ -200,6 +223,11 @@ stays the only list of what may be done. A Mac's key runs the helper as a Mac; a
 can't make pairing codes, list or remove devices, or rename the server. Replies over 1 KB are gzipped for a device that
 accepts it.
 
+The front door keeps the helper loaded (`helper.py --serve`), which forks a copy of itself for each call, so a call
+takes a few hundredths of a second instead of the fifth of a second it takes to start the helper. It ends once
+`helper.py` or `settings.json` changes, and the front door starts it again. Until it is ready, and for downloads and
+pairing, the front door starts the helper for each request.
+
 Routes:
 
 ```
@@ -210,6 +238,7 @@ GET    /hello       the server's name, owner and version, and posters for Connec
 POST   /join        a device asks to connect (no key)
 GET    /join/<id>   waits up to 25 seconds for the answer; an allowed device gets its key, once (no key)
 DELETE /join/<id>   the device stopped asking (no key)
+GET    /away/...    a stream the server encodes itself: its playlists and pieces (its address is its key)
 ```
 
 On a Mac server the front door also says where it is on the local network with Bonjour (`_mediamanager._tcp`, with its
@@ -222,18 +251,44 @@ Mac reaches the helper the first way that works, in this order:
 
 1. **On the server itself**, it runs the helper directly: `~/media-server/state/helper.py`, or another path saved with
    `defaults write <bundle id> helper /path/to/helper.py`.
-2. **With a key from Connect**, it calls the front door over HTTP, as a phone does.
+2. **With a key**, it calls the front door over HTTP, as a phone does. The key comes from Connect, or, for a Mac with
+   ssh (below), from the helper itself: at launch, a Mac with ssh and no key asks the helper over ssh for one
+   (`pairMac`), as a call through the front door takes a few hundredths of a second where one over ssh takes about
+   0.7 s. That Mac is then listed in Settings → Devices like any other. A server too old to pair it leaves it on ssh.
 3. **Over ssh**, when its `helper` default names a host: `defaults write <bundle id> helper <host>:<path>`, for example
    `my-server:media-server/state/helper.py`, where `my-server` is an ssh host that signs in with a key and never asks
-   for a password. The app runs `ssh -T -o BatchMode=yes -o ConnectTimeout=5 <host> <path>` and sends the request on
-   standard input.
+   for a password. The app runs `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 <host> <path>`
+   and sends the request on standard input. A Mac with ssh also falls back to it when the front door doesn't answer or
+   its key was removed; a removed one pairs itself again at its next launch.
 
 The bundle id is `<BUNDLE_ID_PREFIX>.MediaManager` (see [Building the apps](#building-the-apps)). An iPhone or iPad
 always uses the front door. Each Mac and phone gets its own Jellyfin sign-in, named after the device in Jellyfin's
 Devices list, made once through Quick Connect; removing the device there signs it out, and its next Play signs it in
-again. Streams come straight from Jellyfin and Audiobookshelf at the server's tailnet address; the helper only starts
-and stops each stream and passes on where it stopped. With Quality on Automatic, a stream starts as the original and
-steps down to a re-encoded one when the link can't carry it, then back up when it can.
+again. Streams come straight from Jellyfin and Audiobookshelf at the server's tailnet address, except one the server
+encodes itself (below), which comes from the front door; the helper only starts and stops each stream and
+passes on where it stopped.
+
+With Quality on Automatic, the server picks where a stream starts by where the device is, from the path Tailscale says
+its packets take. On the server's own network (home) it starts as the original. Away, or through one of Tailscale's
+relays, it starts at 12 Mbps at most, or at 70% of what that network last carried if that is less, or as the original
+if that network carried it with a fifth to spare. While a stream plays away, the app tells the server the link's speed
+(`link`) every two minutes at most, and the server keeps it for that network for 30 days. From there a Mac steps down
+when the link can't carry the stream and back up when it can, at most every 10 seconds; an iPhone or iPad switches at
+most once a play. The Quality menu's Automatic says what streams, such as "Automatic · 4K HDR · 12 Mbps".
+
+Under a cap below the file's own bitrate, a Mac server encodes the stream itself where it can: HEVC from the Mac's
+hardware encoder, 10-bit with HDR10 or HLG kept for an HDR title, in 1-second pieces that the front door hands out as
+the player comes to them. A phone playing an HDR title also gets an SDR twin for a screen without HDR; its player picks
+one, and only that one is encoded. The rest, and every capped stream on a Linux server, Jellyfin re-encodes to H.264,
+with HDR mapped to SDR. While a stream the server encodes plays, the front door holds qBittorrent's uploads to 2 Mbps,
+so torrents don't take the home connection's upload, and puts the limit back two minutes after, unless it was changed
+meanwhile.
+
+A play from a resume point starts quickly: for a Mac's stream from Jellyfin, the server asks Jellyfin for the piece
+that holds the resume point before it replies, so the encoder starts once, there (about 0.2 s, where it took 0.7 to
+1.2 s), and for a stream it encodes itself, the front door starts the encoder there. The players start once they have
+2 seconds of picture. Each play's steps, in milliseconds, go to `play-times.log` in the helper's state folder, which
+keeps the last few hundred plays.
 
 ### Offline
 
@@ -255,7 +310,7 @@ Apple's menu lists them by language. A book downloads with every format it has: 
 chapters, and the ebook with its read-along timings, so Listen Along works offline for a book already matched.
 
 On a Mac, downloads and remembered replies are in `~/Library/Application Support/<bundle id>/` (`Downloaded/` and
-`Remembered/`), pictures in the caches folder, and the key from Connect in the Keychain (service `<bundle id>.pairing`).
+`Remembered/`), pictures in the caches folder, and this Mac's key in the Keychain (service `<bundle id>.pairing`).
 
 ## A server of your own
 
@@ -266,45 +321,64 @@ running Linux, in one line:
 curl -fsSL https://raw.githubusercontent.com/chetangoel01/prism/main/setup.sh | sh
 ```
 
-or, from a copy of this repository, `sh setup.sh`. On a Mac, Prism can run it for you: Make This Mac the Server, under
-Connect, opens Prism's setup window. **Set It Up for Me** asks the same three questions there and runs setup with no
-Terminal (see [How Prism's setup window runs setup](#how-prisms-setup-window-runs-setup)); **Show Me the Commands**
-gives the line above, and the window ticks off each step as setup goes. Either way the window can be closed: setup keeps
-going, and the menu bar item shows it. A run that stopped or failed opens the window again at Prism's next launch, with
-Carry On or Try Again.
+or, from a copy of this repository, `sh setup.sh`. On a Mac with macOS 27, Prism can run it for you (you build Prism
+first, see [Before you start](#before-you-start)): Make This Mac the Server, under Connect, opens Prism's setup window.
+**Set It Up for Me** asks the same three questions there and runs setup with no Terminal (see [How Prism's setup window
+runs setup](#how-prisms-setup-window-runs-setup)); **Show Me the Commands** gives a line that runs the `setup.sh`
+inside Prism.app, so both ways set up the same server, and the window ticks off each step as setup goes. Either way the
+window can be closed: setup keeps going, and the menu bar item shows it. On a Mac that has no server or key yet, a run
+that stopped or failed opens the window again once at Prism's next launch, with Carry On or Try Again; until setup is
+ready, Connect and the menu bar say how it stands, and a click on Prism in the Dock shows the window. On the server
+afterwards, Window › Prism Setup opens its last page.
 
-It is safe to run again: a run that stopped carries on where it left off, and a run on a working server keeps its
-password, keys and settings and changes only what changed.
+Setup takes 10 to 15 minutes, the longer with a VPN. It is safe to run again: a run that stopped carries on where it
+left off, and a run on a working server keeps its password, keys and settings and changes only what changed. It also
+keeps a newer helper and front door than the ones it brings, and says so: `server/helper.py` and `server/frontdoor.py`
+each start with `RELEASE = N`, raised by one with every change to that file, and setup keeps the installed pair when
+either one's is higher (a file without the line counts as 0).
 
 - **What it needs first.** About 10 GB free, with your media on top. On a Mac, Homebrew, unless Prism's setup window
   runs setup, which installs Apple's command line tools and Homebrew too; setup installs Homebrew's Python, Tailscale
   and the rest itself, and asks for the Mac's password once, only when something needs root (Tailscale's service and the
   VPN, and from Prism the command line tools and Homebrew). On Linux:
   Python 3.10 or later, Docker Engine that you can use without sudo (in the `docker` group, after logging in again), and
-  Tailscale signed in (`sudo tailscale up --operator=<you>`). `setup.sh` names each one that is missing and where its
-  install is. Compose comes with the server's image, so Docker Engine alone is enough, and setup never needs sudo on
-  Linux. Without Docker's buildx, setup says so and uses Docker's older builder; install buildx (`docker-buildx-plugin`
-  from Docker, `docker-buildx` on Ubuntu) to keep setup working once Docker removes that builder.
+  Tailscale signed in with you as its operator (`sudo tailscale up --operator=$USER`). Tailscale's own installer says
+  `sudo tailscale up` without `--operator`, but setup needs it to share the server on your tailnet without sudo; if
+  Tailscale is already signed in, `sudo tailscale set --operator=$USER` adds it. `setup.sh` names each one that is
+  missing and where its install is. Compose comes with the server's image, so Docker Engine alone is enough, and setup
+  never needs sudo on Linux. Without Docker's buildx, setup says so and uses Docker's older builder; install buildx
+  (`docker-buildx-plugin` from Docker, `docker-buildx` on Ubuntu) to keep setup working once Docker removes that
+  builder.
 - **What it asks.** Where the movies, shows and books go (`~/Media` unless you say), what your devices should call the
   server, and where the VPN's WireGuard config file is. Downloads need a WireGuard VPN with port forwarding, such as
   Proton VPN; on Linux it has to be Proton VPN, the provider Gluetun asks for the port. The config can be skipped: the
   server then streams and takes requests but doesn't download, and running setup again with a config turns downloads on.
+  A path to no file, or to a file that isn't a WireGuard config, is asked for again, and a file dragged in from Finder
+  works. Run again, Return keeps the tunnel (on Linux, Gluetun's key) from before. A media folder in Documents, Desktop
+  or Downloads, which macOS asks each service about, gets a word on that before setup makes anything there, and "Use it
+  anyway? [Y/n]".
 - **What it sets up.** Jellyfin, Radarr, Sonarr, Prowlarr, Bazarr, Seerr and Audiobookshelf, each joined to the others,
   and with a config, qBittorrent behind the VPN; then the helper and the front door, shared on your tailnet with
   `tailscale serve`. Everything is in `~/media-server`: `data/` holds the services' own settings, `state/` the helper's
   (with `settings.json`), and on a Mac `apps/` the programs themselves. Setup's log is
-  `~/Library/Logs/media-server/setup.log` on a Mac and `~/media-server/logs/setup.log` on Linux.
+  `~/Library/Logs/media-server/setup.log` on a Mac and `~/media-server/logs/setup.log` on Linux. A command that fails
+  stops setup with the last five lines it printed and the log's place. Setup and the apps say Prism; the server's own
+  parts keep the name Media Manager: the Keychain item "Media Manager", the LaunchAgents `local.media-manager.*`, the
+  folder `~/media-server`, the container `media-manager`, and the API key and app name Jellyfin lists.
   - On a Mac, each service is a LaunchAgent (`local.media-manager.<service>`) that starts at login, and Tailscale,
     unless it is already signed in, runs as Homebrew's root service, so it starts at boot. The VPN is a WireGuard tunnel
     run by a root LaunchDaemon (`server/vpn.py`, installed by `server/install-vpn.sh`), which keeps qBittorrent on the
     tunnel and on the port it forwards, and binds it to nothing while the tunnel is down. Programs that use the media
-    are signed with an identity setup makes on that Mac, so a permission macOS gives them outlasts updates. Turn on
-    automatic login, as setup's last lines say, so the server comes back by itself after a power cut; with FileVault on,
-    macOS can't log in by itself.
-  - On Linux, each service is a container from `server/compose.yml`, on the host's network at the same addresses as on a
-    Mac, which Docker starts again at boot. The helper and the front door run in an image built from
-    `server/Dockerfile`. qBittorrent runs inside Gluetun's network, and `server/port-sync.py` keeps it on the port the
-    VPN forwards and reconnects the VPN when it has none.
+    are signed with an identity setup makes on that Mac, so a permission macOS gives them outlasts updates. As each
+    service starts, macOS shows a notice and lists it under Login Items in System Settings, as setup says: by the
+    service's name, as Seerr and Audiobookshelf run on copies of Node named for them, while the weekly update and the
+    VPN's daemon show as python3. Turn on automatic login, as setup's last lines say, so the server comes back by itself
+    after a power cut; with FileVault on, macOS can't log in by itself.
+  - On Linux, each service is a container from `server/compose.yml`, on the host's network at the same addresses as on
+    a Mac, which Docker starts again at boot. Pulling the images is tried three times, 15 seconds apart, as a registry
+    can refuse a pull for a moment. The helper and the front door run in an image built from `server/Dockerfile`.
+    qBittorrent runs inside Gluetun's network, and `server/port-sync.py` keeps it on the port the VPN forwards and
+    reconnects the VPN when it has none.
 - **Ports.** Each service listens on 127.0.0.1 only, except Jellyfin and Audiobookshelf, which devices stream from at
   the server's tailnet address. Setup stops if another program already has one of these ports.
 
@@ -320,14 +394,18 @@ password, keys and settings and changes only what changed.
   | qBittorrent | 8080 |
   | The front door | 4171, and 4172 for the tailnet forward |
 
-- **The password.** One password signs in as admin to every service's web page. Setup shows it once, at the end, and
-  keeps it in your login Keychain as "Media Manager" on a Mac, or in `~/media-server/password` (mode 600) on Linux.
-  Prism's setup window never writes it to the log: its last page shows it from the Keychain.
+- **The password.** One password signs in as admin to every service's web page. Setup shows it at the end of the
+  first run that finishes, and after that says only where it is. It keeps it in your login Keychain as "Media Manager"
+  on a Mac, or in `~/media-server/password` (mode 600) on Linux. Prism's setup window never writes it to the log: its
+  last page shows it from the Keychain.
 - **What is left to do.** Add an indexer in Prowlarr at http://127.0.0.1:9696, so Radarr and Sonarr can find what you
   request. That address is the server's own; on a Linux server without a screen, reach it from another computer with
   `ssh -L 9696:127.0.0.1:9696 <server>`, then open http://127.0.0.1:9696 there. Then pair your iPhone with the code
-  setup shows last (see [Connecting](#connecting)). Prism's setup window ends on a page with these, a pairing code that
-  renews itself, and automatic login when it's off.
+  setup shows at the end (see [Connecting](#connecting)). In Terminal the end starts with that code and its QR code,
+  then "Your server is set up", then, with downloads on, the VPN's state (up and the port it forwards to qBittorrent, up
+  with no port, or why it isn't up), then the password and "Still yours to do", so a terminal of 24 lines still shows
+  them. Prism's setup window ends on a page with these, a pairing code that renews itself, and automatic login when it's
+  off. When downloads are off, its row has Choose VPN File…, which runs setup again with that file to add the VPN.
 - **Updates.** On a Mac, a weekly LaunchAgent (`setup.py --update`) moves Radarr, Sonarr and Prowlarr to their newest
   releases within the major version setup installed, and Bazarr within its minor version. On Linux the images are pinned
   and move only when setup is updated and run again.
@@ -346,9 +424,12 @@ with `launchctl bootstrap` from `~/media-server/state/setup-agent.plist`, so it 
 setup's log.
 
 `setup.sh --answers` checks the Mac, the free space, setup's ports and any Jellyfin it didn't install, then does
-everything that needs root in one step, `server/as-root.sh`, through macOS's own password dialog, which names what
-needs it this time. Root copies `as-root.sh`, `install-vpn.sh` and `vpn.py` into a folder only it can change and runs
-them only once each matches the SHA-256 that `build.sh` put in the app's signed `Info.plist` (`SetupRootSHA256`),
+everything that needs root in one step, `server/as-root.sh`. For that it asks Prism, whose process the job names in
+`MEDIA_MANAGER_APP`: Prism builds the same command from its own copy of the hashes and runs it through macOS's password
+dialog, which names Prism and what needs root this time, then writes the status and what root said to
+`~/media-server/state/setup-root-reply`. Without Prism (as `tests/vm.py` runs it), setup.sh asks through `osascript`
+itself. Root copies `as-root.sh`, `install-vpn.sh` and `vpn.py` into a folder only it can change and runs them only
+once each matches the SHA-256 that `build.sh` put in the app's signed `Info.plist` (`SetupRootSHA256`),
 passed in the job's `MEDIA_MANAGER_ROOT_SHA256`. Homebrew comes from its `.pkg`, installed only when
 `pkgutil --check-signature` names Homebrew's Developer ID. Tailscale's service runs as root with you as its operator,
 so the sign-in and `tailscale serve` that follow need no root. Then setup.sh becomes `setup.py --answers`, which takes
@@ -363,14 +444,16 @@ JSON event:
   failure.
 - From setup.py, `progress` (0 to 1) and `left` (seconds), from each step's time on a base Mac.
 - By step: `run` carries the run's `mode` (`app` or `terminal`) and `pid`, setup.py's own once it starts, which Stop
-  signals; `tailscale` asking carries the sign-in's `link`; `allow.<program>` (helper, jellyfin, radarr, sonarr,
+  signals; `password` asking, in a run Prism started, carries the `parts` that need root and the `app`'s process;
+  `tailscale` asking carries the sign-in's `link`; `allow.<program>` (helper, jellyfin, radarr, sonarr,
   qbittorrent, audiobookshelf, bazarr) carries `listed`, the program as macOS names it, and `pane`, its Files & Folders
   setting, or one `allow` skipped stands for them all when the folder is on this Mac's own disk outside Documents,
   Desktop and Downloads; `ready` carries the server's `name` and `todo`: `indexer` (with `url`), `vpn`, `autologin`
   and `password`.
-- The other steps are `checks`, `questions`, `password`, `clt`, `homebrew`, `vpn`, `jellyfin`, `radarr`, `sonarr`,
-  `prowlarr`, `bazarr`, `seerr`, `audiobookshelf`, `qbittorrent` and `frontdoor`. A run ends with `run` done, failed or
-  stopped; one with no end whose process is gone stopped with its Terminal or the Mac. `setup.py --update` writes none.
+- The other steps are `checks`, `questions`, `password`, `clt`, `homebrew`, `python`, `vpn`, `jellyfin`, `radarr`,
+  `sonarr`, `prowlarr`, `bazarr`, `seerr`, `audiobookshelf`, `qbittorrent` and `frontdoor`. A run ends with `run` done,
+  failed or stopped; one with no end whose process is gone stopped with its Terminal or the Mac. `setup.py --update`
+  writes none.
 
 ### The front door's own ssh key
 
@@ -386,7 +469,8 @@ sh server/install-frontdoor.sh
 
 `install-frontdoor.sh` prints a command that adds the key's line to `~/.ssh/authorized_keys`, restricted to the helper
 and to 127.0.0.1. Run it, then run `install-frontdoor.sh` again. Until then, or if ssh doesn't answer when the front
-door starts, calls run the helper directly. Pairing and downloads always do.
+door starts, calls run the helper directly. Pairing and downloads always do. Calls over this ssh key don't use the
+helper the front door keeps loaded, so each one starts the helper.
 
 ## Connecting
 
@@ -426,19 +510,24 @@ Install Tailscale on the device and sign in with the server's account. With no k
 Server:
 
 - **Nearby** lists the servers whose front doors say where they are on this network (a Mac server, with Bonjour), one
-  row for each address, with the address under the name when two servers share one.
+  row for each address, with the address under the name when two servers share one. A row opens Connect, and the back
+  button returns to Find.
 - **Scan Code** reads a pairing code's QR code, and the Camera app opens its link too.
 - **Enter Address** takes the server's tailnet address and port 4172, which needs no name lookup, or its ts.net name,
-  which needs Tailscale's DNS on the device and HTTPS certificates on the tailnet.
+  which needs Tailscale's DNS on the device and HTTPS certificates on the tailnet. Given something else, such as the
+  server's home network address, it says what to type instead.
 
 Under them, one line says how to get a server: Prism on a Mac, or [setup's one line](#a-server-of-your-own).
 
 A server picked opens Connect: its name and owner, its newest posters, and Connect, which asks to join and shows a
 4-digit number until another device answers. Allow it on any device already connected (or on the server Mac, in Settings
 → Devices) once that device shows the same number. Allowed, the device gets its own key, kept in its Keychain, and
-Welcome shows once: what the app does, and whether downloads may use cellular data. Denied, or after five minutes, it is
-back on Connect with a line saying so. Before asking, Connect checks the device is on a tailnet; if not, it says
-Tailscale is off, with Open Tailscale.
+Welcome shows once: what the app does, and whether downloads may use cellular data. While it waits, Cancel in the top
+bar takes the request back, and a line says when the server stops answering. Denied, it is back on Connect with a line
+naming the device that didn't allow it; after five minutes, or if the server stopped answering, the line says that.
+Before asking, Connect checks the device is on a tailnet; if not, it says Tailscale is off, with Open Tailscale. A
+server on an older Prism, from before joining, says it needs setup run on it again, with Use a Code Instead, which
+opens code entry with the server's address filled in.
 
 A pairing code connects a device without anyone allowing it. Setup shows one, with its QR code, at the end. A Mac makes
 one in Settings → Devices → Add with a Code…, and on the server `helper.py --pair` prints one:
@@ -451,7 +540,9 @@ docker exec media-manager python3 ~/media-server/state/helper.py --pair        #
 A code works once, for ten minutes, and gives one phone or iPad its own key. The server keeps only its hash.
 
 Settings → This iPhone (This iPad) has Disconnect…, which takes the key off the server where it answers and forgets
-it either way. A device removed on another one lands back on Connect, saying who removed it.
+it either way; when the server isn't answering, it says the server still lists the device until it is removed in
+Settings → Devices on another device. A device removed on another one lands back on Connect, saying which device
+removed it, or the server's name when none did.
 
 ### A Mac
 
@@ -460,23 +551,28 @@ Connect instead of Home when the Mac has no key, has never reached a server (ove
 unanswered. Connect has three checks:
 
 1. **Tailscale is on**, read from the Tailscale app's own command line tool, or Homebrew's, with Open Tailscale or Get
-   Tailscale when it isn't.
-2. **The server answers**: each online device on the tailnet is asked for `http://<its address>:4172/hello`, two seconds
-   each, all at once. Choose picks another when several answer, and Enter Address… takes one typed when none does.
+   Tailscale when it isn't. With Homebrew's Tailscale and no app, it says to run `tailscale up` in Terminal.
+2. **The server answers**: each online device on the tailnet is asked for `http://<its address>:4172/hello`, two
+   seconds each, all at once. Choose picks another when several answer, and Enter Address… takes one typed (the tailnet
+   address and port, or the ts.net name) when none does. A server on an older Prism shows that it needs an update, by
+   running setup on it again. A server on another Tailscale account says so and offers Enter Address… for another.
 3. **A key for this Mac**, made when it connects and kept in this Mac's Keychain.
 
-Connect This Mac asks to join as a Mac and shows the 4-digit number until another device allows it, as on a phone. A Mac
-removed on another device forgets its key and opens on Connect, saying who removed it. A Mac can instead reach the
-helper over ssh (see [How the apps reach the server](#how-the-apps-reach-the-server)); a Mac using ssh never sees
-Connect and isn't listed in Devices.
+Connect This Mac asks to join as a Mac and shows the 4-digit number until another device allows it, as on a phone, with
+a line when the server stops answering. Denied, it says which device didn't allow it ("Mac mini didn't allow this
+Mac."). Connecting is when the Mac asks to show notifications, for devices asking to connect. A Mac removed on another
+device forgets its key and opens on Connect, saying which device removed it, or the server's name when none did. A Mac
+can instead reach the helper over ssh (see [How the apps reach the server](#how-the-apps-reach-the-server)). A Mac using
+ssh never sees Connect: it pairs itself at launch, is listed in Devices, and goes on over ssh if it is removed.
 
 ### Allowing a device
 
-A device asking to connect shows on every connected device: on a Mac as a notification with Allow and Don't Allow, at
-the top of the menu bar item's menu, and in Settings → Devices with its number; on an iPhone or iPad as a sheet over
-every tab. Settings → Devices lists the server and every device with a key, with when each was added and last seen,
-and Remove… takes a device's key away, so its next call is refused. A request lasts five minutes, a device asks once
-at a time, and at most five ask at once.
+A device asking to connect shows on every connected device: on a Mac as a notification with Allow and Don't Allow, which
+opens Settings → Devices when clicked, at the top of the menu bar item's menu, whose Allow submenu stays open while the
+menu is (two minutes at most), and in Settings → Devices with its number; on an iPhone or iPad as a sheet over every
+tab. Settings → Devices lists the server and every device with a key, with when each was added and last seen, and
+Remove… takes a device's key away, so its next call is refused (a Mac with ssh goes on over ssh). A request lasts five
+minutes, a device asks once at a time, and at most five wait for an answer at once.
 
 ## Checking with the stand-in suites
 
@@ -533,6 +629,13 @@ helper's do, while the server answers) and `empty` (no books) show those states.
   (other volumes, packs, languages, formats and listed zeros must lose), a book already on its way, one card per series,
   Next in Your Series, the top lists' winners (joint winners, pen names, another author's book of the same title),
   genres, each card's subtitle (null when it has none), and that no token or password shows. It takes about four minutes, as Wikidata is asked a minute apart.
+- `tests/play-start.py` checks how a play starts against a made-up Jellyfin: the piece at the resume point asked for
+  before the reply, a slow or failing Jellyfin not holding the play up, and `play-times.log`. It takes a few seconds.
+- `tests/away.py` checks the streams the server encodes away, with a fake encoder: what it encodes under each cap, the
+  SDR twin, the front door's pieces as a player plays, seeks and stops, and the torrent hold-back. It takes about half
+  a minute.
+- `tests/kept-helper.py` checks the helper the front door keeps loaded (`--serve`) and a Mac pairing itself over ssh
+  (`pairMac`). It takes a few seconds.
 - `tests/text-subtitles.py` checks picture-based subtitles read into text, with no server (it needs Xcode's Swift
   compiler and Jellyfin's ffmpeg): it draws made-up lines as a DVD's VobSub and a Blu-ray's PGS, and checks the helper's
   decoder and Vision reader give each line's text and timing to the millisecond. Against a made-up Jellyfin it checks

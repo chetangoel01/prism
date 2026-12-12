@@ -5,7 +5,7 @@
     tests/setup-screens.py b2       states whose name contains "b2"
 
 MEDIA_MANAGER_SETUP_HEIGHT=640 takes them in a window that short, about what a 1024 by 768 screen leaves it with the
-menu bar and the Dock, where each page's buttons must still show.
+menu bar and the Dock, where each page's buttons must still show, Show Details open included.
 
 Each picture replays its events into a temporary state folder, which MEDIA_MANAGER_SETUP_STATE names. In that mode the
 app never starts, stops or copies anything: no job, no launchctl, no ~/media-server (see Sources/Setup.swift). The
@@ -38,7 +38,8 @@ def e(step, state, detail='', **more):
 # One click, in setup's order: setup.sh's part, the password step, then setup.py's.
 START = [e('run', 'running', mode='app', pid=4242), e('checks', 'done'), e('questions', 'done')]
 ROOT_STEP = [e('password', 'done'), e('clt', 'skipped', 'Already installed.'), e('homebrew', 'done', 'Installed.'),
-             e('tailscale', 'running', 'Installing Tailscale.'), e('vpn', 'done', 'Installed.')]
+             e('tailscale', 'running', 'Installing Tailscale.'), e('vpn', 'done', 'Installed.'),
+             e('python', 'skipped')]
 PYTHON = [e('run', 'running', pid=4243, progress=0.2, left=540), e('checks', 'done', progress=0.21),
           e('allow.helper', 'asking', listed='python3.13', pane='Removable Volumes', progress=0.22),
           e('allow.helper', 'done', listed='python3.13', pane='Removable Volumes', progress=0.23)]
@@ -66,10 +67,10 @@ RUNNING = START + ROOT_STEP + PYTHON + SIGNED_IN + SERVICES + [SEERR]
 # In Terminal: setup.sh's part, then setup.py, which asks for the password itself.
 TERMINAL = [e('run', 'running', mode='terminal', pid=5151), e('checks', 'done'),
             e('questions', 'done', 'Media Drive, Studio, a VPN with port forwarding.'), e('clt', 'skipped'),
-            e('homebrew', 'skipped'), e('run', 'running', pid=5152, progress=0.2, left=540),
+            e('homebrew', 'skipped'), e('python', 'skipped'), e('run', 'running', pid=5152, progress=0.2, left=540),
             e('allow.helper', 'done', listed='python3.13', pane='Removable Volumes'), e('password', 'done'),
             ] + SIGNED_IN + SERVICES + [SEERR]
-LOG = """Setting up a Media Manager server on this Mac.
+LOG = """Setting up a Prism server on this Mac.
 Sign in to Tailscale in your browser, with the account your phone will use.
 Setup goes on by itself from here.
 Setting up Jellyfin.
@@ -110,13 +111,31 @@ SHOTS = {
     'b1-other-drive': ('setup:questions', [], ANSWERS, 'Removable Volumes', {}),
     'b1-vpn-good': ('setup:questions', [], {**ANSWERS, 'vpn': '{state}/proton-us.conf'}, 'Removable Volumes',
                     {'proton-us.conf': VPN_GOOD}),
+    # The VPN row's Choose… and its panel closing with a file, as fileImporter orders them: the VPN row must show the
+    # file, and the media row stay as it was (MACSETUP-01). The real panel is checked by hand: it shows the home folder.
+    'b1-vpn-picked': ('setup:questions pick:vpn:{state}/proton-us.conf', [], ANSWERS, 'Removable Volumes',
+                      {'proton-us.conf': VPN_GOOD}),
     'b1-vpn-bad': ('setup:questions', [], {**ANSWERS, 'vpn': '{state}/notes.conf'}, 'Removable Volumes',
                    {'notes.conf': 'Proton VPN, account notes\n'}),
-    'b2-password': ('setup:install', START + [e('password', 'asking', 'For Tailscale and the VPN tunnel.')], ANSWERS,
-                    'Removable Volumes', {}),
+    'b2-password': ('setup:install', START + [
+        e('password', 'asking', 'Prism’s setup needs your Mac’s password once, for Tailscale and the VPN.')], ANSWERS,
+        'Removable Volumes', {}),
+    # Inside the root step, before setup.sh's python step: Homebrew is done, not waiting on Python, running or stopped.
+    'b2-root-step': ('setup:install', START + ROOT_STEP[:4], ANSWERS, 'Removable Volumes', {}),
+    'b2-root-step-stopped': ('setup:install', START + ROOT_STEP[:4] + [e('run', 'stopped', STOPPED)], ANSWERS,
+                             'Removable Volumes', {}),
+    'b2-python': ('setup:install', START + ROOT_STEP[:5] + [e('python', 'running', 'Installing Python.')], ANSWERS,
+                  'Removable Volumes', {}),
     'b2-running': ('setup:install', RUNNING, ANSWERS, 'Removable Volumes', {}),
-    'b2-details': ('setup:install details:1 setupheight:880', RUNNING, ANSWERS, 'Removable Volumes',
-                   {'setup.log': LOG}),
+    'b2-details': ('setup:install details:1', RUNNING, ANSWERS, 'Removable Volumes', {'setup.log': LOG}),
+    'b2-tailscale-details': ('setup:install details:1', START + ROOT_STEP + PYTHON + [
+        e('tailscale', 'asking', 'Sign in to Tailscale in your browser.',
+          link='https://login.tailscale.com/a/0123456789ab', progress=0.24, left=560)],
+        ANSWERS, 'Removable Volumes', {'setup.log': LOG}),
+    'b2-no-vpn': ('setup:install', START + [e('password', 'done'), e('clt', 'skipped'), e('homebrew', 'skipped'),
+                                            e('tailscale', 'done'), e('vpn', 'skipped'), e('python', 'skipped')]
+                  + PYTHON + SIGNED_IN + SERVICES + [e('qbittorrent', 'skipped', progress=0.6), SEERR],
+                  ANSWERS, '', {}),
     'b2-failed': ('setup:install', RUNNING + [e('seerr', 'failed', 'Didn’t start.', error=FAILED, progress=0.58),
                                               e('run', 'failed', error=FAILED)], ANSWERS, 'Removable Volumes', {}),
     'b2-stopped': ('setup:install', RUNNING + [e('run', 'stopped', STOPPED)], ANSWERS, 'Removable Volumes', {}),
@@ -145,6 +164,7 @@ def shoot(name, shot, look):
     if os.environ.get('MEDIA_MANAGER_SETUP_HEIGHT'):     # After the state's own, which wins.
         words += f' setupheight:{os.environ["MEDIA_MANAGER_SETUP_HEIGHT"]}'
     state = Path(tempfile.mkdtemp())
+    words = words.replace('{state}', str(state))
     try:
         now = time.time() - 4 * len(events)
         with open(state / 'setup-progress.jsonl', 'w') as progress:

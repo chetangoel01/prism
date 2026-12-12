@@ -57,7 +57,7 @@ def pr_text(text, owner):
     """A pull request's title and description without what the tools that open them add: an attribution comment,
     which holds the owner's login, and a "Requested by" line. The owner's login is public anywhere here."""
     text = re.sub(r'<!--.*?-->', '', text, flags=re.S)
-    text = re.sub(r'^\s*Requested by \*\*[^*\n]+\*\*.*$', '', text, flags=re.M)
+    text = re.sub(r'^\s*_?Requested by \*\*[^*\n]+\*\*.*$', '', text, flags=re.M)
     if owner:
         text = re.sub(re.escape(owner), '', text, flags=re.I)
     return allowed(text, owner)

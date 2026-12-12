@@ -1,0 +1,27 @@
+# Keeps personal values out of this public repository: see tests/privacy.py.
+name: Privacy
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Commits use noreply addresses
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 tests/privacy.py emails "$BASE" "$HEAD"
+      - name: No private values in files, commit messages or the pull request
+        env:
+          PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+          RANGE: ${{ format('{0}..{1}', github.event.pull_request.base.sha || github.event.before, github.event.pull_request.head.sha || github.sha) }}
+          PR_TEXT: ${{ format('{0} {1}', github.event.pull_request.title, github.event.pull_request.body) }}
+          FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: python3 tests/privacy.py text

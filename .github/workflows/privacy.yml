@@ -18,6 +18,13 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 tests/privacy.py emails "$BASE" "$HEAD"
+      - name: No private values in any line the commits add
+        env:
+          PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: python3 tests/privacy.py added "$BASE" "$HEAD"
       - name: No private values in files, commit messages or the pull request
         env:
           PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}

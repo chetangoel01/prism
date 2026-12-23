@@ -53,10 +53,22 @@ def owner():
 
 
 def terms():
-    """The private values, lower case; None when there's no list to check against."""
+    """The private values, lower case; None when there's no list to check against.
+
+    An older local/scan.sh has no --terms: it ignores the flag and prints its own findings, which would match nothing
+    and let every value through. So the list counts only when the script knows the flag and says it worked."""
     text = os.environ.get('PRIVATE_TERMS', '')
     if not text.strip() and os.access('local/scan.sh', os.X_OK):
-        text = subprocess.run(['local/scan.sh', '--terms'], capture_output=True, text=True).stdout
+        with open('local/scan.sh', encoding='utf-8', errors='replace') as f:
+            knows = '--terms' in f.read()
+        if not knows:
+            print('local/scan.sh is older than --terms: update the private local/ folder (git pull in its clone).')
+            return None
+        run = subprocess.run(['local/scan.sh', '--terms'], capture_output=True, text=True)
+        if run.returncode != 0:
+            print('local/scan.sh --terms failed.')
+            return None
+        text = run.stdout
     values = [t.strip().lower() for t in text.splitlines() if t.strip()]
     return values or None
 
@@ -100,11 +112,17 @@ def added(base, head, values, login):
     """Each line the commits add, as git log -p shows it."""
     bad, seen = 0, set()
     for sha in commits(base, head):
-        name = None
+        name, header = None, False
         for line in git('show', '--format=', '--no-color', '--unified=0', sha).split('\n'):
-            if line.startswith('+++ '):
-                name = line[6:] if line.startswith('+++ b/') else line[4:]
-            elif line.startswith('+') and name and (sha, name) not in seen and private(line[1:], values, login):
+            if line.startswith('diff --git '):
+                name, header = line.split(' b/', 1)[-1], True
+            elif header and line.startswith('+++ '):
+                # Only a file's header names it: an added line "++ x" shows as "+++ x" below its "@@".
+                name = line[6:] if line.startswith('+++ b/') else name
+            elif line.startswith('@@'):
+                header = False
+            elif not header and line.startswith('+') and name and (sha, name) not in seen \
+                    and private(line[1:], values, login):
                 print(f'{sha[:12]} {name}: a private value in a line it adds')
                 seen.add((sha, name))
                 bad = 1

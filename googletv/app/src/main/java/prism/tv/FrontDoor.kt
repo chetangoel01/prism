@@ -106,7 +106,10 @@ object FrontDoor {
             val base = if (Pins.applies(request.url)) Pins.client(client, request.url) else client
             val call = base.newBuilder().callTimeout(timeoutSeconds, TimeUnit.SECONDS).build().newCall(request)
             val (status, text) = try {
-                call.execute().use { it.code to (it.body.string()) }
+                call.execute().use { response ->
+                    if (Pins.applies(request.url)) Pins.saw(request.url, response.handshake)
+                    response.code to response.body.string()
+                }
             } catch (error: SSLException) {
                 if (generateSequence<Throwable>(error) { it.cause }.any { it is Pins.NotPinned }) {
                     throw Failure.Refused("This isn’t the server this TV connected to. If ${Connection.serverName} was set up " +

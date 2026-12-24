@@ -1381,19 +1381,35 @@ def lan_url(url, host):
     token = tuple((k, v) for k, v in query if k.lower() in TOKENS)
     if not token and parts.port in {OPTIONS.port, OPTIONS.forwarded_port}:
         return url     # This door's own, which a TV has no use for.
-    # Its folder as Jellyfin names a title's (/videos/<id>/), its subtitles and pieces within it.
+    # Its folder as Jellyfin names a title's (/videos/<id>/), its subtitles and pieces within it. Never all of it.
     folder = '/' + ''.join(f'{part}/' for part in parts.path.split('/')[1:-1][:2])
+    if folder == '/' or not within(parts.path, folder):
+        return ''
     key = lan_play(f'http://{parts.netloc}', token, folder)
     rest = urllib.parse.urlencode([(k, v) for k, v in query if k.lower() not in TOKENS])
     return f'{where}/play/{key}{parts.path}' + (f'?{rest}' if rest else '')
 
 
-def lan_strings(value, host):
-    """A reply with each of its addresses changed by lan_url."""
+def within(path, folder):
+    """Whether an address's path is in this folder as Jellyfin reads it too: no '.' or '..' (which Jellyfin's server
+    takes out before it looks), no empty part, nothing escaped that could be one."""
+    names = path.split('/')[1:]
+    return (path.startswith(folder) and all(name not in ('', '.', '..') for name in names[:-1])
+            and names[-1] not in ('.', '..') and '%' not in path and '\\' not in path)
+
+
+def lan_untold():
+    """What a TV on the home network isn't told, wherever a reply has it: who owns the server, and where it is on the
+    tailnet. For the owner's devices there."""
+    return frozenset(str(v) for v in (CONFIG.get('login'), CONFIG.get('streamHost'), CONFIG.get('address')) if v)
+
+
+def lan_strings(value, host, untold=frozenset()):
+    """A reply with each of its addresses changed by lan_url, and anything untold (above) left out."""
     if isinstance(value, dict):
-        return {k: lan_strings(v, host) for k, v in value.items()}
+        return {k: lan_strings(v, host, untold) for k, v in value.items() if not (isinstance(v, str) and v in untold)}
     if isinstance(value, list):
-        return [lan_strings(v, host) for v in value]
+        return [lan_strings(v, host, untold) for v in value]
     return lan_url(value, host)
 
 
@@ -1487,7 +1503,7 @@ class LanDoor(Door):
                 if self.rewriting:
                     if isinstance(data, dict):
                         data.pop('joining', None)     # Who else is asking to connect, and their numbers: not a TV's.
-                    reply = lan_strings(reply, self.host())
+                    reply = lan_strings(reply, self.host(), lan_untold())
                 body = json.dumps(reply).encode()
         super().reply(status, body, kind)
 
@@ -1582,7 +1598,16 @@ class LanStream(Door):
             text = Path(path).read_text()
         except OSError:
             return self.refuse(404, 'This stream has ended. Play it again.')
-        self.reply(200, lan_playlist(text, lan_host(self)).encode(), kind)
+        body = lan_playlist(text, lan_host(self)).encode()
+        if not quiet:
+            note(f'{self.asked()} 200')
+        if not head:
+            return self.reply(200, body, kind)
+        self.send_response(200)     # A player asking only what it is: the headers, and no playlist after them.
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
 
     def do_HEAD(self):
         self.do_GET(head=True)
@@ -1612,7 +1637,7 @@ class LanStream(Door):
             return self.refuse(404, 'This stream has ended. Play it again.')
         origin, token, folder, _ = known
         wanted = found.group(2)
-        if not wanted.startswith(folder) or '/../' in wanted or '/./' in wanted or '%2' in wanted.lower():
+        if not within(wanted, folder):
             return self.refuse(404, 'Unknown address.')
         query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in TOKENS]
         query = urllib.parse.urlencode(query + list(token))
@@ -1657,17 +1682,20 @@ class LanStream(Door):
 def advertise(port, address, service='_mediamanager._tcp'):
     """Says on the local network where the front door is, while it runs: dns-sd under the server's name, with the
     tailnet address and port a phone connects to (Tailscale is still needed) and the Mac's model for the row that lists it.
-    The home network's door for TVs is said the same way as _prism-tv._tcp, with the server's address on that network.
-    Started again if it ends or the server is renamed."""
+    The home network's door for TVs is said the same way as _prism-tv._tcp, with the server's address on that network,
+    found again each time (`address` is then how to find it): a Mac can start before its network is up, or move to
+    another address. Started again if it ends, or the server is renamed or moves."""
     model = 'MacBook Pro' if STAND_IN else str(CONFIG.get('model') or '')[:60]     # As the stand-in's devices say.
-    running, name = None, None
+    running, said = None, None
     while True:
-        wanted = os.environ.get('MEDIA_MANAGER_STAND_IN_NAME', 'Media Server') if STAND_IN else server_name()     # As the stand-in names itself.
-        if running is None or running.poll() is not None or wanted != name:
-            if running is not None and running.poll() is None:
-                running.terminate()
-            name = wanted
-            text = [f'ip={address}', f'port={port}', 'v=1'] + ([f'model={model}'] if model else [])
+        name = os.environ.get('MEDIA_MANAGER_STAND_IN_NAME', 'Media Server') if STAND_IN else server_name()     # As the stand-in names itself.
+        where = address() if callable(address) else address
+        if running is not None and running.poll() is None and (name, where) != said:
+            running.terminate()
+            running = None
+        if where and (running is None or running.poll() is not None):
+            said = (name, where)
+            text = [f'ip={where}', f'port={port}', 'v=1'] + ([f'model={model}'] if model else [])
             with contextlib.suppress(OSError):
                 running = subprocess.Popen(['/usr/bin/dns-sd', '-R', name, service, 'local', str(port), *text],
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1742,8 +1770,8 @@ if __name__ == '__main__':
         secure.load_cert_chain(*lan_certificate())
         for port, handler, context in ((OPTIONS.lan_port, LanDoor, secure), (lan_stream_port(), LanStream, None)):
             threading.Thread(target=LanServer((bind, port), handler, context).serve_forever, daemon=True).start()
-        nearby = '127.0.0.1' if STAND_IN else lan_address()
-        if nearby and (not STAND_IN or os.environ.get('MEDIA_MANAGER_STAND_IN_NEARBY')):
+        nearby = '127.0.0.1' if STAND_IN else lan_address
+        if not STAND_IN or os.environ.get('MEDIA_MANAGER_STAND_IN_NEARBY'):
             threading.Thread(target=advertise, args=(OPTIONS.lan_port, nearby, '_prism-tv._tcp'), daemon=True).start()
     if not STAND_IN:
         threading.Thread(target=read_ahead, daemon=True).start()

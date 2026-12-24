@@ -28,7 +28,9 @@ nonisolated extension Helper {
     nonisolated final class Pins: NSObject, URLSessionDelegate, Sendable {
         static let shared = Pins()
         /// The certificate each server showed before this device connected to it, by origin; the pairing keeps it after.
-        private let seen = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+        /// `renewing`: the servers this device disconnected from, whose next certificate is taken as it is then.
+        private nonisolated struct Seen: Sendable { var pins: [String: String] = [:], renewing: Set<String> = [] }
+        private let seen = OSAllocatedUnfairLock<Seen>(initialState: Seen())
         /// The origins that showed another certificate than the pinned one, for what the app says.
         private let refused = OSAllocatedUnfairLock<Set<String>>(initialState: [])
 
@@ -43,10 +45,17 @@ nonisolated extension Helper {
         private static func origin(_ url: URL) -> String { origin(url.host() ?? "", url.port ?? 443) }
 
         /// The certificate this device saw at that server, for its pairing.
-        func seen(_ server: URL) -> String? { seen.withLock { $0[Self.origin(server)] } }
+        func seen(_ server: URL) -> String? { seen.withLock { $0.pins[Self.origin(server)] } }
 
-        /// Disconnected: the next time, the server's certificate is taken as it is then, as when it was new.
-        func forget(_ server: URL) { seen.withLock { $0[Self.origin(server)] = nil } }
+        /// Disconnected: the next certificate the server shows is taken as it is then, as when it was new (it may have been
+        /// set up again). Until then the pinned one stays, as a connection kept open from before shows none to check.
+        func forget(_ server: URL, pin: String?) {
+            let origin = Self.origin(server)
+            seen.withLock { kept in
+                if let pin { kept.pins[origin] = pin }
+                kept.renewing.insert(origin)
+            }
+        }
 
         /// Whether that server last showed a certificate other than the one pinned.
         func wasRefused(_ server: URL) -> Bool { refused.withLock { $0.contains(Self.origin(server)) } }
@@ -63,8 +72,8 @@ nonisolated extension Helper {
             let origin = Self.origin(space.host, space.port)
             let pinned = Helper.pairing.flatMap { Self.origin($0.server) == origin ? $0.pin : nil }
             let expected = pinned ?? seen.withLock { kept in
-                if kept[origin] == nil { kept[origin] = pin }
-                return kept[origin]
+                if kept.pins[origin] == nil || kept.renewing.remove(origin) != nil { kept.pins[origin] = pin }
+                return kept.pins[origin]
             }
             let isPinned = expected == pin
             refused.withLock { kept in

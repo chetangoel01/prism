@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Sizes for a 1920 by 1080 point screen, as tvOS lays every TV out.
 enum TVLook {
+    static let width: CGFloat = 1920
     static let margin: CGFloat = 80
     static let poster: CGFloat = 250
     static let wide: CGFloat = 480
@@ -130,7 +131,13 @@ func facts(_ parts: [String]) -> String { parts.filter { !$0.isEmpty }.joined(se
 extension View {
     /// Opens a movie's or a show's page from any card that names one.
     func libraryDestinations() -> some View {
-        navigationDestination(for: Library.Movie.self) { MoviePage(movie: $0) }
-            .navigationDestination(for: Library.Show.self) { ShowPage(show: $0) }
+        navigationDestination(for: Library.Movie.self) { MoviePage(movie: $0).screenWide() }
+            .navigationDestination(for: Library.Show.self) { ShowPage(show: $0).screenWide() }
+    }
+
+    /// A page opened in a tab: as wide as the screen. Beside the sidebar, tvOS otherwise draws a page opened in some
+    /// tabs only as wide as its content asks, against the right edge, with the tab's own background left of it.
+    func screenWide() -> some View {
+        frame(minWidth: TVLook.width, maxWidth: .infinity)
     }
 }

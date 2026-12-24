@@ -40,12 +40,6 @@ import SwiftUI
     func notice(_ requests: RequestList) {}
 }
 
-/// Books' pages, which the TV doesn't have yet: what the server reads ahead for them is let go.
-final class BookAbouts {
-    static let shared = BookAbouts()
-    func keep(_ about: BookAbout, for id: String) {}
-}
-
 /// The ebook reader's states, as the server names them in a book's `bookAbout`.
 nonisolated enum ReadAlong {
     enum State: String, Decodable {
@@ -71,9 +65,10 @@ nonisolated struct Cue: Sendable {
 
 /// What tv/screens.py asks the app to show, so each screen can be photographed without the remote, as the iPhone's
 /// Preview. MEDIA_MANAGER_STATE holds words such as "connect:http://127.0.0.1:4178" (Connect, for that server),
-/// "join:1" (Connect's button, pressed once), "tab:movies", "tab:shows", "tab:search" or "tab:settings",
-/// "open:movie" or "open:show" (the first in the library's page), "search:dune", "play:movie" or "play:episode",
-/// "at:60" (seconds in) and "subtitles:eng".
+/// "join:1" (Connect's button, pressed once), "tab:movies", "tab:shows", "tab:books", "tab:discover", "tab:downloads",
+/// "tab:search" or "tab:settings", "open:movie" or "open:show" (the first in the library's page), "open:discover" (the
+/// first trending title's page), "open:person", "open:chart", "open:explore", "open:book", "search:dune",
+/// "play:movie", "play:episode" or "play:book", "at:60" (seconds in) and "subtitles:eng".
 nonisolated enum Preview {
     private static let words = (ProcessInfo.processInfo.environment["MEDIA_MANAGER_STATE"] ?? "").split(separator: " ")
 

@@ -130,6 +130,14 @@ import SwiftUI
         }
     }
 
+    /// This device connected to another server, or is about to: what it read from the last one goes, so no screen shows
+    /// it in the meantime. (The Apple TV, which can be paired with one server after another.)
+    func forgetServer() {
+        (library, libraryFailure, books, booksFailure, downloads, downloadsError) = (nil, nil, nil, nil, nil, nil)
+        (pictures, upNext, episodes, movieLogos, joining) = ([:], [], [:], [:], [])
+        (services, vpn, settings, history) = (nil, nil, nil, [])
+    }
+
     func loadBooks() async {
         guard ServerParts.shared.has("books") else { return }
         do { (books, booksFailure) = (try await Helper.call("bookLibrary", timeout: 40), nil) } catch where !(error is CancellationError) {

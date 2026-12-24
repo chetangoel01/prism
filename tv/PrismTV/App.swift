@@ -71,6 +71,13 @@ struct PrismTVApp: App {
         Helper.keep(nil)
         pairing = nil
         Remembered.forgetAll()
+        // The next server may have no books, and none of this one's library, downloads, requests or answers.
+        Store.shared.forgetServer()
+        Screens.shared.forget()
+        RequestStore.shared.forget()
+        QuickRequests.shared.forget()
+        BookAbouts.shared.forget()
+        UserDefaults.standard.removeObject(forKey: "hasAudiobooks")
     }
 
     /// The server refused this TV's key: another device removed it (`by`, when the server knows).
@@ -104,12 +111,16 @@ struct PrismTVApp: App {
     }
 }
 
-/// The TV's tabs, in the system's own tab bar at the top, as Apple's TV app has them.
+/// The TV's tabs, in the system's own sidebar, as Apple's TV app has them: eight are more than tvOS's tab bar shows at
+/// once, and the sidebar folds into a small pill over the screen once a tab is chosen. Audiobooks shows once the server
+/// has any, and from then on as the app opens.
 struct TVTabs: View {
-    enum Section: String { case home, movies, shows, search, settings }
+    enum Section: String { case home, movies, shows, books, discover, downloads, search, settings }
 
     @State private var store = Store.shared
     @State private var section = Section(rawValue: Preview.word("tab") ?? "") ?? .home
+    @AppStorage("hasAudiobooks") private var hasAudiobooks = false
+    private let player = Player.shared
 
     init() {
         // Every screen's answers in one reply, asked for before the screens' own calls, which wait for it.
@@ -121,11 +132,28 @@ struct TVTabs: View {
             Tab("Home", systemImage: "house", value: .home) { HomeScreen() }
             Tab("Movies", systemImage: "film", value: .movies) { LibraryGrid(kind: .movies) }
             Tab("TV Shows", systemImage: "tv", value: .shows) { LibraryGrid(kind: .shows) }
+            if hasAudiobooks || section == .books {
+                Tab("Audiobooks", systemImage: "headphones", value: .books) { BooksScreen() }
+            }
+            Tab("Discover", systemImage: "sparkles", value: .discover) { DiscoverScreen() }
+            Tab("Downloads", systemImage: "arrow.down.circle", value: .downloads) { DownloadsScreen() }
             Tab(value: .search, role: .search) { SearchScreen() }
             Tab("Settings", systemImage: "gearshape", value: .settings) { SettingsScreen() }
         }
+        .tabViewStyle(.sidebarAdaptable)
         .environment(store)
         .task { await store.refreshEverything() }
+        .onChange(of: store.books?.books.contains { $0.audiobook != nil }) { _, has in
+            if let has { hasAudiobooks = has }
+        }
+        // The book playing, over every tab: Menu leaves it while the book goes on, and its cover on Audiobooks brings
+        // it back.
+        .fullScreenCover(isPresented: Binding(get: { player.isShowingBook }, set: { player.isShowingBook = $0 })) {
+            NowPlayingScreen()
+        }
+        // Play/Pause on the remote pauses the book anywhere in the app, as it does from Home with the book in the
+        // background.
+        .onPlayPauseCommand { if player.book != nil, player.playback != nil { player.togglePlay() } }
         .task {
             // Preferences come from the server, so Skip Intros and the rest are as on the other devices.
             await Preferences.shared.load()

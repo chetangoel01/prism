@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The sample server, for trying the TV apps in their simulators as a person would (tv/try.sh, googletv/try.sh).
+"""The sample server, for trying the TV apps in their simulators as a person would (tv/try.sh, googletv/try.sh,
+webos/try.sh).
 
     tests/sample-server.py            runs until Control-C
     tests/sample-server.py --start    starts it in the background unless it already answers, and returns at once. It
@@ -29,9 +30,10 @@ PORT, STREAM, HOME_NETWORK = 4180, 4181, 4182     # And HOME_NETWORK + 1, its st
 HOME = Path.home() / 'Library/Application Support/Prism Sample Server'
 PID = HOME / 'server.pid'
 PYTHON = '/opt/homebrew/bin/python3' if Path('/opt/homebrew/bin/python3').exists() else sys.executable
-# The simulators tv/try.sh and googletv/try.sh open: while either runs, a --start server stays.
+# The simulators tv/try.sh, googletv/try.sh and webos/try.sh open: while one runs, a --start server stays.
 APPLE_TV = 'Apple TV 4K (Prism)'
 GOOGLE_TV = 'Google_TV_Prism'
+LG_TV = r'webOS_TV_[0-9]+_Simulator[^/]*\.app/Contents/MacOS/'     # LG's simulator, whichever version.
 IDLE = 300
 
 
@@ -65,7 +67,8 @@ def serve():
 def simulator_running():
     booted = subprocess.run(['xcrun', 'simctl', 'list', 'devices', 'booted'], capture_output=True, text=True).stdout
     emulator = subprocess.run(['pgrep', '-f', f'avd {GOOGLE_TV}'], capture_output=True).returncode == 0
-    return APPLE_TV in booted or emulator
+    lg = subprocess.run(['pgrep', '-f', LG_TV], capture_output=True).returncode == 0
+    return APPLE_TV in booted or emulator or lg
 
 
 def main():

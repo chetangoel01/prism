@@ -1,0 +1,7 @@
+{
+  "id": "com.example.prism.service",
+  "description": "Prism on LG TV: the way to a server on the home network",
+  "services": [
+    {"name": "com.example.prism.service", "description": "Requests to a Prism server's door for TVs, and finding servers"}
+  ]
+}

@@ -169,7 +169,7 @@ def joining_hello(server):
     check("/hello answers the person's own login with the name, owner and version",
           status == 200 and data.get('name') == 'Media Server' and data.get('owner') == OWNER and data.get('version') == 1, reply)
     check("/hello says which kinds of device may ask to connect, the Apple TV among them",
-          data.get('kinds') == ['iphone', 'ipad', 'mac', 'appletv', 'googletv'], data.get('kinds'))
+          data.get('kinds') == ['iphone', 'ipad', 'mac', 'appletv', 'googletv', 'lgtv'], data.get('kinds'))
     check("/hello's walls are empty when Radarr and Sonarr don't answer",
           data.get('posters') == [] and data.get('backdrops') == [], data)
     status, reply = server.ask('GET', '/hello', login='someone@example.com')
@@ -536,6 +536,22 @@ def read(url, headers=None):
         return 0, b'', {}
 
 
+def preflight(url):
+    """What a page's player asks before it reads part of a stream: the status, and the headers it may send."""
+    parts = urllib.parse.urlsplit(url)
+    connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=30)
+    try:
+        connection.request('OPTIONS', parts.path, headers={'Origin': 'null', 'Access-Control-Request-Method': 'GET',
+                                                          'Access-Control-Request-Headers': 'range'})
+        response = connection.getresponse()
+        response.read()
+        return response.status, response.headers.get('Access-Control-Allow-Headers')
+    except OSError:
+        return 0, None
+    finally:
+        connection.close()
+
+
 RULES = """
 import json, sys
 server, stand_in = sys.argv[1:3]
@@ -661,6 +677,11 @@ def home_network():
         status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Test iPhone', 'model': 'iPhone 18 Pro', 'kind': 'iphone'})
         check('It refuses a phone, which connects with Tailscale', status == 403 and 'only a TV' in reply.get('message', ''),
               reply)
+        status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Bedroom', 'model': 'OLED65C4PUA', 'kind': 'lgtv'})
+        lg = reply.get('data') or {}
+        check('An LG TV asks to connect too', status == 200 and re.fullmatch(r'\d{4}', str(lg.get('number', ''))), reply)
+        if lg.get('id'):
+            ask_tv(lan, 'DELETE', f"/join/{lg['id']}")
         status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Living Room', 'model': 'Google TV Streamer',
                                                           'kind': 'googletv'})
         asked = reply.get('data') or {}
@@ -698,8 +719,10 @@ def home_network():
         check("Play's stream is read through the stream port, under a key", status == 200 and found, master or reply)
         if not found:
             return
-        status, body, _ = read(master)
+        status, body, headers = read(master)
         text = body.decode('utf-8', 'replace')
+        check("Any page may read it, as an LG TV's player reads from its app's own page",
+              headers.get('Access-Control-Allow-Origin') == '*' and preflight(master) == (204, 'Range, If-Range'), dict(headers))
         named = re.findall(r'URI="([^"]+)"', text) + [line for line in text.splitlines() if line and not line.startswith('#')]
         check('Its playlist comes through, naming its subtitles and video', status == 200 and text.startswith('#EXTM3U')
               and len(named) >= 2, text[:200])

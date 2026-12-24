@@ -2,21 +2,19 @@ import SwiftUI
 
 /// Downloads on the iPad, as the Mac's: the page's title over one quiet line on how the downloads are going, with
 /// Pause All. Then what is on the server, a quiet row each that swipes for Pause and Remove and opens the download's
-/// page in a sheet, a failed one saying why with Search Again, and before a title is a download, what the selector is
-/// doing to find it a copy; what is on this iPad,
-/// as wide cards with the room left; and the finished downloads, folded away, a line each with columns. One system list,
-/// with its own swipe actions and separators. The rest is in a row's menu. Offline,
-/// the server's part is the quiet line, and only this iPad's downloads show.
+/// page in a sheet, a failed one saying why with Find Another Copy, and before a title is a download, what the selector
+/// is doing to find it a copy; what is on this iPad, as wide cards with the room left; and the finished downloads, folded
+/// away, a line each with columns. One system list, with its own swipe actions and separators. The rest is in a row's
+/// menu.
 struct PadDownloads: View {
     @Environment(Store.self) private var store
     @State private var phone = Downloaded.shared
     @State private var path = NavigationPath()
-    /// Fixed when Remove is chosen, so a refresh cannot change what gets removed.
-    @State private var removing: Download?
-    @State private var deleting: Deletable?
     /// The download whose page is open in a sheet. "details:<n>" opens the nth on the
     /// server, for tests/phone-screens.py.
     @State private var details: Download?
+    /// The tab is on show: its sheet can't come up from a page that isn't.
+    @State private var isOnShow = false
     /// Kept open or folded between launches. "finished:show" starts with them open, for tests/phone-screens.py.
     @State private var showsFinished = Preview.word("finished") == "show" || UserDefaults.standard.bool(forKey: "showsFinished")
     /// The Finished list's order: newest first until another is picked in its Sort menu.
@@ -25,6 +23,7 @@ struct PadDownloads: View {
     /// The list's width, for how many of the Finished columns fit.
     @State private var width: CGFloat = 900
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.places) private var places
 
     /// What needs attention, then what is still going in queue order, then what has finished, newest first.
     private var sorted: (problems: [Download], going: [Download], finished: [Download]) {
@@ -35,26 +34,19 @@ struct PadDownloads: View {
     }
 
     var body: some View {
-        let isOnline = Reach.shared.isOnline
-        let (problems, going, finished) = isOnline ? sorted : ([], [], [])
+        let (problems, going, finished) = sorted
         let rows = problems + going
         // What the person asked for, while the selector finds it a copy, as the Mac has it: after the failed imports,
         // the ones it stopped looking for and the one it is busy with; then the downloads; then the ones waiting their
         // turn, or for a copy to turn up.
-        let looking = isOnline ? store.downloads?.looking ?? [] : []
-        let stopped = isOnline ? store.downloads?.stoppedLooking ?? [] : []
-        let first = stopped + looking.filter(\.isWorking), later = looking.filter { !$0.isWorking }
+        let looking = store.downloads?.looking ?? []
+        let first = (store.downloads?.stoppedLooking ?? []) + looking.filter(\.isWorking), later = looking.filter { !$0.isWorking }
         NavigationStack(path: $path) {
             ScrollViewReader { proxy in
                 List {
-                    OfflineNote(margin: PadLook.page)
-                        .listRowInsets(EdgeInsets())
+                    header(going, looking: looking)
+                        .listRowInsets(.horizontal, PadLook.page)
                         .listRowSeparator(.hidden)
-                    if store.downloads != nil, isOnline {
-                        header(going, looking: looking)
-                            .listRowInsets(.horizontal, PadLook.page)
-                            .listRowSeparator(.hidden)
-                    }
                     if !first.isEmpty || !rows.isEmpty || !later.isEmpty {
                         Section {
                             ForEach(problems, id: \.hash) { row($0) }
@@ -62,7 +54,7 @@ struct PadDownloads: View {
                             ForEach(going, id: \.hash) { row($0) }
                             ForEach(later, id: \.id) { row($0) }
                         } header: {
-                            Text("On \(Helper.serverName)").font(.title2.bold()).foregroundStyle(.primary).padding(.horizontal, Self.headerInset)
+                            Text("On \(Helper.serverName)").font(.title2.bold()).foregroundStyle(Color.primary).staysOverRows()
                         }
                     }
                     OnThisIPad()
@@ -73,7 +65,7 @@ struct PadDownloads: View {
                 }
                 .listStyle(.plain)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-                .animation(reduceMotion ? nil : .smooth, value: rows.map(\.hash) + (first + later).map(\.id))
+                .animation(reduceMotion ? nil : Motion.layout, value: rows.map(\.hash) + (first + later).map(\.id))
                 .task {
                     // "section:device" scrolls to this iPad's downloads, for tests/phone-screens.py, and
                     // "section:finished" to the finished ones.
@@ -83,9 +75,7 @@ struct PadDownloads: View {
                 }
             }
             .overlay {
-                if !isOnline {
-                    if OnThisIPad.isEmpty { NothingDownloaded() }
-                } else if store.downloads == nil, phone.waiting.isEmpty, phone.titles.isEmpty {
+                if store.downloads == nil, phone.waiting.isEmpty, phone.titles.isEmpty {
                     if let failure = store.downloadsFailure {
                         ContentUnavailableView(store.server.title, systemImage: "exclamationmark.triangle",
                                                description: Text(failure))
@@ -95,35 +85,39 @@ struct PadDownloads: View {
                 }
             }
             .refreshable { await store.pulled { await store.loadDownloads() } }
-            .confirmationDialog(removing.map { "Remove “\($0.shortTitle)” from Downloads?" } ?? "",
-                                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                                presenting: removing) { download in
-                Button("Remove from Downloads", role: .destructive) { send("remove", [download]) }
-            } message: { download in
-                Text(download.removalMessage)
-            }
-            .deletes($deleting)
             .serverItem()
             .libraryDestinations()
-            .sheet(item: $details) { shown in
-                NavigationStack {
-                    DownloadPage(hash: shown.hash) { title in
-                        switch title {
-                        case .movie(let movie): path.append(movie)
-                        case .show(let show): path.append(show)
-                        }
+        }
+        .sheet(item: $details) { shown in
+            NavigationStack {
+                DownloadPage(hash: shown.hash) { title in
+                    switch title {
+                    case .movie(let movie): path.append(movie)
+                    case .show(let show): path.append(show)
                     }
                 }
-                .presentationSizing(.page)     // A page, as a title's request sheet is, not a small card the poster fills.
             }
-            .onChange(of: store.downloads == nil, initial: true) {
-                guard details == nil, let n = Preview.number("details"), store.downloads != nil else { return }
-                let (problems, going, _) = sorted
-                if (problems + going).indices.contains(n - 1) { details = (problems + going)[n - 1] }
-            }
+            .presentationSizing(.page)     // A page, as a title's request sheet is, not a small card the poster fills.
         }
-        .environment(\.openTitle) { path.append($0) }
+        .onAppear { isOnShow = true }
+        .onDisappear { isOnShow = false }
+        .onChange(of: [isOnShow, store.downloads == nil], initial: true) {
+            follow()
+            guard details == nil, let n = Preview.number("details"), store.downloads != nil else { return }
+            let (problems, going, _) = sorted
+            if (problems + going).indices.contains(n - 1) { details = (problems + going)[n - 1] }
+        }
+        .onChange(of: store.following) { follow() }
+        .onChange(of: details?.hash) { places?.sheet = details.map { DownloadRoute(hash: $0.hash) } }
+        .opensTitles(on: $path)
         .pageHistory($path)
+    }
+
+    /// The download a tapped notification is about, once the tab has come on show and there is a list to find it in.
+    private func follow() {
+        guard isOnShow, case .download(let hash) = store.following, let list = store.downloads else { return }
+        store.followed()
+        if let wanted = list.downloads.first(where: { $0.hash == hash }) { details = wanted }
     }
 
     /// The title, how many are downloading and about when they will all be done, how many the selector is finding a copy
@@ -143,10 +137,12 @@ struct PadDownloads: View {
         if !looking.isEmpty { parts.append("\(looking.count) finding a copy") }
         if here > 0 { parts.append("\(here) coming to this iPad") }
         if !stopped.isEmpty { parts.append("\(stopped.count) paused") }
+        // Until the server has answered, only the page's name and what this iPad knows itself.
+        let quiet = store.downloads == nil ? "" : ServerParts.shared.has("vpn") ? "Nothing downloading" : ServerParts.shared.cannotDownload
         return VStack(alignment: .leading, spacing: 6) {
             Text("Downloads").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
             HStack(alignment: .firstTextBaseline) {
-                Text(!parts.isEmpty ? parts.joined(separator: " · ") : ServerParts.shared.has("vpn") ? "Nothing downloading" : ServerParts.shared.cannotDownload)
+                Facts(parts.isEmpty ? [quiet] : parts)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 Spacer(minLength: 12)
@@ -165,6 +161,7 @@ struct PadDownloads: View {
             Label(title, systemImage: symbol).font(.body.weight(.medium)).contentShape(.rect)
         }
         .buttonStyle(Pressable())
+        .tint(.primary)     // The symbol too, which a list would make blue.
     }
 
     private func row(_ download: Download) -> some View {
@@ -175,19 +172,7 @@ struct PadDownloads: View {
         }
         .buttonStyle(.plain)
         .listRowInsets(.horizontal, PadLook.page)
-        .swipeActions(edge: .leading) {
-            if download.isUnfinished {
-                if download.paused {
-                    Button("Resume", systemImage: "play.fill") { send("resume", [download]) }.tint(.green)
-                } else {
-                    Button("Pause", systemImage: "pause.fill") { send("pause", [download]) }.tint(.orange)
-                }
-            }
-        }
-        .swipeActions(edge: .trailing) {
-            Button("Remove", systemImage: "xmark") { removing = download }.tint(.red)
-        }
-        .contextMenu { actions(for: download) }
+        .modifier(DownloadActions(download: download) { details = download })
         .id(download.hash)
     }
 
@@ -196,9 +181,6 @@ struct PadDownloads: View {
         opening(title.picture) { PadFindingRow(finding: title, picture: picture(poster: title.picture)) }
             .listRowInsets(.horizontal, PadLook.page)
     }
-
-    /// A section title's own inset, past the plain list's margin, to line up with the rows and the page's other titles.
-    private static let headerInset = PadLook.page - 20
 
     /// Kind goes first, below landscape width, as the picture already shows it: an iPad held upright leaves the names
     /// room.
@@ -222,11 +204,11 @@ struct PadDownloads: View {
             }
         } header: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Finished").font(.title2.bold()).foregroundStyle(.primary)
-                Text(finished.count, format: .number).font(.title3).foregroundStyle(.secondary)
+                Text("Finished").font(.title2.bold()).foregroundStyle(Color.primary)
+                Text(finished.count, format: .number).font(.title3).foregroundStyle(Color.secondary)
                 Spacer()
                 if let days = store.settings?.clearFinishedDays, days > 0 {
-                    Text("Cleared \(days) days after they finish").font(.subheadline).foregroundStyle(.tertiary)
+                    Text("Cleared \(days) days after they finish").font(.subheadline).foregroundStyle(Color.secondary)
                         .padding(.trailing, 8)
                 }
                 if showsFinished {
@@ -241,13 +223,13 @@ struct PadDownloads: View {
                     .font(.body)
                 }
                 Button(showsFinished ? "Hide" : "Show") {
-                    withAnimation(reduceMotion ? nil : .smooth) { showsFinished.toggle() }
+                    withAnimation(reduceMotion ? nil : Motion.layout) { showsFinished.toggle() }
                     UserDefaults.standard.set(showsFinished, forKey: "showsFinished")
                 }
                 .font(.body)
             }
-            .textCase(nil)
-            .padding(.horizontal, Self.headerInset)
+            .tint(.primary)
+            .staysOverRows()
         }
         .id("finished")
     }
@@ -260,37 +242,14 @@ struct PadDownloads: View {
         }
         .navigationLinkIndicatorVisibility(.hidden)     // Its chevron would push only some rows' columns aside.
         .listRowInsets(.horizontal, PadLook.page)
-        .swipeActions(edge: .trailing) {
-            Button("Remove", systemImage: "xmark") { removing = download }.tint(.red)
-        }
-        .contextMenu { actions(for: download) }
+        .modifier(DownloadActions(download: download) { details = download })
         .id(download.hash)
     }
 
-    // MARK: Actions
-
-    @ViewBuilder private func actions(for download: Download) -> some View {
-        // Resume leaves a finished download alone, as Resume All does: it would start sharing it again.
-        if !download.paused {
-            Button("Pause", systemImage: "pause.fill") { send("pause", [download]) }
-        } else if !download.isComplete {
-            Button("Resume", systemImage: "play.fill") { send("resume", [download]) }
-        }
-        if download.queuePosition > 0 {
-            Divider()
-            Button("Move to Top of Queue", systemImage: "arrow.up.to.line") { send("move", [download], ["to": "top"]) }
-            Button("Move to Bottom of Queue", systemImage: "arrow.down.to.line") { send("move", [download], ["to": "bottom"]) }
-        }
-        Divider()
-        Button("Show Details", systemImage: "info.circle") { details = download }
-        Divider()
-        Button("Remove from Downloads…", systemImage: "minus.circle") { removing = download }
-        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .download(hash: download.hash) }
-    }
-
-    private func send(_ action: String, _ downloads: [Download], _ more: [String: Any] = [:]) {
+    /// Pause All and Resume All.
+    private func send(_ action: String, _ downloads: [Download]) {
         guard !downloads.isEmpty else { return }
-        Task { await store.change(action, more.merging(["hashes": downloads.map(\.hash)]) { $1 }) }
+        Task { await store.change(action, ["hashes": downloads.map(\.hash)]) }
     }
 
     /// The library's backdrop for the movie or show, else the poster, shown whole on a blur of itself.
@@ -314,6 +273,19 @@ struct PadDownloads: View {
         } else {
             row()
         }
+    }
+}
+
+private extension View {
+    /// A section's title, which stays at the top while its rows go by under it: on the page's own colour, or they would
+    /// show through its words. In line with the rows and the page's other titles.
+    func staysOverRows() -> some View {
+        textCase(nil)
+            .padding(.horizontal, PadLook.page)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.systemBackground))
+            .listRowInsets(EdgeInsets())
     }
 }
 
@@ -376,11 +348,12 @@ private struct PadFinishedRow: View {
 }
 
 /// A download on the server: its picture, its name, what it is, a thin bar, and how far along with the time left. A
-/// failed one says why in amber, with its one button, Search Again.
+/// failed one says why in amber, with its one button, Find Another Copy, which asks first.
 private struct PadServerRow: View {
     let download: Download
     let picture: String?
-    let searchAgain: () -> Void
+    let findAnother: () -> Void
+    @State private var isAsking = false
 
     private var isProblem: Bool { download.group == .problem }
 
@@ -398,11 +371,11 @@ private struct PadServerRow: View {
                 Text(download.shortTitle).font(.headline).lineLimit(1)
                 Text(line)
                     .font(.subheadline)
-                    .foregroundStyle(isProblem ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(isProblem ? AnyShapeStyle(Color.amber) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
                     .monospacedDigit()
                 if !download.isComplete, !isProblem {
-                    Progress(fraction: max(download.progress, 0.01), tint: download.isMoving ? .primary : .secondary)
+                    Progress(fraction: max(download.progress, 0.01), tint: download.isMoving ? .primary : .secondary, name: "Downloaded")
                         .frame(maxWidth: 560)
                         .padding(.top, 9)
                 }
@@ -418,10 +391,15 @@ private struct PadServerRow: View {
 
     @ViewBuilder private var trailing: some View {
         if isProblem {
-            if download.kind == .movie || download.kind == .tv {
-                Button("Search Again", action: searchAgain)
+            if download.isMovieOrShow {
+                Button("Find Another Copy…") { isAsking = true }
                     .font(.subheadline.weight(.medium))
                     .buttonStyle(.glass)
+                    .confirmationDialog(download.findAnotherQuestion, isPresented: $isAsking, titleVisibility: .visible) {
+                        Button("Find Another Copy", role: .destructive, action: findAnother)
+                    } message: {
+                        Text(download.findAnotherMessage(nil))
+                    }
             }
         } else if !download.isComplete {
             VStack(alignment: .trailing, spacing: 2) {
@@ -451,7 +429,7 @@ private struct PadFindingRow: View {
                 }
                 Text(finding.isStopped && !finding.reason.isEmpty ? "Stopped looking: " + finding.reason : finding.words)
                     .font(.subheadline)
-                    .foregroundStyle(finding.isStopped ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(finding.isStopped ? AnyShapeStyle(Color.amber) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
                     .monospacedDigit()
             }
@@ -468,18 +446,11 @@ private struct PadFindingRow: View {
 }
 
 /// What is downloading to this iPad and what it keeps, as wide cards, with the room left on it. One coming says how it
-/// is going and, fainter, what the server is making of it; a kept one plays from its file, and a book kept by its ebook
-/// alone opens in the reader. Downloads, and offline Home too.
+/// is going and, smaller, what the server is making of it; a kept one plays from its file, and a book kept by its ebook
+/// alone opens in the reader.
 struct OnThisIPad: View {
     @Environment(Store.self) private var store
-    @State private var removing: Downloaded.Title?
     @State private var reading: Reader.Book?
-
-    /// Whether there is nothing to show.
-    static var isEmpty: Bool {
-        let downloads = Downloaded.shared
-        return downloads.waiting.isEmpty && downloads.arrivals.isEmpty && downloads.titles.isEmpty && downloads.ebooksAlone.isEmpty
-    }
 
     var body: some View {
         let downloads = Downloaded.shared
@@ -500,13 +471,6 @@ struct OnThisIPad: View {
             }
             .fullScreenCover(item: $reading) { _ in ReaderScreen() }
             .onChange(of: reading) { if let reading { Task { await Reader.shared.open(reading) } } }
-            .confirmationDialog("Remove “\(removing?.kept.title ?? "")” from this iPad?",
-                                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                                presenting: removing) { title in
-                Button("Remove Download", role: .destructive) { downloads.remove(title) }
-            } message: { _ in
-                Text("Downloading it again takes about as long as it did the first time. It stays on \(Helper.serverName).")
-            }
         }
     }
 
@@ -540,10 +504,9 @@ struct OnThisIPad: View {
                 .waitsToPlay(over: title.playable)
                 .buttonStyle(Pressable())
                 .frame(width: PadLook.wide)
-                .contextMenu {
+                .modifier(RemovingMenu(name: title.name) { downloads.remove(title) } items: {
                     Button("Play", systemImage: "play.fill") { play(title) }
-                    Button("Remove Download…", systemImage: "minus.circle") { removing = title }
-                }
+                })
             }
             ForEach(ebooks) { book in
                 Button { reading = Reader.Book(book) } label: {
@@ -586,7 +549,7 @@ struct OnThisIPad: View {
                         .frame(width: 96)
                     VStack(alignment: .leading, spacing: 3) {
                         Text([name, episode].filter { !$0.isEmpty }.joined(separator: " · ")).font(.headline).lineLimit(1)
-                        Text(missed.words).font(.subheadline).foregroundStyle(.orange).lineLimit(2)
+                        Text(missed.words).font(.subheadline).foregroundStyle(Color.amber).lineLimit(2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Retry") { retry(missed) }.buttonStyle(.glass)
@@ -642,7 +605,7 @@ struct OnThisIPad: View {
     }
 }
 
-/// A wide card with how far along across the foot of its picture, a quiet line under its name and, fainter, a note.
+/// A wide card with how far along across the foot of its picture, a quiet line under its name and, smaller, a note.
 private struct DeviceCard: View {
     let picture: String?
     let symbol, title, line: String
@@ -657,7 +620,7 @@ private struct DeviceCard: View {
                 Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
                 Text(line).font(.footnote).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
                 if let note, !note.isEmpty {
-                    Text(note).font(.caption).foregroundStyle(.tertiary).lineLimit(2).monospacedDigit()
+                    Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2).monospacedDigit()
                 }
             }
         }

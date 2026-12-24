@@ -33,9 +33,7 @@ struct DeviceSettings: View {
 
     var body: some View {
         Section("Devices") {
-            if let failure, store.server == .answering {
-                Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
-            }
+            if let words = store.away ?? failure { Outcome(words) }
             ForEach(asking) { request in
                 AskingRow(request: request, isWorking: store.isChanging) { allow in
                     Task { await store.change(allow ? "allow" : "deny", ["id": request.id]) }
@@ -187,8 +185,9 @@ enum Notify: String, CaseIterable, Identifiable {
 /// Each is noticed as the app reads the server, which it goes on doing from the menu bar, and told once: what was told
 /// is kept by ID, and the first time a kind is read, what is there already is only noted. While the app is in front its
 /// own screens show the first three, so they aren't posted then. Permission is asked for when this Mac connects, so the
-/// first device asking gets its banner, or else at the first one; never at launch. A click on a device asking's
-/// notification opens Settings → Devices. None under tests: the test app shares the installed app's permission, and the Mac may be in use. "notify:1",
+/// first device asking gets its banner, or else at the first one; never at launch. A click on one opens what it is about
+/// (`NoticeLink`), and on a device asking's Settings → Devices. None under tests: the test app shares the installed app's
+/// permission, and the Mac may be in use. "notify:1",
 /// for tests/onboarding-flows.py's picture, posts a request to connect anyway where the Mac already allows them,
 /// silently, and takes it away again.
 @Observable final class Notifier: NSObject, UNUserNotificationCenterDelegate {
@@ -217,7 +216,7 @@ enum Notify: String, CaseIterable, Identifiable {
         center.delegate = self
         center.setNotificationCategories([UNNotificationCategory(identifier: "join", actions: [
             UNNotificationAction(identifier: "deny", title: "Don’t Allow"),
-            UNNotificationAction(identifier: "allow", title: "Allow"),
+            UNNotificationAction(identifier: "allow", title: "Allow", options: [.authenticationRequired]),
         ], intentIdentifiers: [])])
     }
 
@@ -246,12 +245,16 @@ enum Notify: String, CaseIterable, Identifiable {
 
     /// Downloads in trouble, and the devices asking to connect, which come with the downloads.
     func notice(_ list: DownloadList) {
-        tell(.needsAttention, list.downloads.filter { $0.group == .problem }.map { ($0.hash, "\($0.title) needs attention", $0.messages.first ?? $0.detail) })
+        tell(.needsAttention, list.downloads.filter { $0.group == .problem }.map {
+            Notice(id: $0.hash, title: "\($0.title) needs attention", body: $0.problemWords, link: .download($0.hash))
+        })
         update(list.joining)
     }
 
     func notice(_ list: RequestList) {
-        tell(.readyToWatch, list.requests.filter(\.isFulfilled).map { ("\($0.type)-\($0.id)", "\($0.title) is ready to watch", "It’s in your library.") })
+        tell(.readyToWatch, list.requests.filter(\.isFulfilled).map {
+            Notice(id: "\($0.type)-\($0.id)", title: "\($0.title) is ready to watch", body: "It’s in your library.", link: $0.listed.map(NoticeLink.title))
+        })
     }
 
     /// Down is told once each time it goes down: back up, it can be told again.
@@ -260,15 +263,18 @@ enum Notify: String, CaseIterable, Identifiable {
             var told = told(.needsAttention) ?? []
             told.removeAll { $0 == "vpn" }
             UserDefaults.standard.set(told, forKey: "notify.told." + Notify.needsAttention.rawValue)
-        } else {
-            tell(.needsAttention, [("vpn", "The VPN is down", "Downloads wait until it’s back.")], baseline: false)
+        } else if !vpn.isChanging {
+            tell(.needsAttention, [Notice(id: "vpn", title: "The VPN is down", body: "Downloads wait until it’s back.", link: .server)],
+                 baseline: false)
         }
     }
 
     /// A download kept on this Mac.
-    func downloaded(_ title: String) {
+    func downloaded(_ title: String, _ playable: Playable) {
         guard isOn, switches[.downloaded] == true, !NSApp.isActive else { return }
-        Task { await post(id: UUID().uuidString, title: "\(title) downloaded", body: "Ready to play with no connection.") }
+        let notice = Notice(id: UUID().uuidString, title: "\(title) downloaded", body: "Ready to play with no connection.",
+                            link: NoticeLink(playable, title: title))
+        Task { await post(notice) }
     }
 
     /// Tells of each new request to connect once, and takes away the notification of one that stopped asking.
@@ -285,7 +291,7 @@ enum Notify: String, CaseIterable, Identifiable {
         told.formUnion(new.map(\.id))
         Task {
             for request in new {
-                await post(id: request.id, title: "“\(request.name)” wants to connect", body: "Allow it if it shows \(request.number).",
+                await post(Notice(id: request.id, title: "“\(request.name)” wants to connect", body: "Allow it if it shows \(request.number)."),
                            category: "join")
             }
             if isPicture { await photographed(new.map(\.id)) }
@@ -294,10 +300,16 @@ enum Notify: String, CaseIterable, Identifiable {
 
     // MARK: Telling
 
+    private struct Notice {
+        let id, title, body: String
+        /// What a click on it opens. Without one, the app as it was left.
+        var link: NoticeLink?
+    }
+
     private func told(_ kind: Notify) -> [String]? { UserDefaults.standard.stringArray(forKey: "notify.told." + kind.rawValue) }
 
     /// Posts what is new of these, once each. The first read of a kind only notes what is there (`baseline`).
-    private func tell(_ kind: Notify, _ found: [(id: String, title: String, body: String)], baseline: Bool = true) {
+    private func tell(_ kind: Notify, _ found: [Notice], baseline: Bool = true) {
         guard isOn else { return }
         let before = told(kind)
         let new = found.filter { !(before ?? []).contains($0.id) }
@@ -305,10 +317,10 @@ enum Notify: String, CaseIterable, Identifiable {
             UserDefaults.standard.set(Array(((before ?? []) + new.map(\.id)).suffix(500)), forKey: "notify.told." + kind.rawValue)
         }
         guard !new.isEmpty, switches[kind] == true, before != nil || !baseline, !NSApp.isActive else { return }
-        Task { for item in new { await post(id: item.id, title: item.title, body: item.body) } }
+        Task { for notice in new { await post(notice) } }
     }
 
-    private func post(id: String, title: String, body: String, category: String? = nil) async {
+    private func post(_ notice: Notice, category: String? = nil) async {
         let center = UNUserNotificationCenter.current()
         if isPicture {
             // Asking is for the person at the Mac, never a test.
@@ -322,11 +334,12 @@ enum Notify: String, CaseIterable, Identifiable {
             _ = try? await center.requestAuthorization(options: [.alert, .sound])
         }
         let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
+        content.title = notice.title
+        content.body = notice.body
+        content.userInfo = notice.link?.info ?? [:]
         if let category { content.categoryIdentifier = category }
         content.sound = isPicture ? nil : .default
-        try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        try? await center.add(UNNotificationRequest(identifier: notice.id, content: content, trigger: nil))
     }
 
     /// Prints the banner's window number for the picture, then takes the notification away once it is taken: it
@@ -351,8 +364,12 @@ enum Notify: String, CaseIterable, Identifiable {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let (id, action) = (response.notification.request.identifier, response.actionIdentifier)
-        if action == UNNotificationDefaultActionIdentifier, response.notification.request.content.categoryIdentifier == "join" {
-            await Notifier.shared.showDevices()
+        if action == UNNotificationDefaultActionIdentifier {
+            if response.notification.request.content.categoryIdentifier == "join" {
+                await Notifier.shared.showDevices()
+            } else if let link = NoticeLink(response.notification.request.content.userInfo) {
+                await Notifier.shared.store?.follow(link)
+            }
         }
         guard action == "allow" || action == "deny" else { return }
         await Notifier.shared.store?.change(action, ["id": id])

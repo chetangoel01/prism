@@ -3,10 +3,12 @@
 # the time zone, the services' keys and, with a VPN, COMPOSE_PROFILES=downloads. Then it builds the server's image and
 # runs `docker compose up -d` from it.
 #
-# Every container uses the host's network, so each service is at 127.0.0.1 on the same port as on a Mac, and listens
-# where it does there: Radarr, Sonarr, Prowlarr, Bazarr, Seerr and the front door on 127.0.0.1 only, and Jellyfin and
-# Audiobookshelf on every address, as phones stream from them at the server's tailnet address. Nothing else is
-# published, since Docker's published ports go around the firewall. Each runs as the person, so the files are theirs. Each image is
+# Every container but the VPN's uses the host's network, so each service is at 127.0.0.1 on the same port as on a Mac,
+# and listens where it does there: Radarr, Sonarr, Prowlarr, Bazarr, Seerr and the front door on 127.0.0.1 only, and
+# Jellyfin and Audiobookshelf on every address, as phones stream from them at the server's tailnet address. With a VPN,
+# Gluetun is on a network of its own with qBittorrent inside it, and publishes qBittorrent's port 8080 on 127.0.0.1
+# only. Nothing else is published, since Docker's published ports go around the firewall. Each runs as the person, so
+# the files are theirs. Each image is
 # pinned by its tag and its index's digest, which covers every architecture; new ones come when setup is updated.
 name: media-server
 

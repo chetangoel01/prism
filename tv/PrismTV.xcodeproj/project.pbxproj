@@ -1,0 +1,417 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		545600000000000000000102 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000101 /* Models.swift */; };
+		545600000000000000000104 /* Discover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000103 /* Discover.swift */; };
+		545600000000000000000106 /* Glance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000105 /* Glance.swift */; };
+		545600000000000000000152 /* AppMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000151 /* AppMark.swift */; };
+		545600000000000000000108 /* FrontDoor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000107 /* FrontDoor.swift */; };
+		54560000000000000000010A /* PictureShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000109 /* PictureShelf.swift */; };
+		54560000000000000000010C /* Screens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54560000000000000000010B /* Screens.swift */; };
+		54560000000000000000010E /* Watched.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54560000000000000000010D /* Watched.swift */; };
+		545600000000000000000110 /* Helper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54560000000000000000010F /* Helper.swift */; };
+		545600000000000000000112 /* Store.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000111 /* Store.swift */; };
+		545600000000000000000114 /* Replies.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000113 /* Replies.swift */; };
+		545600000000000000000116 /* Player.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000115 /* Player.swift */; };
+		545600000000000000000118 /* Pictures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000117 /* Pictures.swift */; };
+		54560000000000000000011A /* Preferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000119 /* Preferences.swift */; };
+		54560000000000000000011C /* Reach.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54560000000000000000011B /* Reach.swift */; };
+		54560000000000000000011E /* Remembered.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54560000000000000000011D /* Remembered.swift */; };
+		545600000000000000000120 /* AutomaticQuality.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54560000000000000000011F /* AutomaticQuality.swift */; };
+		545600000000000000000122 /* Artwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545600000000000000000121 /* Artwork.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		545600000000000000000001 /* Prism.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Prism.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		545600000000000000000090 /* Remote.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Remote.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		545600000000000000000101 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Models.swift; path = ../Sources/Models.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000103 /* Discover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Discover.swift; path = ../Sources/Discover.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000105 /* Glance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Glance.swift; path = ../Sources/Glance.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000151 /* AppMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppMark.swift; path = ../Sources/AppMark.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000107 /* FrontDoor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FrontDoor.swift; path = ../Sources/FrontDoor.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000109 /* PictureShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PictureShelf.swift; path = ../Sources/PictureShelf.swift; sourceTree = SOURCE_ROOT; };
+		54560000000000000000010B /* Screens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Screens.swift; path = ../Sources/Screens.swift; sourceTree = SOURCE_ROOT; };
+		54560000000000000000010D /* Watched.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Watched.swift; path = ../Sources/Watched.swift; sourceTree = SOURCE_ROOT; };
+		54560000000000000000010F /* Helper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Helper.swift; path = ../ios/MediaManager/Helper.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000111 /* Store.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Store.swift; path = ../ios/MediaManager/Store.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000113 /* Replies.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Replies.swift; path = ../ios/MediaManager/Replies.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000115 /* Player.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Player.swift; path = ../ios/MediaManager/Player.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000117 /* Pictures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Pictures.swift; path = ../Sources/Pictures.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000119 /* Preferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Preferences.swift; path = ../Sources/Preferences.swift; sourceTree = SOURCE_ROOT; };
+		54560000000000000000011B /* Reach.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Reach.swift; path = ../Sources/Reach.swift; sourceTree = SOURCE_ROOT; };
+		54560000000000000000011D /* Remembered.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Remembered.swift; path = ../Sources/Remembered.swift; sourceTree = SOURCE_ROOT; };
+		54560000000000000000011F /* AutomaticQuality.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AutomaticQuality.swift; path = ../Sources/AutomaticQuality.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000121 /* Artwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Artwork.swift; path = ../ios/MediaManager/Artwork.swift; sourceTree = SOURCE_ROOT; };
+		545600000000000000000014 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5456000000000000000000A0 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Signing.xcconfig; path = ../Signing.xcconfig; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		545600000000000000000020 /* PrismTV */ = {isa = PBXFileSystemSynchronizedRootGroup; path = PrismTV; sourceTree = "<group>"; };
+		545600000000000000000091 /* Remote */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Remote; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		545600000000000000000030 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		545600000000000000000094 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		545600000000000000000040 = {
+			isa = PBXGroup;
+			children = (
+				545600000000000000000020 /* PrismTV */,
+				545600000000000000000091 /* Remote */,
+				545600000000000000000043 /* Shared with the iPhone app */,
+				545600000000000000000041 /* Shared with the Mac app */,
+				545600000000000000000014 /* Info.plist */,
+				5456000000000000000000A0 /* Signing.xcconfig */,
+				545600000000000000000042 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		545600000000000000000041 /* Shared with the Mac app */ = {
+			isa = PBXGroup;
+			children = (
+				545600000000000000000101 /* Models.swift */,
+				545600000000000000000103 /* Discover.swift */,
+				545600000000000000000105 /* Glance.swift */,
+				545600000000000000000151 /* AppMark.swift */,
+				545600000000000000000107 /* FrontDoor.swift */,
+				545600000000000000000109 /* PictureShelf.swift */,
+				54560000000000000000010B /* Screens.swift */,
+				54560000000000000000010D /* Watched.swift */,
+				545600000000000000000117 /* Pictures.swift */,
+				545600000000000000000119 /* Preferences.swift */,
+				54560000000000000000011B /* Reach.swift */,
+				54560000000000000000011D /* Remembered.swift */,
+				54560000000000000000011F /* AutomaticQuality.swift */,
+			);
+			name = "Shared with the Mac app";
+			sourceTree = "<group>";
+		};
+		545600000000000000000043 /* Shared with the iPhone app */ = {
+			isa = PBXGroup;
+			children = (
+				54560000000000000000010F /* Helper.swift */,
+				545600000000000000000111 /* Store.swift */,
+				545600000000000000000113 /* Replies.swift */,
+				545600000000000000000115 /* Player.swift */,
+				545600000000000000000121 /* Artwork.swift */,
+			);
+			name = "Shared with the iPhone app";
+			sourceTree = "<group>";
+		};
+		545600000000000000000042 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				545600000000000000000001 /* Prism.app */,
+				545600000000000000000090 /* Remote.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		545600000000000000000050 /* PrismTV */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 545600000000000000000060 /* Build configuration list for PBXNativeTarget "PrismTV" */;
+			buildPhases = (
+				545600000000000000000031 /* Sources */,
+				545600000000000000000030 /* Frameworks */,
+				545600000000000000000032 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				545600000000000000000020 /* PrismTV */,
+			);
+			name = PrismTV;
+			packageProductDependencies = (
+			);
+			productName = PrismTV;
+			productReference = 545600000000000000000001 /* Prism.app */;
+			productType = "com.apple.product-type.application";
+		};
+		545600000000000000000092 /* Remote */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 545600000000000000000095 /* Build configuration list for PBXNativeTarget "Remote" */;
+			buildPhases = (
+				545600000000000000000093 /* Sources */,
+				545600000000000000000094 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				545600000000000000000091 /* Remote */,
+			);
+			name = Remote;
+			packageProductDependencies = (
+			);
+			productName = Remote;
+			productReference = 545600000000000000000090 /* Remote.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		545600000000000000000070 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2730;
+				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					545600000000000000000050 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+					545600000000000000000092 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+				};
+			};
+			buildConfigurationList = 545600000000000000000061 /* Build configuration list for PBXProject "PrismTV" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 545600000000000000000040;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 545600000000000000000042 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				545600000000000000000050 /* PrismTV */,
+				545600000000000000000092 /* Remote */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		545600000000000000000032 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		545600000000000000000031 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				545600000000000000000102 /* Models.swift in Sources */,
+				545600000000000000000104 /* Discover.swift in Sources */,
+				545600000000000000000106 /* Glance.swift in Sources */,
+				545600000000000000000152 /* AppMark.swift in Sources */,
+				545600000000000000000108 /* FrontDoor.swift in Sources */,
+				54560000000000000000010A /* PictureShelf.swift in Sources */,
+				54560000000000000000010C /* Screens.swift in Sources */,
+				54560000000000000000010E /* Watched.swift in Sources */,
+				545600000000000000000110 /* Helper.swift in Sources */,
+				545600000000000000000112 /* Store.swift in Sources */,
+				545600000000000000000114 /* Replies.swift in Sources */,
+				545600000000000000000116 /* Player.swift in Sources */,
+				545600000000000000000118 /* Pictures.swift in Sources */,
+				54560000000000000000011A /* Preferences.swift in Sources */,
+				54560000000000000000011C /* Reach.swift in Sources */,
+				54560000000000000000011E /* Remembered.swift in Sources */,
+				545600000000000000000120 /* AutomaticQuality.swift in Sources */,
+				545600000000000000000122 /* Artwork.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		545600000000000000000093 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		545600000000000000000080 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5456000000000000000000A0 /* Signing.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = appletvos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				TVOS_DEPLOYMENT_TARGET = 27.0;
+			};
+			name = Debug;
+		};
+		545600000000000000000081 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5456000000000000000000A0 /* Signing.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = appletvos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				TVOS_DEPLOYMENT_TARGET = 27.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		545600000000000000000082 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Prism;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).MediaManager.tv";
+				PRODUCT_NAME = Prism;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
+		545600000000000000000083 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Prism;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).MediaManager.tv";
+				PRODUCT_NAME = Prism;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Release;
+		};
+		545600000000000000000096 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).MediaManager.Remote";
+				PRODUCT_NAME = Remote;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
+		545600000000000000000097 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).MediaManager.Remote";
+				PRODUCT_NAME = Remote;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		545600000000000000000060 /* Build configuration list for PBXNativeTarget "PrismTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				545600000000000000000082 /* Debug */,
+				545600000000000000000083 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		545600000000000000000061 /* Build configuration list for PBXProject "PrismTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				545600000000000000000080 /* Debug */,
+				545600000000000000000081 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		545600000000000000000095 /* Build configuration list for PBXNativeTarget "Remote" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				545600000000000000000096 /* Debug */,
+				545600000000000000000097 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 545600000000000000000070 /* Project object */;
+}

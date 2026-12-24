@@ -42,7 +42,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 2     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 8     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -269,11 +269,10 @@ def eta(seconds):
         return None
     if seconds < 60:
         return 'less than 1 min left'
-    minutes = (seconds + 59) // 60
-    if minutes < 60:
-        return f'about {minutes} min left'
-    hours = minutes // 60
-    return f'about {hours}h {minutes % 60}m left' if hours < 24 else f'about {(hours + 23) // 24} days left'
+    hours, minutes = divmod((seconds + 59) // 60, 60)
+    if hours >= 24:
+        return 'about 1 day left' if hours == 24 else f'about {(hours + 23) // 24} days left'
+    return 'about ' + ' '.join([f'{hours} hr'] * (hours > 0) + [f'{minutes} min'] * (minutes > 0)) + ' left'
 
 
 def download_title(row, fallback):
@@ -1264,14 +1263,14 @@ def vpn_worker(kind, country=None):
                 note_vpn('done' if done else 'failed', 'Reconnected' if done else 'The VPN did not come back. Downloads stay blocked until it does.')
                 return
             old = configured_country(ENV_FILE.read_text())
-            note_vpn('running', f'Switching to {country}')
+            note_vpn('running', f'Changing to {country}')
             write_country(country)
             try:
                 changed = recreate_vpn(country)
             except subprocess.SubprocessError:
                 changed = False
             if changed:
-                note_vpn('done', f'Switched to {country}')
+                note_vpn('done', f'Changed to {country}')
                 return
             note_vpn('running', f'{country} did not connect. Going back to {old}')
             write_country(old)
@@ -1549,7 +1548,7 @@ def library_movie(movie):
     return {
         'id': movie['id'], 'tmdbId': movie.get('tmdbId') or 0, 'title': safe(movie.get('title') or 'Movie')[:200],
         'year': movie.get('year') or 0, 'picture': poster(movie), 'backdrop': poster(movie, 'fanart'),
-        'added': epoch(file.get('dateAdded') or movie.get('added')), 'size': file.get('size') or 0,
+        'size': file.get('size') or 0,
         'quality': safe(quality.get('name') or ''),
         'label': {2160: '4K', 1080: '1080p', 720: '720p'}.get(resolution, 'SD' if resolution else ''),
         'video': {'resolution': safe(info.get('resolution') or '').replace('x', '×'),
@@ -1588,7 +1587,7 @@ def library_show(show):
         'year': show.get('year') or 0, 'picture': poster(show), 'backdrop': poster(show, 'fanart'), 'logo': poster(show, 'clearlogo'),
         'status': safe(show.get('status') or ''),
         'genres': [safe(g) for g in show.get('genres') or []][:6], 'overview': safe(show.get('overview') or '')[:1000],
-        'added': epoch(show.get('added')), 'size': sum(s['size'] for s in rows),
+        'size': sum(s['size'] for s in rows),
         'owned': sum(s['owned'] for s in rows if s['number']), 'total': sum(s['total'] for s in rows if s['number']),
         'seasons': rows}
 
@@ -1625,38 +1624,424 @@ def show_backdrops(ids):
     return {i: kept[str(i)].get('backdrop') for i in ids if isinstance(kept.get(str(i)), dict)}
 
 
+LAST_LIBRARY = STATE / 'last-library.json'     # The library as last sent, for while a service doesn't answer.
+JUST_ADDED = 3600     # How long a movie Jellyfin hasn't added is only getting ready. After that, something is wrong with it.
+
+
+def last_library():
+    """None for a list that was never read, and for one another release of this kept: its titles can lack something the
+    apps count on by now."""
+    def titles(kind, number):
+        return None if kept[kind] is None else [t for t in kept[kind] if isinstance(t, dict) and {'id', number} <= t.keys()]
+    try:
+        kept = json.loads(LAST_LIBRARY.read_text())
+        if kept['release'] != RELEASE:
+            raise ValueError
+        return {'movies': titles('movies', 'tmdbId'), 'shows': titles('shows', 'tvdbId')}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {'movies': None, 'shows': None}
+
+
+def keep_library(found, last):
+    """Written only when it changed: every screen reads the library as it opens."""
+    if found == last:
+        return
+    with contextlib.suppress(OSError):
+        with tempfile.NamedTemporaryFile('w', dir=STATE, delete=False) as file:
+            json.dump({'release': RELEASE, **found}, file, ensure_ascii=False)
+        os.replace(file.name, LAST_LIBRARY)
+
+
+def owned_movies():
+    return [m for m in arr('radarr', 'movie') if m.get('hasFile') and m.get('movieFile')]
+
+
+def owned_shows():
+    return [s for s in arr('sonarr', 'series') if (s.get('statistics') or {}).get('episodeFileCount')]
+
+
+def file_name(path):
+    return unicodedata.normalize('NFC', str(path or '').rsplit('/', 1)[-1])     # A Mac's disk can hold é as two letters.
+
+
+def movie_files(owned):
+    """Each movie's file: its ID in Radarr and its name."""
+    return {m['id']: [m['movieFile'].get('id'), file_name(m['movieFile'].get('relativePath') or m['movieFile'].get('path'))] for m in owned}
+
+
+def show_files(owned):
+    """How many episodes each show has, and their size: Sonarr's list doesn't name them."""
+    return {s['id']: [s['statistics']['episodeFileCount'], s['statistics'].get('sizeOnDisk')] for s in owned}
+
+
 def library():
-    """Movies with a file and shows with at least one episode file. Either list is None when its app did not answer."""
+    """Movies with a file and shows with at least one episode file. `errors` names Radarr, Sonarr or Jellyfin when it did
+    not answer, and its part is then as last read: the files are still there, and still play. A list is None only when
+    it was never read. A movie is `ready` once it can play: not in the first hour while Jellyfin hasn't added it yet."""
+    files, taken = {}, taken_titles()     # What each app has files for, to tell Jellyfin when it changed.
+
     def movies():
-        return [library_movie(m) for m in arr('radarr', 'movie') if m.get('hasFile') and m.get('movieFile')]
+        owned = owned_movies()
+        files['movies'] = movie_files(owned)
+        return [{**library_movie(m), 'added': came('radarr', m, taken)} for m in owned]
 
     def shows():
-        owned = [s for s in arr('sonarr', 'series') if (s.get('statistics') or {}).get('episodeFileCount')]
+        owned = owned_shows()
+        files['tvshows'] = show_files(owned)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            found = list(pool.map(library_show, owned))
+            found = list(pool.map(lambda s: {**library_show(s), 'added': came('sonarr', s, taken)}, owned))
         with contextlib.suppress(Exception):     # Without Seerr, Sonarr's own fanart.
             backdrops = show_backdrops([s['tmdbId'] for s in found if s['tmdbId']])
             for show in found:
                 show['backdrop'] = backdrops.get(show['tmdbId']) or show['backdrop']
         return found
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = {'radarr': pool.submit(movies), 'sonarr': pool.submit(shows)}
-        watched = pool.submit(jellyfin_movies, 4)     # Briefly: a Jellyfin that hangs mustn't hold up the library.
+        # Jellyfin briefly: one that hangs mustn't hold up the library.
+        jobs = {'radarr': pool.submit(movies), 'sonarr': pool.submit(shows), 'jellyfin': pool.submit(jellyfin_movies, 4)}
         found, errors = {}, []
-        for app, job in jobs.items():
+        for service, job in jobs.items():
             try:
-                found[app] = job.result()
+                found[service] = job.result()
             except Exception:
-                found[app] = None
-                errors.append(app)
-        try:
-            items = watched.result()
-        except Exception:     # Jellyfin not answering, or no key: the library still loads, without resume points.
-            items = {}
-    for movie in found['radarr'] or []:
-        item = items.get(movie['tmdbId'])
-        movie['viewing'], movie['choices'] = item and viewing(item), choices(item)
-    return {'movies': found['radarr'], 'shows': found['sonarr'], 'errors': errors}
+                found[service] = None
+                errors.append(service)
+    last = last_library()
+    before = {m.get('tmdbId'): m for m in last['movies'] or []}
+    if found['radarr'] is None and last['movies'] is not None:
+        found['radarr'] = [dict(m) for m in last['movies']]
+    reply = {'movies': found['radarr'], 'shows': last['shows'] if found['sonarr'] is None else found['sonarr']}
+    left, waiting = times(LEFT_WATCHING), False
+    for movie in reply['movies'] or []:
+        new = 0 <= time.time() - (movie['added'] or 0) < JUST_ADDED
+        if found['jellyfin'] is None:
+            seen = before.get(movie['tmdbId']) or {}
+            had = seen.get('ready') is True and seen.get('added') == movie['added']     # This very file, when it last answered.
+            movie.update(viewing=seen.get('viewing'), choices=seen.get('choices') or [], ready=not new or had)
+        else:
+            item = found['jellyfin'].get(movie['tmdbId'])
+            name = files.get('movies', {}).get(movie['id'], (None, ''))[1]
+            movie.update(viewing=item and viewing(item), choices=choices(item), ready=not new or has_file(item, name))
+            waiting = waiting or not movie['ready']
+        movie['left'] = is_left(left, f"movie:{movie['tmdbId']}", (movie['viewing'] or {}).get('last'))
+    keep_library(reply, last)
+    if found['jellyfin'] is not None:
+        have_jellyfin_look(files, waiting)
+    return {**reply, 'errors': errors}
+
+
+def has_file(item, name):
+    """Whether Jellyfin has this very file. After an upgrade it has the old one, which is gone, until it looks again."""
+    names = [file_name(s.get('Path')) for s in (item or {}).get('MediaSources') or []]
+    return bool(item) and (not name or not any(names) or name in names)
+
+
+JELLYFIN_LOOKED = STATE / 'jellyfin-looked.json'     # What Radarr and Sonarr had files for when Jellyfin last looked, and when.
+LOOK_AGAIN = 120     # Seconds before it's asked again for a movie it still hasn't added.
+LOOK_ANSWER = 3     # Seconds it gets to answer: a read of the library waits for it.
+
+
+def tell_jellyfin():
+    """For --warm: Jellyfin hears of a finished download within a minute while the apps are in use, or else within ten.
+    Opening a screen with the library tells it at once."""
+    files = {}
+    with contextlib.suppress(Exception):
+        files['movies'] = movie_files(owned_movies())
+    with contextlib.suppress(Exception):
+        files['tvshows'] = show_files(owned_shows())
+    have_jellyfin_look(files, False)
+
+
+def have_jellyfin_look(files, waiting):
+    """Has Jellyfin look through its movies or its shows when what Radarr or Sonarr has files for changed, and again
+    while a new movie is `waiting`. Nothing else tells it, and by itself it can take half an hour to notice. It isn't
+    asked twice for the same thing within two minutes, not even when it ran out of time: it can have heard and be busy,
+    and it looks once for each time it is asked."""
+    try:
+        looked = json.loads(JELLYFIN_LOOKED.read_text())
+    except (OSError, ValueError):
+        looked = {}
+    looked, now, due = looked if isinstance(looked, dict) else {}, time.time(), {}
+    for kind, had in files.items():
+        mark = hashlib.sha256(json.dumps(had, sort_keys=True).encode()).hexdigest()
+        before = looked.get(kind) if isinstance(looked.get(kind), dict) else {}
+        just_asked = before.get('asked') == mark and 0 <= now - (before.get('at') or 0) < LOOK_AGAIN
+        if not just_asked and (before.get('files') != mark or (kind == 'movies' and waiting)):
+            due[kind] = {'files': before.get('files'), 'asked': mark, 'at': now}
+    if not due:
+        return
+
+    def note():
+        with contextlib.suppress(OSError):
+            with tempfile.NamedTemporaryFile('w', dir=STATE, delete=False) as file:
+                json.dump({**looked, **due}, file)
+            os.replace(file.name, JELLYFIN_LOOKED)
+    note()     # First, so that another read of the library meanwhile doesn't ask too.
+    ran_out = lambda error: isinstance(error, TimeoutError) or isinstance(getattr(error, 'reason', None), TimeoutError)
+    missed, busy, libraries = set(), False, []
+    try:
+        key = jellyfin_key()
+        libraries = jellyfin('/Library/VirtualFolders', token=key, timeout=LOOK_ANSWER) or []
+    except Exception as error:
+        missed, busy = set(due), ran_out(error)
+    for one in libraries:
+        # A library of mixed titles has no type, or "mixed".
+        holds = set(due) if one.get('CollectionType') in ('mixed', None) else {one['CollectionType']} & set(due)
+        if holds and AN_ID.fullmatch(one.get('ItemId') or ''):
+            try:
+                jellyfin(f"/Items/{one['ItemId']}/Refresh?metadataRefreshMode=Default&imageRefreshMode=Default", {}, token=key, timeout=LOOK_ANSWER)
+            except urllib.error.HTTPError:
+                pass     # It heard, and won't: asking again changes nothing.
+            except Exception as error:
+                missed, busy = missed | holds, busy or ran_out(error)
+    for kind, one in due.items():
+        if kind not in missed:
+            one['files'] = one['asked']
+        elif not busy:
+            one['asked'] = None     # It isn't running. It's asked as soon as it is.
+    note()
+
+
+# Titles that came some other way, like a movie copied into the folder by hand. Jellyfin plays it, but the library here
+# is what Radarr and Sonarr have files for, and neither looks for a title it wasn't asked for.
+
+# For each of the two: its list, the titles it was told never to add, the number it knows a title by, and Jellyfin's words.
+HOLDS = {'radarr': {'kind': 'movie', 'list': 'movie', 'never': 'exclusions', 'number': 'tmdbId', 'type': 'Movie', 'source': 'Tmdb'},
+         'sonarr': {'kind': 'show', 'list': 'series', 'never': 'importlistexclusion', 'number': 'tvdbId', 'type': 'Series', 'source': 'Tvdb'}}
+TAKEN_ON = STATE / 'taken-on.json'     # The folders of the titles added like this, and of those that couldn't be (taken_on).
+TAKE_ON = 180     # Seconds a run may spend on it. It has more to do, and no other starts until it's done.
+SETTLED = 3600     # Seconds since anything in a title's folder changed, so that nothing is still being copied there.
+VIDEOS = ('.mkv', '.mk3d', '.mp4', '.m4v', '.mov', '.qt', '.avi', '.divx', '.xvid', '.ts', '.m2ts', '.mts', '.wmv', '.asf', '.mpg',
+          '.mpeg', '.m2v', '.vob', '.webm', '.flv', '.f4v', '.rm', '.rmvb', '.ogm', '.ogv', '.3gp', '.wtv', '.strm', '.iso', '.img')
+LARGE = 100_000_000     # Bytes. The other files can be a movie too when they are this large together: an archive in parts.
+# What a title's folder can hold besides: the folders Jellyfin looks in for its extras, and a sample or a trailer.
+EXTRAS = {'extras', 'featurettes', 'behind the scenes', 'deleted scenes', 'interviews', 'scenes', 'shorts', 'clips', 'trailers', 'sample', 'samples'}
+AN_EXTRA = re.compile(r'(?:^|[-._ ])sample(?:[-._ ]|$)|[-._ ]trailer$', re.I)
+
+
+def take_on():
+    """For --warm: adds to Radarr and Sonarr the titles in their folders that they don't know and Jellyfin does. The
+    files stay as they are: a title is added with the folder it is in, without a search and not monitored, so nothing is
+    downloaded in its place. Removed from Radarr or Sonarr after that, with its files left on the drive, it stays out."""
+    until = time.time() + TAKE_ON
+    for app in HOLDS:
+        if time.time() < until:
+            with contextlib.suppress(Exception):     # The next run tries again.
+                take_on_for(app, until)
+
+
+def take_on_for(app, until):
+    words = HOLDS[app]
+    kind, number = words['kind'], words['number']
+    folders = [f['path'] for root in arr(app, 'rootfolder', timeout=30) for f in root.get('unmappedFolders') or []]
+    titles = arr(app, words['list'], timeout=30)
+    there = {t.get(number) for t in titles}
+    with no_delete():
+        noted = taken_on()
+        for path, note in list(noted.items()):
+            if note['kind'] == kind and note['id'] in there:
+                note.pop('error', None)     # It was added after all, though the answer never came.
+            elif note['kind'] == kind and gone(path):
+                del noted[path]     # Copied there again, it is a new one.
+        if noted != taken_on():
+            save_private(TAKEN_ON, noted)
+    if not folders:
+        return
+    given = {path: note['id'] for path, note in noted.items() if note['kind'] == kind and not note.get('error')}
+    if not titles and len(given) > 1:     # A new Radarr or Sonarr: those were given to the one before it.
+        with no_delete():
+            save_private(TAKEN_ON, {path: note for path, note in taken_on().items() if path not in given})
+        given = {}
+    known = there | set(given.values()) | {t.get(number) for t in arr(app, words['never'])}
+    key = jellyfin_key()
+    user = jellyfin_user(key)
+    # The titles Jellyfin has recognized, a movie it shows in a collection too. It can have the drive under another path
+    # than they do, so its titles are found by the names of the folders they are in, each with the rest of its path from
+    # there.
+    within = {}
+    for item in jellyfin(f"/Items?userId={user}&Recursive=true&IncludeItemTypes={words['type']}&CollapseBoxSetItems=false"
+                         '&Fields=ProviderIds,Path,DateCreated,MediaSources&EnableImages=false', token=key)['Items']:
+        id = str((item.get('ProviderIds') or {}).get(words['source']) or '')
+        for parts in {Path(path).parts for path in paths_of(item) if id.isdigit()}:
+            for at, part in enumerate(parts):
+                within.setdefault(file_name(part), []).append((int(id), item, parts[at + 1:]))
+    profile = usual_profile(app, titles)
+    for path in folders:
+        note, folder = noted.get(path) or {}, download_on_drive(path)
+        if time.time() > until:
+            return
+        if note.get('error') and 0 <= time.time() - note['at'] < DAY:
+            continue
+        with no_delete():
+            try:
+                # A movie by its files, which are still there; a show by its own folder.
+                here = [(id, item, rest) for id, item, rest in within.get(file_name(folder), ())
+                        if (folder.joinpath(*rest).is_file() if kind == 'movie' else not rest)]
+                if len({id for id, item, rest in here}) != 1:     # Jellyfin doesn't know it either, or there are several in there.
+                    continue
+                id, item, _ = here[0]
+                found = films(folder) if id not in known else set()
+                # Radarr and Sonarr take the whole folder for the one title, and Delete takes it away with it. Two movies in
+                # one can come as versions of the same, which go by their names, so a movie has to be the only one.
+                if not found or kind == 'movie' and len(found) > 1:
+                    continue
+                files = {tuple(map(file_name, rest)) for id, item, rest in here} if kind == 'movie' else episode_files(item, user, key)
+                if found - files:
+                    continue
+            except OSError:     # Not to be read, or gone meanwhile.
+                continue
+            # Noted before it is added, as the library goes by it as soon as the title is there. Until it is, and when that
+            # goes wrong, it is tried again in a day.
+            names = sorted(rest[-1] for rest in files) if kind == 'movie' else []
+            noted = taken_on()     # Without one that was deleted since.
+            noted[path] = note = {'at': time.time(), 'kind': kind, 'id': id, 'files': names,
+                                  'added': epoch(item.get('DateCreated')), 'error': 'Not finished'}
+            save_private(TAKEN_ON, noted)
+            answers = True
+            try:
+                add_title(app, id, path, names, profile)
+                del note['error']
+                known.add(id)
+            except urllib.error.HTTPError as error:
+                note['error'], answers = f'{error.code} {error.reason}', error.code < 500
+                with contextlib.suppress(Exception):
+                    note['error'] = f'{error.code} {safe(error.read(2000).decode(errors="replace"))[:300]}'
+            except Exception as error:
+                note['error'], answers = safe(error)[:300] or type(error).__name__, isinstance(error, Refused)
+            save_private(TAKEN_ON, noted)
+        if not answers:     # The others don't wait a day for it: they're next time.
+            return
+
+
+def paths_of(item):
+    """Where Jellyfin has a title's files, each version of a movie's, or a show's folder."""
+    return {path for path in (item.get('Path'), *(source.get('Path') for source in item.get('MediaSources') or [])) if path}
+
+
+def episode_files(show, user, key):
+    """The files of a show's episodes, by their paths from its folder. Jellyfin takes every video in there for one, a movie
+    too, but knows the date of those that are. None at all when there are two for one episode, and none more than a folder
+    down: it takes several shows in one folder for one."""
+    episodes = [e for e in jellyfin(f"/Shows/{show['Id']}/Episodes?userId={user}&IsMissing=false&EnableImages=false&Fields=Path,MediaSources",
+                                    token=key)['Items'] if e.get('PremiereDate')]
+    numbers = [(e.get('ParentIndexNumber'), e['IndexNumber']) for e in episodes if e.get('IndexNumber') is not None]
+    if len(set(numbers)) < len(numbers):
+        return set()
+    files = {Path(path).relative_to(show['Path']).parts for episode in episodes for path in paths_of(episode)
+             if Path(path).is_relative_to(show['Path'])}
+    return {tuple(map(file_name, parts)) for parts in files if len(parts) < 3}
+
+
+def films(folder):
+    """What there is in a title's folder that can be a movie or an episode, by its path from there: every video, and all of
+    it when the rest is large, but for extras and samples. Nothing while something in there changed within the hour. That
+    goes by when each file itself last changed (ctime): a copy often keeps the date of what it was made from."""
+    def stop(error):
+        raise error
+    files = {}
+    for place, _, names in os.walk(folder, onerror=stop):     # Path.rglob passes over a folder in there it can't read.
+        for name in names:
+            if not name.startswith('._'):     # A Mac's own, beside each file on a drive that isn't made for Macs.
+                files[Path(place, name).relative_to(folder).parts] = Path(place, name).stat()
+    if any(time.time() - file.st_ctime < SETTLED for file in files.values()):
+        return set()
+    files = {parts: file.st_size for parts, file in files.items()
+             if not AN_EXTRA.search(Path(parts[-1]).stem) and not EXTRAS & {part.lower() for part in parts[:-1]}}
+    videos = {parts for parts in files if parts[-1].lower().endswith(VIDEOS)}
+    large = sum(size for parts, size in files.items() if parts not in videos) >= LARGE
+    return {tuple(map(file_name, parts)) for parts in (files if large else videos)}
+
+
+def gone(path):
+    """Whether the folder of a title that was taken on isn't there any more. Not while the drive is away, when the folder
+    around it isn't there either, or is empty."""
+    folder = download_on_drive(path)
+    try:
+        folder.stat()
+    except FileNotFoundError:
+        return folder.parent.is_dir() and any(folder.parent.iterdir())
+    except OSError:
+        pass
+    return False
+
+
+def forget_taken(kind, id):
+    """Once a title is deleted with its files: copied there again, it is a new one, also before the next run."""
+    noted = taken_on()
+    kept = {path: note for path, note in noted.items() if (note['kind'], note['id']) != (kind, id)}
+    if kept != noted:
+        save_private(TAKEN_ON, kept)
+
+
+@contextlib.contextmanager
+def no_delete():
+    """Not while something is being deleted (delete): Radarr and Sonarr take a title off their lists before its folder is
+    gone."""
+    with (STATE / 'delete.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)     # Taken: the next run tries again.
+        yield
+
+
+def usual_profile(app, titles):
+    """The quality profile most of its titles have, or its first one."""
+    used = [t['qualityProfileId'] for t in titles if t.get('qualityProfileId')]
+    return max(used, key=used.count) if used else arr(app, 'qualityprofile')[0]['id']
+
+
+def add_title(app, id, path, files, profile):
+    """Adds one title to Radarr or Sonarr with the folder it is in. It reads the files there by itself."""
+    if app == 'radarr':
+        found = [arr(app, f'movie/lookup/tmdb?tmdbId={id}', timeout=30)]
+        options = {'minimumAvailability': 'released', 'addOptions': {'searchForMovie': False}}
+    else:
+        found = arr(app, f'series/lookup?term=tvdb%3A{id}', timeout=30)
+        options = {'seasonFolder': True, 'monitorNewItems': 'none',
+                   'addOptions': {'monitor': 'none', 'searchForMissingEpisodes': False, 'searchForCutoffUnmetEpisodes': False}}
+    title = next((t for t in found if t.get(HOLDS[app]['number']) == id), None)     # Not another, as for a number that was merged.
+    if not title:
+        raise Refused('It found no title by that number.')
+    if app == 'sonarr':
+        options['seasons'] = [{**s, 'monitored': False} for s in title.get('seasons') or []]
+    # Jellyfin goes by the name, and can take one title for another: the year in it has to fit, where there is one.
+    own = years(title.get('title'))     # 1917, Blade Runner 2049
+    named = next(filter(None, (years(name) - own for name in (path.rsplit('/', 1)[-1], *files))), set())
+    if named and title.get('year') and all(abs(year - title['year']) > 1 for year in named):
+        raise Refused(f"The name says {' or '.join(map(str, sorted(named)))}, and this title is from {title['year']}.")
+    arr_send(app, 'POST', HOLDS[app]['list'], {**title, 'path': path, 'qualityProfileId': profile, 'monitored': False, **options})
+
+
+def years(name):
+    return {int(year) for year in re.findall(r'(?<!\d)(?:19|20)\d\d(?![\dpx])', str(name or ''))}     # Not 1920x1080.
+
+
+def taken_on():
+    """The folders of titles that were taken on, by their paths as Radarr and Sonarr have them. Each with the title's
+    `kind` and number (`id`), when it was added (`at`), the names of a movie's `files`, when it came there (`added`), and
+    the `error` of one that couldn't be."""
+    try:
+        kept = json.loads(TAKEN_ON.read_text())
+    except (OSError, ValueError, RecursionError):
+        kept = {}
+    a_time = number(0, 10**11)
+    fits = {'kind': one_of('movie', 'show'), 'id': whole(1, 2**31), 'at': a_time, 'files': lambda value: isinstance(value, list),
+            'added': lambda value: value is None or a_time(value)}
+    sound = lambda note: isinstance(note, dict) and all(fit(note.get(name)) for name, fit in fits.items())
+    return {path: note for path, note in kept.items() if sound(note)} if isinstance(kept, dict) else {}
+
+
+def taken_titles():
+    """The same by the title, for came: the last note about each. One that is only being added counts already."""
+    return {(note['kind'], note['id']): note for note in sorted(taken_on().values(), key=lambda note: note['at'])}
+
+
+def came(app, title, taken):
+    """When a title came into the library: a movie's file, or a show. One taken on (taken_titles) keeps the date Jellyfin
+    has for it, as Radarr and Sonarr date it from the day they were given it."""
+    file, given = title.get('movieFile') or {}, epoch(title.get('added')) or 0
+    note = taken.get((HOLDS[app]['kind'], title.get(HOLDS[app]['number']))) or {}
+    same = app == 'sonarr' or file_name(file.get('relativePath') or file.get('path')) in note.get('files', ())
+    if note.get('added') and same and -60 <= given - note['at'] < 3600:     # Not one asked for since, or replaced by a better copy.
+        return note['added']
+    return epoch(file.get('dateAdded')) or epoch(title.get('added'))
 
 
 # Playback. Movies and episodes stream from Jellyfin, audiobooks from Audiobookshelf; the app plays the address
@@ -1862,6 +2247,13 @@ def streams(own, kind):
     return [s for s in own.get('MediaStreams') or [] if s.get('Type') == kind]
 
 
+def file_track(own, index):
+    """A track's number in the file itself, as ffmpeg reading the file numbers it, from Jellyfin's `index`: its place
+    among the file's own tracks. Jellyfin lists external files (a subtitle file beside the movie) first and numbers
+    the file's tracks after them, so with one there its 1 is the file's 0."""
+    return sorted(s['Index'] for s in own.get('MediaStreams') or [] if not s.get('IsExternal')).index(index)
+
+
 def sound_of(own, index=None):
     """The audio picked (by its index), else the file's default, else its first."""
     sounds = streams(own, 'Audio')
@@ -1915,18 +2307,23 @@ def smaller(item, own, sound):
     return made
 
 
+def own_height(picture):
+    """The standard height a picture comes under by its size: 720, 1080, 1440, or 2160 for anything larger."""
+    wide, high = picture.get('Width') or 0, picture.get('Height') or 0
+    return next((h for h, (most_wide, most_high) in sorted(SIZES.items()) if wide <= most_wide and high <= most_high), 2160)
+
+
 def choices(item):
-    """What a download of this movie or episode can be, for the apps' menus: the original, then each smaller copy, which
-    the helper makes with Jellyfin's ffmpeg where the server has it."""
+    """What a download of this movie or episode can be, for the apps' menus: the original with the height it comes under
+    (`own`), then each smaller copy, which the helper makes with Jellyfin's ffmpeg where the server has it."""
     own = next((s for s in (item or {}).get('MediaSources') or [] if s.get('Id') == item.get('Id')), None)
     picture = own and next(iter(streams(own, 'Video')), None)
     if not picture:
         return []
-    wide, high = picture.get('Width') or 0, picture.get('Height') or 0
-    size = next((f'{h}p' for h, (w, most) in sorted(SIZES.items()) if wide <= w and high <= most), '4K')
-    kind = picture.get('VideoRangeType', 'SDR')
+    lines, kind = own_height(picture), picture.get('VideoRangeType', 'SDR')
+    label = f"Original · {'4K' if lines == 2160 else f'{lines}p'} · {RANGE_NAMES.get(kind, 'SDR')}"
     sound = sound_of(own)
-    return ([{'height': 0, 'label': f"Original · {size} · {RANGE_NAMES.get(kind, 'SDR')}", 'size': original_size(item, own, sound)}]
+    return ([{'height': 0, 'own': lines, 'label': label, 'size': original_size(item, own, sound)}]
             + [{'height': h, 'label': f'{h}p · {KEPT_RANGES[kind]}', 'size': made[3]}
                for h, made in (smaller(item, own, sound) if FFMPEG else {}).items()])
 
@@ -2201,8 +2598,82 @@ def episode_still(id):
 
 
 def viewing(item):
+    """Where the owner got to, whether they finished it, and when they last played it."""
     data = item.get('UserData') or {}
-    return {'position': round((data.get('PlaybackPositionTicks') or 0) / TICKS, 1), 'played': bool(data.get('Played'))}
+    return {'position': round((data.get('PlaybackPositionTicks') or 0) / TICKS, 1), 'played': bool(data.get('Played')),
+            'last': epoch(data.get('LastPlayedDate'))}
+
+
+LEFT_WATCHING = STATE / 'left-watching.json'     # When a title was taken off Continue Watching: 'movie:603' or 'show:81189'.
+MARKED = STATE / 'marked.json'     # When a movie or an episode was marked as watched, or not, by Jellyfin's ID.
+
+
+def times(path):
+    """What note_time keeps in one of these."""
+    try:
+        kept = json.loads(path.read_text())
+    except (OSError, ValueError):
+        kept = {}
+    return {k: v for k, v in kept.items() if type(v) in (int, float)} if isinstance(kept, dict) else {}
+
+
+def note_time(path, name):
+    """Notes that this was done now. The last 500 are kept."""
+    with path.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        kept = {**times(path), name: time.time()}
+        with tempfile.NamedTemporaryFile('w', dir=STATE, delete=False) as file:
+            json.dump(dict(sorted(kept.items(), key=lambda kv: -kv[1])[:500]), file)
+        os.replace(file.name, path)
+
+
+def is_left(left, key, last):
+    """Whether this was taken off Continue Watching and not played since."""
+    return key in left and left[key] >= (last or 0)
+
+
+def leave_watching(what, id):
+    """Takes a movie (by TMDB number) or a show (by TVDB number) off Continue Watching until it is played again. Where
+    the owner got to stays, so its page still offers Resume."""
+    note_time(LEFT_WATCHING, f'{what}:{id}')
+
+
+def left_show(episode, key, user):
+    """The TVDB number of this episode's show, when that is off Continue Watching."""
+    left = times(LEFT_WATCHING)
+    if not any(name.startswith('show:') for name in left):
+        return None
+    show = str(jellyfin(f'/Items/{episode}?userId={user}', token=key).get('SeriesId') or '')
+    if not AN_ID.fullmatch(show):
+        return None
+    tvdb = str((jellyfin(f'/Items/{show}?userId={user}', token=key).get('ProviderIds') or {}).get('Tvdb') or '')
+    return int(tvdb) if f'show:{tvdb}' in left and episodes(int(tvdb))['left'] else None
+
+
+def mark_watched(what, id, watched):
+    """Marks a movie or an episode as watched, as playing it to its end does, or as not watched. Either way it starts
+    from the beginning next. It isn't playing: a show taken off Continue Watching stays off."""
+    matching(what, id)
+    key = jellyfin_key()
+    user = jellyfin_user(key)
+    show = None
+    if what == 'movie':
+        item = jellyfin_movies().get(id)
+        if not item:
+            raise Refused('Jellyfin hasn’t added this movie yet. It does within a few minutes of a download finishing.')
+        id = item['Id']
+    try:
+        if what == 'episode':
+            show = left_show(id, key, user)
+        jellyfin(f'/UserPlayedItems/{id}?userId={user}', token=key, method='POST' if watched else 'DELETE')
+    except urllib.error.HTTPError as error:
+        if error.code in (400, 404):
+            raise Refused('That is no longer in Jellyfin.') from None
+        raise
+    if show:     # Jellyfin dates an episode never played with the time it was marked.
+        leave_watching('show', show)
+    note_time(MARKED, id)
+    drop_copies('browse')     # Because You Watched.
 
 
 def device_name(name):
@@ -2240,6 +2711,21 @@ def signed_in(key, user, name):
     return device, token
 
 
+def up_next(episodes):
+    """The one to play next, of a show's episodes in order: the one played last while it is part way through, else the
+    first after it not watched yet, else simply the one after it, in a show being watched again. The first of all in a
+    show not started, or once the last one is finished. One opened for a moment, which has no place in it, doesn't
+    count as played."""
+    begun = [i for i, e in enumerate(episodes) if e['played'] or e['position'] > 0]
+    if not begun:
+        return next(iter(episodes), None)
+    at = max(begun, key=lambda i: (episodes[i]['last'] or 0, i))
+    if not episodes[at]['played']:
+        return episodes[at]
+    after = episodes[at + 1:]
+    return next((e for e in after if not e['played']), (after or episodes)[0])
+
+
 def episodes(tvdb):
     """The episodes Jellyfin has of one show, in order, and the one to play next."""
     key = jellyfin_key()
@@ -2248,7 +2734,7 @@ def episodes(tvdb):
                      '&EnableImages=false', token=key)['Items']
     show = next((s for s in shows if str((s.get('ProviderIds') or {}).get('Tvdb')) == str(tvdb)), None)
     if not show:
-        return {'episodes': [], 'next': None, 'show': None}
+        return {'episodes': [], 'next': None, 'show': None, 'last': None, 'left': False}
     found = jellyfin(f"/Shows/{show['Id']}/Episodes?userId={user}&IsMissing=false&EnableImages=false&Fields=MediaSources,Overview",
                      token=key)['Items']
     rows = sorted(({'id': e['Id'], 'season': e.get('ParentIndexNumber') or 0, 'number': e.get('IndexNumber') or 0,
@@ -2258,16 +2744,14 @@ def episodes(tvdb):
                     'choices': choices(e), **viewing(e)}
                    for e in found if e.get('LocationType') != 'Virtual' and AN_ID.fullmatch(e.get('Id') or '')),
                   key=lambda e: (e['season'] == 0, e['season'], e['number']))
-    # One part way through, else the one after the last one finished, else the first. Never a special.
     tmdb = str((show.get('ProviderIds') or {}).get('Tmdb') or '')
     stills = episode_stills(tvdb, int(tmdb) if tmdb.isdigit() else None, {f"{e['season']}:{e['number']}" for e in rows})
     for row in rows:
         row['still'] = stills.get(f"{row['season']}:{row['number']}")
-    regular = [e for e in rows if e['season']]
-    started = [e for e in regular if e['position'] > 0 and not e['played']]
-    last = max((i for i, e in enumerate(regular) if e['played']), default=-1)
-    up = started[0] if started else regular[last + 1] if last + 1 < len(regular) else regular[0] if regular else None
-    return {'episodes': rows, 'next': up and up['id'], 'show': show['Id'] if AN_ID.fullmatch(show.get('Id') or '') else None}
+    up = up_next([e for e in rows if e['season']])     # Never a special.
+    played = max((e['last'] for e in rows if e['last']), default=None)     # For Continue Watching: any of them, last.
+    return {'episodes': rows, 'next': up and up['id'], 'show': show['Id'] if AN_ID.fullmatch(show.get('Id') or '') else None,
+            'last': played, 'left': is_left(times(LEFT_WATCHING), f'show:{tvdb}', played)}
 
 
 STILLS = STATE / 'stills.json'
@@ -2399,6 +2883,8 @@ def play_video(what, id, device, from_start, max_bitrate, burn, audio):
         return stream_video(what, id, device, from_start, max_bitrate, burn, audio, times)
     except BaseException as error:
         times.steps['failed'] = type(error).__name__
+        if isinstance(error, Refused):     # What the device said. Any other error's own words can hold links or keys.
+            times.steps['said'] = str(error)
         raise
     finally:
         note_play_times(times, what, id, max_bitrate)
@@ -2538,7 +3024,7 @@ class Stopwatch:
 
 def note_play_times(times, what, id, max_bitrate):
     """A line in play-times.log for this play: when, from where, what, and its steps, so a slow start says which step
-    was slow. Kept to the last few hundred plays."""
+    was slow, and a refused one what the device was told. Kept to the last few hundred plays."""
     line = json.dumps({'at': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
                        'caller': caller() or 'mac', 'what': what, 'id': str(id), 'cap': max_bitrate, **dict(times.steps),
                        'total': round((time.monotonic() - times.began) * 1000)})
@@ -2651,7 +3137,8 @@ def away_plan(own, audio, cap):
                if re.fullmatch('[a-z0-9-]{2,20}', str(picture.get(key) or '')) for option in (name, picture[key])]
     level = 150 if wide * high > 2_228_224 else 123 if wide * high > 983_040 else 93
     codecs = (f'hvc1.2.4.L{level}.B0' if deep else f'hvc1.1.6.L{level}.B0') + (f',{SOUND_CODECS[sound_codec]}' if sound_codec else '')
-    return {'picture': picture['Index'], 'sound': sound['Index'] if sound else None, 'soundOptions': sound_options,
+    return {'picture': file_track(own, picture['Index']), 'sound': file_track(own, sound['Index']) if sound else None,
+            'soundOptions': sound_options,
             'wide': wide, 'high': high, 'deep': deep, 'kind': kind, 'colours': colours, 'video': video,
             'total': video + sound_rate, 'rate': rate, 'keyframes': max(round(rate * PIECE), 1), 'codecs': codecs}
 
@@ -2973,7 +3460,8 @@ def download(what, id, device, language, plays, height):
     """A copy for a phone or a Mac to keep. With no `height`, the original, as good as the device plays it: the
     original picture and sound where it plays them as they are, HDR and Dolby Vision kept. A picture it can't play is
     re-encoded at its own size, at up to 40 Mbps for 4K and 15 Mbps below; a sound it can't play, to 640 kbps. With a
-    `height`, one of `choices`' smaller copies. A book is its audiobook, as it is (`download_book`)."""
+    `height`, the one of `choices`' smaller copies that comes nearest. A book is its audiobook, as it is
+    (`download_book`)."""
     if what == 'book':
         matching(what, id)
         return download_book(id, device)
@@ -2992,7 +3480,13 @@ def copy(what, id, device, language, plays, height=0):
     languages = {'language': language_of(sound_of(own, sound) or {}), 'original': original[0] if original else ''}
     picture = next((s for s in own.get('MediaStreams') or [] if s.get('Type') == 'Video'), {})
     if height:
-        return remake(what, user, device, token, item, own, picture, sound_of(own, sound), height, languages)
+        # This height, else the nearest below it that the server makes, else the original: which is what an original no
+        # larger than that comes as. The next episode is asked for before its sizes are read (Download Next Episode, away
+        # from the server).
+        made = smaller(item, own, sound_of(own, sound)) if own_height(picture) > height else {}
+        height = max((h for h in made if h <= height), default=0)
+        if height:
+            return remake(what, user, device, token, item, own, picture, sound_of(own, sound), height, made[height], languages)
 
     def ask(profile, bitrate):
         info = jellyfin(f'/Items/{id}/PlaybackInfo?userId={user}', {'MediaSourceId': id,
@@ -3066,13 +3560,10 @@ def copy(what, id, device, language, plays, height=0):
     return Stream(reply, send)
 
 
-def remake(what, user, device, token, item, own, picture, sound, height, languages):
-    """A smaller copy, made here: Jellyfin re-encodes HDR only to SDR. Jellyfin's ffmpeg reads the original as Jellyfin
-    sends it (a LaunchAgent's processes stall reading the drive), re-encodes it in the Mac's hardware to HEVC at this
-    height, HDR10 or HLG kept, and writes one MP4 file to standard output. One at a time."""
-    made = smaller(item, own, sound).get(height)
-    if not made:
-        raise Refused('The request has a value that is not allowed. Nothing was changed.')
+def remake(what, user, device, token, item, own, picture, sound, height, made, languages):
+    """A smaller copy, made here, as `smaller` has it (`made`): Jellyfin re-encodes HDR only to SDR. Jellyfin's ffmpeg reads
+    the original as Jellyfin sends it (a LaunchAgent's processes stall reading the drive), re-encodes it in the Mac's
+    hardware to HEVC at this height, HDR10 or HLG kept, and writes one MP4 file to standard output. One at a time."""
     wide, high, bitrate, size = made
     lock = (STATE / 'remake.lock').open('a')
     try:
@@ -3085,7 +3576,7 @@ def remake(what, user, device, token, item, own, picture, sound, height, languag
                                          ('-colorspace', 'ColorSpace'))
                if re.fullmatch('[a-z0-9-]{2,20}', str(picture.get(key) or '')) for option in (name, picture[key])]
     command = [FFMPEG, '-hide_banner', '-loglevel', 'error', '-hwaccel', 'videotoolbox', '-hwaccel_output_format', 'videotoolbox_vld',
-               '-i', 'pipe:0', '-map', f"0:{picture['Index']}", '-map', f"0:{sound['Index']}",
+               '-i', 'pipe:0', '-map', f"0:{file_track(own, picture['Index'])}", '-map', f"0:{file_track(own, sound['Index'])}",
                '-vf', f"scale_vt=w={wide}:h={high}:format={'p010le' if deep else 'nv12'}",
                '-c:v', 'hevc_videotoolbox', '-profile:v', 'main10' if deep else 'main', '-b:v', str(bitrate), '-tag:v', 'hvc1',
                '-allow_sw', '0', *colours,
@@ -3124,8 +3615,8 @@ def remake(what, user, device, token, item, own, picture, sound, height, languag
 
 def place(what, id, device, position, at):
     """Where the owner got to in a copy kept on a Mac, watched at `at` (seconds since 1970); none only reads where Jellyfin has
-    them. It is kept only if nothing played the title since, so a later viewing elsewhere wins. Jellyfin decides what
-    counts as watched, as when a stream stops."""
+    them. It is kept only if the title was neither played nor marked since, so a later viewing elsewhere wins. Jellyfin
+    decides what counts as watched, as when a stream stops."""
     matching('episode', id)     # A kept movie goes by Jellyfin's ID.
     key = jellyfin_key()
     user = jellyfin_user(key)
@@ -3138,10 +3629,15 @@ def place(what, id, device, position, at):
         raise
     if item.get('Type') != ('Movie' if what == 'movie' else 'Episode'):
         raise Refused('That is no longer in Jellyfin.')
-    last = epoch((item.get('UserData') or {}).get('LastPlayedDate'))
-    if position is not None and (last is None or last < at):
+    last = max(epoch((item.get('UserData') or {}).get('LastPlayedDate')) or 0, times(MARKED).get(id, 0))
+    if position is not None and last < at:
         jellyfin('/Sessions/Playing/Stopped', {'ItemId': id, 'MediaSourceId': id, 'PositionTicks': int(position * TICKS),
                                                 'PlayMethod': 'DirectPlay'}, token=token, device=device)
+        # Jellyfin dates a viewing by its start, which it wasn't told of. Without a date, a copy watched on a device
+        # wouldn't bring its title to the front of Continue Watching, or back on it.
+        with contextlib.suppress(urllib.error.HTTPError):
+            seen = datetime.datetime.fromtimestamp(min(at, time.time()), datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            jellyfin(f'/UserItems/{id}/UserData?userId={user}', {'LastPlayedDate': seen}, token=token, device=device)
         item = jellyfin(f'/Items/{id}?userId={user}', token=token, device=device)
     return viewing(item)
 
@@ -3382,7 +3878,7 @@ def track_number(id, own, index):
     if stream is None:
         return index
     if not stream.get('IsExternal'):
-        return EMBEDDED_TRACK + sorted(s['Index'] for s in every if not s.get('IsExternal')).index(index)
+        return EMBEDDED_TRACK + file_track(own, index)
     names, name = external_names(id), Path(stream.get('Path') or '').name
     if name not in names:
         names.append(name)
@@ -3985,6 +4481,9 @@ def uncertain():
                    detail='Check status before trying again. No automatic retry was attempted.')
 
 
+REQUEST_WAIT = 20     # Seconds a request waits for the one before it, such as three + pressed in a row.
+
+
 class Application:
     def __init__(self, api, lock_path=None):
         self.api = api
@@ -4020,10 +4519,15 @@ class Application:
             raise InputError('Select the seasons you want to download.')
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
         with self.lock_path.open('a') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return 409, outcome('pending', 'A request is already in progress.')
+            deadline = time.monotonic() + REQUEST_WAIT
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:     # Not "pending", which is a request Seerr has.
+                        return 409, outcome('failed', 'Another request is still being sent. Try again in a moment.')
+                    time.sleep(0.2)
             fresh = self.title(kind, media_id)
             if not fresh['canRequest']:
                 return 200, outcome('unavailable', fresh['message'])
@@ -4150,13 +4654,18 @@ def requests():
 
 
 def looking_for(jobs):
-    """The selector's unfinished jobs, with the episodes of a season together when their reason is the same."""
+    """The selector's unfinished jobs, with the episodes of a season together when their reason is the same. `state` and
+    `next` are as finding() has them, for the app to say it in the same words: `state` is None for one of the selector's
+    that the app has no words for, and a season has its episode's furthest along, the soonest of those alike."""
     movies, shows, episodes = job_titles(jobs)
-    found = {}
+    found, now = {}, time.time()
     for job in jobs:
         key, name, reason = str(job.get('key')), safe(job.get('title', 'Request')), safe(job.get('reason', ''))
+        state, again = job.get('state'), when(job.get('next'))
         item = {'id': key, 'title': name, 'reason': reason, 'picture': None, 'season': None, 'episodes': [],
-                'upgrade': None if key.startswith('movie:') else False}      # The selector only upgrades movies.
+                'state': 'stopped' if state in STOPPED else state if state in FINDING else None, 'next': again if again > now else 0,
+                'upgrade': None if key.startswith('movie:') else False,      # The selector only upgrades movies.
+                'allowed': sorted({a for a in job.get('allow') or [] if a in ALLOWABLE})}     # Let go once (copies()).
         # An ID can be reused, so the name has to be exactly the one the selector would give it.
         movie, episode = movies.get(key), episodes.get(key)
         show = shows.get(episode['seriesId']) if episode else None
@@ -4167,6 +4676,9 @@ def looking_for(jobs):
                 **item, 'title': safe(show['title']), 'picture': poster(show), 'season': episode['seasonNumber'],
                 'tmdbId': media_id(show.get('tmdbId')), 'tvdbId': media_id(show.get('tvdbId'))})
             season['episodes'] = sorted({*season['episodes'], episode['episodeNumber']})
+            rank = lambda row: (FIRST.index(row['state'] or 'stopped'), row['next'] or float('inf'))
+            if rank(item) < rank(season):
+                season |= {'state': item['state'], 'next': item['next']}
             continue
         found[key] = item
     return list(found.values())
@@ -4188,6 +4700,397 @@ def job_titles(jobs):
 def media_id(value):
     """A TMDB or TVDB ID as the app gets it: a whole number, or nothing."""
     return value if type(value) is int and 0 < value < 2**31 else None
+
+
+# Choosing a copy, and rules let go once. Radarr and Sonarr turn copies down by their own rules: the quality profile and
+# its size limits, each indexer's minimum seeders, and Settings > Indexers' burned-in subtitles, which Indian releases'
+# "ESub" (English subtitles, which can be turned off) trips. A server's media selector skips more: groups it knows for
+# poor encodes, too few seeders, and copies without the audio it wants. A title none of whose copies passes stays
+# "Looking" however often it is looked for. `copies` lists every copy found with what turned each down. Allow Once lets
+# some of those rules go for that title alone: the selector tries the copies they let through, as it tries any, until one
+# starts downloading, and then the title's rules are the usual ones again; without a selector, Radarr or Sonarr gets the
+# best copy they let through. Choose a Copy downloads the one the person picked, whatever turned it down, and the
+# selector stops looking for the title and follows that download instead.
+
+ALLOWABLE = ('subtitles', 'seeders', 'quality', 'size', 'groups', 'language')     # What Allow Once can let go.
+LOWER = {4: 720, 5: 720, 6: 720, 14: 720}     # 720p, the same in Radarr and Sonarr: HDTV, WEB-DL, Bluray, WEBRip.
+COPIES = STATE / 'copies'     # Each title's last search, so Choose a Copy can find the copy picked from it again.
+COPIES_KEPT = 25 * 60     # Seconds. Radarr and Sonarr keep a search's copies 30 minutes for a grab.
+SEARCH_LONGEST = 210     # Seconds a search through every indexer may take, as the selector allows it.
+REJECTIONS = ((re.compile(r'^Hardcoded? subs found:? *(.*)$', re.I), 'subtitles'),
+              (re.compile(r'^Not enough seeders: *(\d+)\. *Minimum seeders: *(\d+)', re.I), 'seeders'),
+              (re.compile(r'is wanted, but found', re.I), 'language'),
+              (re.compile(r'^(.+) is not wanted in profile$', re.I), 'quality'),
+              (re.compile(r'is (?:smaller than minimum|larger than maximum) allowed|is too big, maximum size', re.I), 'size'))
+OPEN_JOBS = ('waiting', 'cooldown', 'searching', 'probing')     # A selector job still looking for a copy.
+STARTING = ('moving', 'grabbing', 'finalizing')     # One starting the download of the copy it found.
+
+
+def plural(count, one, many=None):
+    return f"{count} {one if count == 1 else many or one + 's'}"
+
+
+def copy_title(type, id, season):
+    """What Radarr or Sonarr has for a TMDB number: the app, its search, the selector's keys for it (a movie's, or the
+    episodes of the season with no file yet), whether the library has it, its name and its original language."""
+    if type == 'movie':
+        found = arr('radarr', f'movie?tmdbId={int(id)}', timeout=30)
+        if not found:
+            raise Refused('Radarr doesn’t have this movie yet. Request it first.')
+        movie = found[0]
+        return {'app': 'radarr', 'search': f"release?movieId={int(movie['id'])}", 'keys': [f"movie:{movie['id']}"],
+                'episodes': {}, 'name': safe(movie.get('title') or ''), 'owned': bool(movie.get('hasFile')),
+                'language': safe((movie.get('originalLanguage') or {}).get('name') or ''), 'kind': 'movie'}
+    if season is None:
+        raise Refused('Choose a season first.')
+    show = next((s for s in arr('sonarr', 'series', timeout=30) if s.get('tmdbId') == id), None)
+    if not show:
+        raise Refused('Sonarr doesn’t have this show yet. Request it first.')
+    episodes = arr('sonarr', f"episode?seriesId={int(show['id'])}&seasonNumber={int(season)}", timeout=30)
+    return {'app': 'sonarr', 'search': f"release?seriesId={int(show['id'])}&seasonNumber={int(season)}",
+            'keys': [f"tv:{e['id']}" for e in episodes if not e.get('hasFile')],
+            'episodes': {e['episodeNumber']: e['id'] for e in episodes if isinstance(e.get('episodeNumber'), int)},
+            'name': safe(show.get('title') or ''), 'owned': False,
+            'language': safe((show.get('originalLanguage') or {}).get('name') or ''), 'kind': 'tv'}
+
+
+def copy_id(release):
+    """The app's name for a copy. Its guid and indexer stay here: a guid can be a link."""
+    return hashlib.sha256(f"{release.get('indexerId')}\n{release.get('guid')}".encode()).hexdigest()
+
+
+def copies_path(type, id, season):
+    return COPIES / f"{type}-{int(id)}{'' if season is None else f'-s{int(season)}'}.json"
+
+
+def search_copies(title, type, id, season):
+    """Every copy Radarr or Sonarr finds for the title now, through every indexer, in its own order of preference. The
+    guid and indexer of each are kept a while, for Choose a Copy."""
+    releases = [r for r in arr(title['app'], title['search'], timeout=SEARCH_LONGEST)
+                if isinstance(r, dict) and r.get('guid') and isinstance(r.get('indexerId'), int)]
+    COPIES.mkdir(mode=0o700, exist_ok=True)
+    save_private(copies_path(type, id, season), {'time': time.time(), 'copies': [
+        {'id': copy_id(r), 'guid': r['guid'], 'indexerId': r['indexerId'], 'episodes': covered(title, r)} for r in releases]})
+    return releases
+
+
+def covered(title, release):
+    """The selector's keys a copy is for: the movie, or the episodes of a season pack or a single episode."""
+    if title['kind'] == 'movie':
+        return list(title['keys'])
+    mapped = [e.get('id') for e in release.get('mappedEpisodeInfo') or [] if isinstance(e, dict)]
+    if mapped and all(isinstance(e, int) for e in mapped):
+        return [f'tv:{e}' for e in mapped]
+    numbers = release.get('episodeNumbers') or []
+    if release.get('fullSeason') or not numbers:
+        return [f"tv:{e}" for e in title['episodes'].values()]
+    return [f"tv:{title['episodes'][n]}" for n in numbers if n in title['episodes']]
+
+
+def selector_policy(status=None):
+    """The rules the server's media selector keeps besides Radarr's and Sonarr's, from the policy file it writes beside
+    its status since it can let rules go once; None from one that can't, or none at all."""
+    status = selector_status() if status is None else status
+    if not SELECTOR or status.get('allows') is not True:
+        return None
+    try:
+        policy = json.loads((Path(SELECTOR['status']).parent / 'policy.json').read_text())
+        for rule in policy['skip']:
+            rule['groups'] = [re.compile(p, re.I) for p in rule.get('groups') or []]
+            rule['titles'] = [re.compile(p, re.I) for p in rule.get('titles') or []]
+        return policy
+    except (OSError, ValueError, TypeError, KeyError, re.error):
+        return None
+
+
+def release_group(release):
+    """A copy's group as the selector reads it: Radarr's, or the end of its name. The same as selector.py's."""
+    if release.get('releaseGroup'):
+        return str(release['releaseGroup']).strip()
+    title = re.sub(r'\.(mkv|mp4|m4v)$', '', str(release.get('title', '')), flags=re.I)
+    bracket = re.search(r'\[([A-Za-z0-9][A-Za-z0-9._-]*)\]$', title)
+    if bracket:
+        return bracket.group(1)
+    tail = title.rsplit('-', 1)[-1].strip() if '-' in title else ''
+    bare = re.search(r'\]\s+([A-Za-z0-9][A-Za-z0-9._-]*)$', title)
+    if not bare and re.search(r'\b(?:1080|2160)p\b', title, re.I) and re.search(r'\b(?:[Hx][ ._-]?26[45]|HEVC|AVC|AV1)\b', title, re.I):
+        bare = re.search(r'\s+([A-Za-z0-9][A-Za-z0-9._-]*)$', title)
+    return bare.group(1) if bare and (not tail or re.search(r'\s', tail)) else tail
+
+
+def release_quality(release):
+    quality = (release.get('quality') or {}).get('quality') or {}
+    return quality.get('id'), safe(quality.get('name') or 'Unknown'), int(quality.get('resolution') or 0)
+
+
+def languages_of(release):
+    return [safe(x.get('name')) for x in release.get('languages') or [] if isinstance(x, dict) and x.get('name')]
+
+
+def copy_blocks(release, title, policy):
+    """What turned a copy down: each Radarr or Sonarr rejection, then each of the selector's own rules, as a rule Allow
+    Once can let go ('other' where it can't) and a few words."""
+    app = 'Radarr' if title['app'] == 'radarr' else 'Sonarr'
+    quality_id, quality, _ = release_quality(release)
+    seeders = max(0, int(release.get('seeders') or 0))
+    blocks, said_quality, said_seeders = [], False, False
+    for said in release.get('rejections') or []:
+        text = safe((said.get('reason') or said.get('message')) if isinstance(said, dict) else said)
+        rule, found = next(((r, m) for pattern, r in REJECTIONS if (m := pattern.search(text))), ('other', None))
+        if rule == 'subtitles':
+            blocks.append({'rule': rule, 'words': f'Tagged {found[1] or "with subtitles"}, which {app} reads as burned in'})
+        elif rule == 'seeders':
+            said_seeders = True
+            blocks.append({'rule': rule, 'words': f'{plural(seeders, "seeder")}, under the {found[2]} {app} wants'}
+                          if seeders else {'rule': 'other', 'words': 'No one is sharing it'})
+        elif rule == 'quality':
+            said_quality = True
+            blocks.append({'rule': rule if quality_id in LOWER else 'other', 'words': f'{quality} isn’t in the quality profile'})
+        elif rule == 'size':
+            blocks.append({'rule': rule, 'words': re.sub(r'\s*\((?:for |Settings).*\)$', '', text)})
+        else:
+            blocks.append({'rule': rule, 'words': text})
+    if not policy:
+        return blocks
+    if quality_id not in policy.get('qualities', []) and not said_quality:
+        blocks.append({'rule': 'quality', 'words': f'{quality}, which the selector leaves out'} if quality_id in LOWER
+                      else {'rule': 'other', 'words': f'{quality}, which the selector never takes'})
+    if seeders < int(policy.get('seeders') or 0) and not said_seeders:
+        blocks.append({'rule': 'seeders', 'words': f'{plural(seeders, "seeder")}, under the selector’s {policy["seeders"]}'}
+                      if seeders else {'rule': 'other', 'words': 'No one is sharing it'})
+    group, name = release_group(release), str(release.get('title', ''))
+    for rule in policy['skip']:
+        if (not rule['groups'] or any(p.search(group) for p in rule['groups'])) and \
+                (not rule['titles'] or any(p.search(name) for p in rule['titles'])):
+            blocks.append({'rule': 'groups', 'words': f'From {safe(group)}, a group the selector skips'} if rule.get('allowOnce')
+                          else {'rule': 'other', 'words': safe(rule.get('words') or f'Matches the selector’s {rule.get("name")} rule')})
+    if release.get('protocol') not in (None, 'torrent', 2):
+        blocks.append({'rule': 'other', 'words': 'Not a torrent, which the selector needs'})
+    if title['kind'] == 'tv' and (release.get('fullSeason') or len(release.get('episodeNumbers') or []) != 1):
+        blocks.append({'rule': 'other', 'words': 'More than one episode, which the selector doesn’t take'})
+    wanted, listed = copy_audio(title, policy), languages_of(release)
+    if wanted and listed and not set(wanted) & set(listed):
+        # Allow Once's 'language' adds the title's own language (any, where that isn't known): a dub in a third language
+        # stays turned down.
+        original = title['language'] if title['language'] not in ('', 'Unknown') else ''
+        helps = not original or original in listed
+        blocks.append({'rule': 'language' if helps else 'other',
+                       'words': f'Listed as {", ".join(listed)}; the selector wants {" or ".join(wanted)} audio'})
+    return blocks
+
+
+def copy_audio(title, policy):
+    """The audio languages the selector takes for the title: English for a new request, unless it takes the original
+    language too; a movie upgrade's own language. Nothing where it doesn't say."""
+    original = title['language'] if title['language'] and title['language'] != 'Unknown' else ''
+    if title['owned']:     # An upgrade keeps the movie's own language.
+        return [original] if original else []
+    if policy.get('audio') == 'original' and original and original != 'English':
+        return [original, 'English']     # The title's own language first, an English dub a plus (the selector's order).
+    return ['English'] if policy.get('audio') in ('english', 'original') else []
+
+
+def copy_rules(copies, title, policy):
+    """Each rule Allow Once can let go that turned down at least one copy, with how many it turned down."""
+    app = 'Radarr' if title['app'] == 'radarr' else 'Sonarr'
+    counts = {r: [c for c in copies if any(b['rule'] == r for b in c['blocks'])] for r in ALLOWABLE}
+    rules = []
+    for rule, found in counts.items():
+        if not found:
+            continue
+        n = len(found)
+        if rule == 'subtitles':
+            tags = sorted({m[1] for c in found for b in c['blocks'] if b['rule'] == 'subtitles'
+                           and (m := re.match(r'Tagged (.+?), which', b['words']))})
+            detail = f'{plural(n, "copy", "copies")} tagged {", ".join(tags) or "with subtitles"}, which {app} reads as burned in.' \
+                     + (' In Indian releases ESub means English subtitles you can turn off.' if 'ESub' in tags else '')
+            rules.append({'id': rule, 'name': 'Subtitle Tags', 'detail': detail, 'copies': n})
+        elif rule == 'seeders':
+            rules.append({'id': rule, 'name': 'Fewer Seeders', 'copies': n,
+                          'detail': f'{plural(n, "copy", "copies")} with fewer seeders than wanted. They may be slow.'})
+        elif rule == 'quality':
+            rules.append({'id': rule, 'name': '720p', 'copies': n, 'detail': f'{plural(n, "copy", "copies")} at 720p.'})
+        elif rule == 'size':
+            rules.append({'id': rule, 'name': 'Size Limits', 'copies': n,
+                          'detail': f'{plural(n, "copy", "copies")} smaller or larger than the size limits for this '
+                                    f'{"movie" if title["kind"] == "movie" else "show"}.'})
+        elif rule == 'groups':
+            groups = sorted({m[1] for c in found for b in c['blocks'] if b['rule'] == 'groups'
+                             and (m := re.match(r'From (.+?), a group', b['words']))})
+            rules.append({'id': rule, 'name': 'Skipped Groups', 'copies': n,
+                          'detail': f'{plural(n, "copy", "copies")} from {", ".join(groups)}, which the selector skips for '
+                                    'poor encodes.'})
+        elif rule == 'language':
+            wanted = copy_audio(title, policy) if policy else []
+            other = title['language'] if title['language'] not in ('', 'Unknown', 'English') else 'Other Languages'
+            rules.append({'id': rule, 'name': f'Audio in {other}', 'copies': n,
+                          'detail': (f'The selector wants {" or ".join(wanted)} audio. ' if wanted else '')
+                                    + f'{plural(n, "copy", "copies")} {"is" if n == 1 else "are"} listed in another language.'})
+    return rules
+
+
+def title_jobs(keys, status=None):
+    """The selector's jobs for these keys, from its status."""
+    status = selector_status() if status is None else status
+    wanted = set(keys)
+    return [j for j in status.get('jobs') or [] if isinstance(j, dict) and j.get('key') in wanted]
+
+
+def copies(type, id, season):
+    title = copy_title(type, id, season)
+    status = selector_status()
+    policy = selector_policy(status)
+    try:
+        releases = search_copies(title, type, id, season)
+    except (OSError, ValueError):
+        raise Refused(f'{"Radarr" if title["app"] == "radarr" else "Sonarr"} couldn’t search the indexers just now. '
+                      'Try again in a minute.') from None
+    listed = []
+    for order, release in enumerate(releases):
+        quality_id, quality, resolution = release_quality(release)
+        blocks = copy_blocks(release, title, policy)
+        numbers = release.get('episodeNumbers') or []
+        listed.append({'id': copy_id(release), 'title': safe(release.get('title') or 'Untitled')[:300], 'quality': quality,
+                       'resolution': resolution, 'size': max(0, int(release.get('size') or 0)),
+                       'seeders': max(0, int(release.get('seeders') or 0)), 'leechers': max(0, int(release.get('leechers') or 0)),
+                       'group': safe(release_group(release))[:80], 'indexer': safe(release.get('indexer') or '')[:80],
+                       'languages': languages_of(release), 'age': max(0, int(release.get('age') or 0)),
+                       'episodes': '' if title['kind'] == 'movie' else 'Season pack' if release.get('fullSeason') or not numbers
+                       else 'Episode ' + ', '.join(map(str, numbers)) if len(numbers) < 4 else f'{len(numbers)} episodes',
+                       'order': order, 'blocks': blocks})
+    jobs = title_jobs(title['keys'], status)
+    allows = bool(SELECTOR) and status.get('allows') is True
+    allowed = sorted({a for j in jobs for a in j.get('allow') or [] if a in ALLOWABLE})
+    looking = any(j.get('state') in OPEN_JOBS for j in jobs)
+    return {'app': 'Radarr' if title['app'] == 'radarr' else 'Sonarr', 'copies': listed,
+            'rules': copy_rules(listed, title, policy), 'allowed': allowed, 'selector': bool(SELECTOR),
+            # Allow Once needs a selector that can let rules go and is looking for the title, or none at all.
+            'canAllow': (allows and looking) or not SELECTOR, 'canChoose': allows or not SELECTOR,
+            'note': '' if not SELECTOR or allows else
+                    'The media selector on this server can’t take a copy picked here yet, so this list is only to read.'}
+
+
+def ready_selector(status):
+    """Refuses unless the server's selector can let rules go and follow a copy picked here, and is working now: it drops
+    what it hasn't acted on in 15 minutes. Changes nothing."""
+    if status.get('allows') is not True:
+        raise Refused('The media selector on this server can’t do this yet, so nothing was changed.')
+    if status.get('health') != 'ready' or not isinstance(status.get('updated'), (int, float)) or time.time() - status['updated'] > 180:
+        why = safe(status.get('reason') or 'it isn’t answering')[:120]
+        raise Refused(f'The media selector isn’t working right now ({why}), so nothing was changed. Try again once it is.')
+
+
+def selector_ask(folder, key, body=None):
+    """A file in the selector's folder for a job: allow/movie-67.json with the rules let go, or handed/tv-202 for a copy
+    picked here. It reads them every 10 seconds."""
+    place = Path(SELECTOR['status']).parent / folder
+    place.mkdir(mode=0o700, exist_ok=True)
+    path = place / (key.replace(':', '-') + ('.json' if body is not None else ''))
+    with tempfile.NamedTemporaryFile('w', dir=place, prefix='.', delete=False) as file:
+        os.chmod(file.name, 0o600)
+        json.dump(body if body is not None else {'at': time.time()}, file)
+    os.replace(file.name, path)
+    return path
+
+
+def allow_once(type, id, season, allow):
+    """Lets the rules named go for this title alone. The selector looks again at once with them, and goes back to the
+    usual rules once a copy has started downloading; an empty list takes them back. Without a selector, Radarr or Sonarr
+    downloads the best copy they let through now."""
+    title = copy_title(type, id, season)
+    if not SELECTOR:
+        if not allow:
+            return {'message': 'Nothing was changed.'}
+        fits = [c for c in fresh_copies(title, type, id, season)
+                if all(b['rule'] in allow for b in c['blocks']) and (title['kind'] == 'movie' or c['fullSeason'])]
+        if not fits:
+            raise Refused('No copy passes with only those let go. Choose a copy instead.' if title['kind'] == 'movie' else
+                          'No season pack passes with only those let go. Choose a copy instead.')
+        grab_copy(title, type, id, season, fits[0]['id'])
+        return {'message': f'Downloading {fits[0]["title"]}.'}
+    status = selector_status()
+    ready_selector(status)
+    jobs = [j for j in title_jobs(title['keys'], status) if j.get('state') in OPEN_JOBS]
+    if not jobs:
+        raise Refused('The media selector isn’t looking for this title now, so nothing was changed. You can still choose '
+                      'a copy.')
+    for job in jobs:
+        selector_ask('allow', job['key'], {'allow': sorted(set(allow)), 'at': time.time()})
+    return {'message': 'Looking again with those let go, this once.' if allow else 'Looking with the usual rules again.'}
+
+
+def fresh_copies(title, type, id, season):
+    """This title's copies as `copies` lists them, searched again, with the guid and indexer of each, for a server
+    without a selector: its best copy is the first that fits, in Radarr's or Sonarr's order."""
+    releases = search_copies(title, type, id, season)
+    return [{'id': copy_id(r), 'title': safe(r.get('title') or ''), 'fullSeason': bool(r.get('fullSeason')),
+             'blocks': copy_blocks(r, title, None)} for r in releases]
+
+
+def take_copy(type, id, season, copy):
+    """Downloads the copy picked from `copies`, whatever turned it down. The selector is told first, so it stops
+    looking for the title, and follows the download instead once Radarr or Sonarr lists it."""
+    title = copy_title(type, id, season)
+    asked = []
+    if SELECTOR:
+        status = selector_status()
+        ready_selector(status)
+        kept = searched_copy(type, id, season, copy)
+        keys = (kept or {}).get('episodes') or title['keys']
+        jobs = title_jobs(keys, status)
+        if any(j.get('state') in STARTING for j in jobs):
+            raise Refused('The media selector is starting a download of this title right now. Look in Downloads, and try '
+                          'again in a few minutes if you still want this copy. Nothing was changed.')
+        if any(j.get('state') in ('downloading', 'paused') for j in jobs):
+            raise Refused('A copy of this title is already downloading. Remove it from Downloads first if you want this '
+                          'one instead. Nothing was changed.')
+        asked = [selector_ask('handed', j['key']) for j in jobs if j.get('state') in OPEN_JOBS]
+    try:
+        grab_copy(title, type, id, season, copy)
+    except BaseException:
+        for path in asked:
+            path.unlink(missing_ok=True)
+        raise
+    return {'message': 'Downloading this copy now.'}
+
+
+def searched_copy(type, id, season, copy):
+    try:
+        kept = json.loads(copies_path(type, id, season).read_text())
+    except (OSError, ValueError):
+        return None
+    if time.time() - kept.get('time', 0) > COPIES_KEPT:
+        return None
+    return next((c for c in kept.get('copies') or [] if c.get('id') == copy), None)
+
+
+def grab_copy(title, type, id, season, copy):
+    """Has Radarr or Sonarr download a copy from the title's last search, searching again if that is too old for them
+    to have kept it. Grabbing what they found doesn't run their rules again."""
+    kept = searched_copy(type, id, season, copy)
+    for attempt in (1, 2):
+        if kept is None:
+            search_copies(title, type, id, season)
+            kept = searched_copy(type, id, season, copy)
+            if kept is None:
+                raise Refused('That copy is no longer listed. Look for copies again. Nothing was downloaded.')
+        request = urllib.request.Request(f"{SETTINGS[title['app']]['url']}/api/v3/release", method='POST',
+                                         data=json.dumps({'guid': kept['guid'], 'indexerId': kept['indexerId']}).encode(),
+                                         headers={'X-Api-Key': SETTINGS[title['app']]['key'], 'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response:
+                response.read()
+            return
+        except urllib.error.HTTPError as error:
+            if error.code == 404 and attempt == 1:     # Their copy of the search has gone: search again, once.
+                kept = None
+                copies_path(type, id, season).unlink(missing_ok=True)
+                continue
+            if error.code == 404:
+                raise Refused('That copy is no longer listed. Look for copies again. Nothing was downloaded.') from None
+            if error.code == 409:
+                raise Refused('The indexer didn’t hand over that copy. Try another one. Nothing was downloaded.') from None
+            raise
 
 
 def portrait(item):
@@ -4300,21 +5203,25 @@ STREAMING = (('Netflix', ('netflix',)), ('Prime Video', ('amazonprimevideo',)), 
              ('Tubi', ('tubitv', 'tubi')))
 
 
+# How many votes Best Rated asks for, the first of these to find two pages of titles: a movie's first fans rate it
+# highest, and 5,000 votes are past them, but a small genre, an old decade or a language with a smaller audience on TMDB
+# has few titles with as many.
+BEST_RATED = {'movie': (5000, 1500, 300), 'tv': (500, 100)}
+
+
 def explore(type, sort, genre, decade, rating, service, language, page):
-    """One page of movies or shows. Best rated needs enough votes that the score means something, fewer in a language
-    with a smaller audience on TMDB. The first page also gives the streaming services to choose from."""
+    """One page of movies or shows. Best rated needs enough votes that the score means something (BEST_RATED). The first
+    page also gives the streaming services to choose from."""
     app = seerr()
     movie = type == 'movie'
     dated = 'primaryReleaseDate' if movie else 'firstAirDate'
     today = datetime.date.today().isoformat()
     query = {'page': page, 'sortBy': EXPLORE_SORTS[sort][0 if movie else 1]}
-    votes = {'popular': 0, 'top': 1500 if movie else 500, 'new': 20 if movie else 10}[sort]
+    enough = BEST_RATED[type] if sort == 'top' else (0 if sort == 'popular' else 20 if movie else 10,)
     if rating:
-        votes = max(votes, 150)
+        enough = [max(votes, 150) for votes in enough]
     if language and language != 'en':
-        votes //= 5
-    if votes:
-        query['voteCountGte'] = votes
+        enough = [votes // 5 for votes in enough]
     if genre:
         query['genre'] = genre
     if decade:
@@ -4330,10 +5237,16 @@ def explore(type, sort, genre, decade, rating, service, language, page):
     if language:
         query['language'] = language
     path = f"/discover/{'movies' if movie else 'tv'}"
-    try:
-        found = app.api.get(path + '?' + urllib.parse.urlencode(query))
-    except ApiError:
-        raise Refused('Seerr is not answering.') from None
+    for votes in enough:
+        if votes:
+            query['voteCountGte'] = votes
+        try:
+            found = app.api.get(path + '?' + urllib.parse.urlencode(query))
+        except ApiError:
+            raise Refused('Seerr is not answering.') from None
+        total = found.get('totalResults')
+        if not isinstance(total, int) or total >= 40:
+            break
     listed = found.get('results') if isinstance(found.get('results'), list) else []
     # What is on the person's services, when they hide it: not while they explore one service,
     # which is what they asked to see.
@@ -4659,19 +5572,30 @@ def paced_letterboxd(tmdb):
 @contextlib.contextmanager
 def site_turn(site, wait=10, gap=2):
     """Gives True once no other helper is asking `site` (its lock file names it) and the last call was `gap` seconds
-    ago; False after `wait` seconds of another holding it."""
-    lock_path = STATE / f'{site}.lock'
+    ago; False after `wait` seconds of another holding it. A page someone has open goes before a sweep, which can wait
+    a minute or more: two sweeps taking turns could keep the page waiting until it gave up."""
+    lock_path, waiting = STATE / f'{site}.lock', STATE / f'{site}.waiting'     # Touched while a page waits.
+    is_sweep = wait >= 60
+
+    def page_waits():
+        with contextlib.suppress(OSError):
+            return abs(time.time() - waiting.stat().st_mtime) < 1     # Not one from before the clock was set back.
+        return False
+
     with open(lock_path, 'a+') as lock:
         deadline = time.time() + wait
         while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.time() > deadline:
-                    yield False
-                    return
-                time.sleep(0.2)
+            with contextlib.suppress(BlockingIOError):
+                if not is_sweep or not page_waits():
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+            if time.time() > deadline:
+                yield False
+                return
+            if not is_sweep:
+                with contextlib.suppress(OSError):
+                    waiting.touch()
+            time.sleep(0.2)
         used = os.fstat(lock.fileno())     # Empty until a first call, so a lock made just now doesn't wait.
         since = time.time() - used.st_mtime
         if 0 <= since < gap and used.st_size:
@@ -5016,15 +5940,90 @@ def book_download(release, **book):
 
 
 def books():
-    status = shelfmark()('/api/status')
+    status, removed = shelfmark()('/api/status'), removed_books()
     names = {'queued': 'Queued', 'resolving': 'Finding the download', 'locating': 'Finding the files',
              'downloading': 'Downloading', 'complete': 'In your library', 'error': 'Failed', 'cancelled': 'Cancelled'}
-    return {'books': [{'id': hashlib.sha256(str(key).encode()).hexdigest(), 'title': safe(task.get('title') or 'Book'),
+    return {'books': [{'id': id, 'title': safe(task.get('title') or 'Book'),
                        'author': safe(task.get('author') or ''), 'status': names[group],
                        'picture': picture(cover_source(task.get('preview'))),
                        'state': group, 'format': 'audiobook' if 'audio' in str(task.get('content_type') or '') else 'ebook',
-                       'progress': fraction(task.get('progress')), 'added': float(task.get('added_time') or 0)}
-                      for group in names for key, task in (status.get(group) or {}).items() if isinstance(task, dict)]}
+                       'progress': fraction(task.get('progress')), 'added': added_time(task),
+                       'reason': why_unfinished(task) if group in UNFINISHED else ''}
+                      for group in names for id, _, task in book_tasks(status, group)
+                      if group not in UNFINISHED or removed.get(id) != added_time(task)]}
+
+
+UNFINISHED = ('error', 'cancelled')     # How a book's download ends without the book.
+REMOVED_BOOKS = STATE / 'removed-books.json'     # Unfinished ones the person took off the list, and when each was asked for.
+
+
+def book_tasks(status, group):
+    """Shelfmark's downloads in one state, each as (the ID the apps know it by, Shelfmark's own, what it says)."""
+    return [(hashlib.sha256(str(key).encode()).hexdigest(), str(key), task) for key, task in (status.get(group) or {}).items()
+            if isinstance(task, dict)]
+
+
+def added_time(task):
+    return float(task.get('added_time') or 0)
+
+
+# A link, an address, a path, or a word that comes before a password or a key.
+NOT_FOR_THE_APPS = re.compile(r'(?i)://|magnet:|api_?key|pass(key|word|_)|token|secret|auth|host=|\?\S+=|/\S+/|\d+\.\d+\.\d+\.\d+')
+
+
+def why_unfinished(task):
+    """Shelfmark's own words, or '' when they hold something that stays on the server, or run on as an error of Python's does."""
+    words = safe(task.get('status_message') or '')
+    return '' if len(words) > 160 or NOT_FOR_THE_APPS.search(words) else words
+
+
+def unfinished_book(status, id):
+    found = next((task for group in UNFINISHED for task in book_tasks(status, group) if task[0] == id), None)
+    if not found:
+        raise Refused('That book is no longer among the ones that failed. Nothing was changed.')
+    return found
+
+
+def book_retry(id):
+    """Has Shelfmark try the same copy again."""
+    api = shelfmark()
+    _, key, _ = unfinished_book(api('/api/status'), id)
+    try:
+        api(f"/api/download/{urllib.parse.quote(key, safe='')}/retry", {})
+    except urllib.error.HTTPError as error:
+        if error.code in (404, 405, 409):     # One it can't try again, or a Shelfmark from before it could.
+            raise Refused('Shelfmark can’t try this copy again. Choose another one on the book’s page in Discover.') from None
+        raise
+    keep_removed(lambda removed: {i: at for i, at in removed.items() if i != id})     # It may fail again, and shows then.
+
+
+def removed_books():
+    try:
+        kept = json.loads(REMOVED_BOOKS.read_text())
+    except (OSError, ValueError):
+        kept = {}
+    return kept if isinstance(kept, dict) else {}
+
+
+def book_remove(id):
+    """Takes an unfinished book off the list. Shelfmark keeps it for a while and can't be told to forget one, so it's
+    left out here, until the book is asked for again."""
+    status = shelfmark()('/api/status')
+    _, _, task = unfinished_book(status, id)
+    listed = {i for group in UNFINISHED for i, _, _ in book_tasks(status, group)}
+    keep_removed(lambda removed: {**{i: at for i, at in removed.items() if i in listed}, id: added_time(task)})
+
+
+def keep_removed(change):
+    with REMOVED_BOOKS.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        removed = removed_books()
+        kept = change(removed)
+        if kept == removed:
+            return
+        with tempfile.NamedTemporaryFile('w', dir=STATE, delete=False) as file:
+            json.dump(kept, file)
+        os.replace(file.name, REMOVED_BOOKS)
 
 
 def fraction(progress):
@@ -7285,9 +8284,10 @@ BOOK_AUDIO = ('.m4b', '.m4a', '.mp3', '.mp4', '.aac', '.ogg', '.opus', '.flac', 
 BUSY = ('probing', 'moving', 'grabbing', 'finalizing')     # The selector is moving this title's files.
 
 
-def arr_send(app, method, path):
+def arr_send(app, method, path, body=None):
     request = urllib.request.Request(f"{SETTINGS[app]['url']}/api/v3/{path}", method=method,
-                                     headers={'X-Api-Key': SETTINGS[app]['key']})
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={'X-Api-Key': SETTINGS[app]['key'], 'Content-Type': 'application/json'})
     with urllib.request.urlopen(request, timeout=60) as response:
         response.read()
 
@@ -7544,6 +8544,9 @@ def delete(what, id, digest):
                 arr_send('sonarr', 'DELETE', f"series/{plan['sonarr']}?deleteFiles=true&addImportListExclusion=false")
             if left_behind(plan.get('folder')):
                 raise Refused(f"{'Radarr' if what == 'movie' else 'Sonarr'} took it off its list but left its files on the drive.")
+            if plan['what'] in ('movie', 'show'):
+                with contextlib.suppress(OSError):
+                    forget_taken(plan['what'], plan['id'])
             if plan.get('books'):
                 # Files first, the record last, as with downloads: the record is what names the files.
                 for path in map(Path, plan['paths']):
@@ -7583,7 +8586,7 @@ SERVER = STATE / 'server.json'     # The server's name, once renamed from a Mac.
 HELLO = STATE / 'hello.json'     # The Connect screens' pictures, kept an hour.
 FRONT_DOOR = STATE / 'frontdoor.json'     # Written by frontdoor.py --configure: the owner's Tailscale login and the addresses.
 VERSION = 1     # Of joining, as /hello and serverInfo say it, so an app can tell what a server offers.
-KINDS = ('iphone', 'ipad', 'mac')
+KINDS = ('iphone', 'ipad', 'mac', 'appletv', 'googletv')
 CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'     # No 0, O, 1 or I to misread.
 CODE_SECONDS = 600
 CODE_TRIES = 5
@@ -7661,16 +8664,28 @@ def save_private(path, value):
     os.replace(file.name, path)
 
 
+def kept_devices(path):
+    """What phones.json or joining.json holds, to change and save again: nothing when the file isn't there yet. One that
+    is there and can't be read is left as it is and the request refused: taken for empty, the change would be saved
+    over every device's key."""
+    try:
+        state = json.loads(path.read_text())
+        if not isinstance(state, dict):
+            raise ValueError
+        return state
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        raise Refused(f'The server can’t read its list of devices ({path.name}). Nothing was changed.')
+
+
 @contextlib.contextmanager
 def phones_file():
     """The paired devices and the code on show, changed under a lock and saved even when the change is refused, so a
     wrong try counts."""
     with PHONES.with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            state = json.loads(PHONES.read_text())
-        except (OSError, ValueError):
-            state = {}
+        state = kept_devices(PHONES)
         state.setdefault('phones', [])
         try:
             yield state
@@ -7683,10 +8698,7 @@ def joining_file():
     """The devices asking to join, changed under a lock, the same way. One past its time is gone."""
     with JOINING.with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            state = json.loads(JOINING.read_text())
-        except (OSError, ValueError):
-            state = {}
+        state = kept_devices(JOINING)
         now = time.time()
         state['requests'] = [r for r in state.get('requests', []) if r.get('expires', 0) > now]
         try:
@@ -7743,7 +8755,8 @@ def join(name, model, kind, address):
                    'kind': kind, 'address': address, 'asked': now, 'expires': now + JOIN_SECONDS, 'state': 'waiting'}
         state['requests'].append(request)
     # Who can answer, for the asking device's "Sent to your Macs and your iPad". Macs with their own ssh keys aren't known.
-    devices = {k: sum(kind_of(d) == k for d in known) for k in KINDS}
+    # An Apple TV can ask but not answer.
+    devices = {k: sum(kind_of(d) == k for d in known) for k in ('iphone', 'ipad', 'mac')}
     return {'id': id, 'number': request['number'], 'expires': request['expires'], 'devices': devices}
 
 
@@ -7855,7 +8868,7 @@ def server_parts():
 def server_info():
     door = front_door()
     return {'name': server_name(), 'owner': str(door.get('login') or ''), 'address': str(door.get('streamHost') or ''),
-            'version': VERSION, 'parts': server_parts()}
+            'version': VERSION, 'release': RELEASE, 'parts': server_parts()}
 
 
 def rename(name):
@@ -7868,16 +8881,15 @@ def rename(name):
 def library_pictures():
     """The newest titles' TMDB posters and backdrops: movies' from Radarr, shows' backdrops as library() keeps them.
     Sonarr's own posters come from TVDB, which the walls don't load."""
-    titles = []
+    titles, taken = [], taken_titles()
     with contextlib.suppress(Exception):
-        titles += [(epoch((m.get('movieFile') or {}).get('dateAdded') or m.get('added')) or 0, poster(m), poster(m, 'fanart'))
-                   for m in arr('radarr', 'movie') if m.get('hasFile')]
+        titles += [(came('radarr', m, taken) or 0, poster(m), poster(m, 'fanart')) for m in arr('radarr', 'movie') if m.get('hasFile')]
     with contextlib.suppress(Exception):
         try:
             backdrops = json.loads(SHOW_BACKDROPS.read_text())
         except (OSError, ValueError):
             backdrops = {}
-        titles += [(epoch(s.get('added')) or 0, poster(s), (backdrops.get(str(s.get('tmdbId'))) or {}).get('backdrop'))
+        titles += [(came('sonarr', s, taken) or 0, poster(s), (backdrops.get(str(s.get('tmdbId'))) or {}).get('backdrop'))
                    for s in arr('sonarr', 'series') if (s.get('statistics') or {}).get('episodeFileCount')]
     titles.sort(key=lambda t: t[0], reverse=True)
 
@@ -7901,7 +8913,7 @@ def hello():
                 save_private(HELLO, kept)
     info = server_info()
     return {'name': info['name'], 'owner': info['owner'], 'version': VERSION, 'parts': info['parts'],
-            'posters': kept.get('posters') or [], 'backdrops': kept.get('backdrops') or []}
+            'kinds': list(KINDS), 'posters': kept.get('posters') or [], 'backdrops': kept.get('backdrops') or []}
 
 
 def pairing_code():
@@ -7959,8 +8971,9 @@ def unpair(id):
     return phones()
 
 
-def redeem(code, name):
-    """The front door's /pair: a right code, once, gives the phone its own key. Not an action, so no phone can call it."""
+def redeem(code, name, kind=None):
+    """The front door's /pair: a right code, once, gives the phone its own key. Not an action, so no phone can call it.
+    A device that says what it is is listed as that; older apps say nothing, and kind_of() decides from the name."""
     if not isinstance(code, str) or not isinstance(name, str) or not 0 < len(name.strip()) <= 60 \
             or not name.isprintable():
         raise Refused('The request has a value that is not allowed. Nothing was changed.')
@@ -7979,6 +8992,8 @@ def redeem(code, name):
         del state['code']
         key = secrets.token_urlsafe(32)
         phone = {'id': secrets.token_hex(4), 'name': name.strip(), 'key': a_hash_of(key), 'added': int(time.time())}
+        if kind in KINDS and kind != 'mac':
+            phone['kind'] = kind
         state['phones'].append(phone)
     return {'key': key, 'id': phone['id'], 'name': phone['name']}
 
@@ -8315,10 +9330,10 @@ def a_title_list(value):
 
 def warm(quick):
     """helper.py --warm: reads ahead what the screens open with. Quick (every minute while the apps are in use): the
-    books and the downloads' pictures. Otherwise also Discover's rows, Books' Discover (starting the Goodreads sweep),
-    the genres, the requests' names, and the ratings
-    page of every title on Discover and in the library, one at a time and only those a day old, then the library's movie
-    logos. One run at a time, and never past nine minutes."""
+    books and the downloads' pictures, and Jellyfin is told of new files. Otherwise also Discover's rows, Books' Discover
+    (starting the Goodreads sweep), the genres, the requests' names, and the ratings page of every title on Discover and
+    in the library, one at a time and only those a day old, then the library's movie logos; and Radarr and Sonarr are
+    given the titles in their folders that they don't know. One run at a time, and never past nine minutes."""
     global REFRESHING
     READY.mkdir(parents=True, exist_ok=True)
     with open(READY / 'warm.lock', 'a') as lock:
@@ -8330,11 +9345,11 @@ def warm(quick):
         REFRESHING = True
         call = lambda action, **fields: piece(action, fields)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            jobs = [pool.submit(call, 'pictures')]
+            jobs = [pool.submit(call, 'pictures'), pool.submit(tell_jellyfin)]
             if 'books' in server_parts():
                 jobs.append(pool.submit(book_library))
             if not quick:
-                jobs += [pool.submit(call, 'browse'), pool.submit(call, 'genres'), pool.submit(call, 'requests')]
+                jobs += [pool.submit(call, 'browse'), pool.submit(call, 'genres'), pool.submit(call, 'requests'), pool.submit(take_on)]
                 # Books' Discover, which also starts the Hardcover matches and the Goodreads sweep when any is due: so
                 # Goodreads is read ahead, a minute apart, before any page is opened.
                 jobs.append(pool.submit(call, 'bookBrowse'))
@@ -8421,6 +9436,11 @@ ACTIONS = {
     'request': (request, {**MEDIA, 'seasons': optional(lambda v: isinstance(v, list) and 0 < len(v) <= 100
                                                        and all(map(whole(1, 1000), v)))}),
     'requests': (requests, {}),
+    'copies': (copies, {**MEDIA, 'season': optional(whole(0, 1000))}),
+    'allowOnce': (allow_once, {**MEDIA, 'season': optional(whole(0, 1000)),
+                               'allow': lambda v: isinstance(v, list) and len(set(v)) == len(v) and all(a in ALLOWABLE for a in v)}),
+    'takeCopy': (take_copy, {**MEDIA, 'season': optional(whole(0, 1000)),
+                             'copy': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None}),
     'person': (person, {'id': whole(1, 2**31 - 1)}),
     'genres': (genres, {}),
     'discover': (discover, {'type': one_of('movie', 'tv'), 'genre': whole(1, 10**7)}),
@@ -8451,11 +9471,15 @@ ACTIONS = {
     'bookReleases': (book_releases, BOOK),
     'bookDownload': (book_download, {**BOOK, 'release': lambda v: isinstance(v, str)
                                      and re.fullmatch('[0-9a-f]{64}', v) is not None}),
+    'bookRetry': (book_retry, {'id': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None}),
+    'bookRemove': (book_remove, {'id': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None}),
     'services': (services, {}),
     'media': (media, {}),
     'restart': (restart, {'service': one_of('radarr', 'sonarr', 'prowlarr', 'byparr', 'seerr', 'shelfmark', 'audiobookshelf')}),
     'library': (library, {}),
     'episodes': (episodes, {'tvdb': whole(1, 2**31)}),
+    'markWatched': (mark_watched, {'what': one_of('movie', 'episode'), 'id': a_playable, 'watched': lambda v: type(v) is bool}),
+    'leaveWatching': (leave_watching, {'what': one_of('movie', 'show'), 'id': whole(1, 2**31)}),
     'movieLogo': (movie_logo, {'tmdb': whole(1, 2**31)}),
     'episodeStill': (episode_still, {'id': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None}),
     'play': (play, {'what': one_of('movie', 'episode', 'book'), 'id': a_playable, 'device': text(200),
@@ -8525,7 +9549,7 @@ NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'do
          'bookReleases': 'bookDownloads', 'bookDownload': 'bookDownloads', 'bookLibrary': 'books', 'bookLibraryCover': 'books',
          'bookPlace': 'books', 'bookAbout': 'books', 'ebook': 'books', 'readAlong': 'readAlong', 'bookReviews': 'hardcover', 'goodreadsReviews': 'hardcover',
          'bookChart': 'hardcover', 'bookGenre': 'hardcover', 'bookDetails': 'hardcover', 'bookDetailsAhead': 'hardcover', 'bookFind': 'bookDownloads',
-         'bookGet': 'bookDownloads', 'bookSyncPlace': 'koreaderSync', 'setBookSyncPlace': 'koreaderSync',
+         'bookGet': 'bookDownloads', 'bookRetry': 'bookDownloads', 'bookRemove': 'bookDownloads', 'bookSyncPlace': 'koreaderSync', 'setBookSyncPlace': 'koreaderSync',
          'bookSyncState': 'koreaderSync'}
 SERVICE_PARTS = {'audiobookshelf': 'books', 'shelfmark': 'bookDownloads'}     # The services that are parts.
 PART_NAMES = {'books': 'Audiobookshelf', 'bookDownloads': 'Shelfmark', 'vpn': 'a VPN', 'readAlong': 'the read-along aligner',
@@ -8578,12 +9602,14 @@ def reply_to(raw):
 # address, "streamHost": the server's, "device": the calling device's ID}), then the request; the copy says "+" once it has the call, then the reply's
 # line. A connection that gets no "+" was never run, so the front door runs that call the usual way: so it does while
 # this restarts, after this file or settings.json changed (it ends at the next call; the front door starts it again).
+# Or after Python was upgraded: Homebrew deletes the old version's files, and a copy can only use the modules this had
+# loaded, so the first web request in each (which loads encodings.idna) failed every call with the catch-all message.
 # Downloads still run the usual way, as their file follows the reply.
 SERVE_CALLERS = ('phone', 'mac')
 
 
 def serve(path):
-    watched = [Path(__file__).resolve(), STATE / 'settings.json']
+    watched = [Path(__file__).resolve(), STATE / 'settings.json', Path(json.__file__).resolve()]     # The last: its Python.
     mtimes = [w.stat().st_mtime_ns for w in watched]
     with contextlib.suppress(FileNotFoundError):
         os.unlink(path)
@@ -8716,7 +9742,7 @@ def main():
         return
     # Only the front door runs these, for devices that have no key yet: --redeem with a code and a name on stdin, --join
     # with what the device says it is and its tailnet address, --join-wait and --join-cancel with the request's ID.
-    joining_ways = {'--redeem': lambda f: redeem(f.get('code'), f.get('name')),
+    joining_ways = {'--redeem': lambda f: redeem(f.get('code'), f.get('name'), f.get('kind')),
                     '--join': lambda f: join(f.get('name'), f.get('model'), f.get('kind'), f.get('address')),
                     '--hello': lambda f: hello()}
     by_id = {'--join-wait': join_wait, '--join-cancel': join_cancel}

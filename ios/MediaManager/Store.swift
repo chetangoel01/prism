@@ -8,16 +8,20 @@ import SwiftUI
     struct UpNext: Identifiable, Hashable {
         let show: Library.Show
         let episode: Episodes.Episode
+        /// When any of its episodes was last played, or 0 from a helper older than Dec 23.
+        let last: Double
         var id: String { episode.id }
     }
 
     var alert: String?
     private(set) var library: Library?
     private(set) var libraryFailure: String?
+    @ObservationIgnored private var awaiting: Task<Void, Never>?
     private(set) var books: BookLibrary?
     private(set) var booksFailure: String?
     private(set) var downloads: DownloadList?
-    /// Why the list's last read failed: ServerState tells a refusal from no answer.
+    /// Why the list's last read failed: ServerState tells a refusal from no answer. Not a read while the server is out of
+    /// reach (Reach): the tabs stay as they were under the offline screen.
     private(set) var downloadsError: (any Error)?
     var downloadsFailure: String? { downloadsError?.localizedDescription }
     /// Each download's picture by hash: the poster of the title Radarr or Sonarr downloaded it for, or a book's cover.
@@ -31,6 +35,8 @@ import SwiftUI
     private(set) var movieLogos: [Int: String?] = [:]
     /// For the iPad's server button: the VPN, the speed limits, and the last ten minutes of download speeds.
     private(set) var vpn: VPN?
+    /// The VPN's last read failed, as with Docker stopped: what it said before may not hold.
+    private(set) var vpnIsUnknown = false
     private(set) var settings: Settings?
     private(set) var history: [(time: Date, speed: Int)] = []
     private(set) var isChangingLimit = false
@@ -43,7 +49,13 @@ import SwiftUI
     /// The next request to show. Five minutes old is too old: a reply kept from before can carry one long gone.
     var joinRequest: JoinRequest? { joining.first { $0.isCurrent && !shownRequests.contains($0.id) } }
 
-    /// What needs the person, as the Mac's Home and server button list it. Nothing while the server isn't answering.
+    /// For a page Docker stopped with the rest: "Docker isn’t running. Downloads, requests and books are stopped. Movies
+    /// and shows still play."
+    var withoutDocker: String? {
+        server == .dockerDown ? services.map { "Docker isn’t running. " + $0.withoutDocker } : nil
+    }
+
+    /// What needs the person, as the Mac's Home and server button list it. Nothing while the server doesn't answer.
     var problems: [Problem] {
         server == .notAnswering ? [] : Problem.all(downloads: downloadsError == nil ? downloads : nil, services: services)
     }
@@ -52,6 +64,30 @@ import SwiftUI
     /// on its first frame rather than pushing the rest down when it comes. A second and a half at most: a server at home
     /// answers in about 0.3 s, and when it doesn't, last session's Home shows rather than a spinner.
     private(set) var isAwaitingDownloads = true
+
+    /// Where a tapped notification leads, until a tab takes it. A title opens on the tab on show, over the page there, so
+    /// Back returns to it (OpensTitles); a download on Downloads; the server's parts in Settings.
+    private(set) var following: NoticeLink?
+
+    @ObservationIgnored private var leading: Task<Void, Never>?
+
+    /// Closes what covers the tabs first: a sheet, the reader or the player. Out of reach the tabs are under the offline
+    /// screen, so it waits for the server, a minute at most: an app the tap woke may only not know yet that it is back.
+    /// What no tab took in a minute is let go.
+    func follow(_ link: NoticeLink) {
+        leading?.cancel()
+        leading = Task {
+            for _ in 0..<240 where !Reach.shared.isOnline { try? await Task.sleep(for: .milliseconds(250)) }
+            guard Reach.shared.isOnline, !Task.isCancelled else { return }
+            let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            for window in windows { window.rootViewController?.dismiss(animated: false) }
+            following = link
+            try? await Task.sleep(for: .seconds(60))
+            if !Task.isCancelled, following == link { following = nil }
+        }
+    }
+
+    func followed() { following = nil }
 
     /// What was last read, kept on this phone, so the screens show it at once and offline.
     init() {
@@ -68,11 +104,30 @@ import SwiftUI
     func loadLibrary() async {
         do {
             let read: Library = try await Helper.call("library", timeout: 40)
-            (library, libraryFailure) = (read, nil)
+            keep(read)
             await loadUpNext()
         } catch where !(error is CancellationError) {
             libraryFailure = error.localizedDescription
         } catch {}
+        awaitReady()
+    }
+
+    /// An app that did not answer keeps its last list, as on the Mac.
+    private func keep(_ read: Library) {
+        library = Library(movies: read.movies ?? library?.movies, shows: read.shows ?? library?.shows, errors: read.errors)
+        libraryFailure = nil
+    }
+
+    /// While a movie is getting ready, the library is read again every quarter of a minute, so its Play comes by itself.
+    private func awaitReady() {
+        awaiting?.cancel()
+        guard library?.movies?.contains(where: { $0.ready == false }) == true else { return }
+        awaiting = Task {
+            repeat { try? await Task.sleep(for: .seconds(15)) } while !Task.isCancelled && !Reach.shared.isOnline
+            guard !Task.isCancelled else { return }
+            if let read: Library = try? await Helper.call("library", timeout: 40) { keep(read) }
+            awaitReady()
+        }
     }
 
     func loadBooks() async {
@@ -93,9 +148,9 @@ import SwiftUI
             history.removeAll { $0.time.timeIntervalSinceNow < -600 }
         } catch where !(error is CancellationError) {
             // As the Mac's: unanswered waits for the ping, and refused for the first time reads the stack's parts at once.
-            if case Helper.Failure.noAnswer = error, Reach.shared.isOnline { await Reach.shared.check() }
+            if case Helper.Failure.noAnswer = error, Reach.shared.isOnline { _ = await Reach.shared.isThere() }
             if downloadsError == nil, case Helper.Failure.refused = error { Task { await loadServices() } }
-            downloadsError = error
+            if Reach.shared.isOnline { downloadsError = error }
         } catch {}
         isAwaitingDownloads = false
         if let downloads { await findPictures(for: Set(downloads.downloads.map(\.hash))) }
@@ -134,11 +189,19 @@ import SwiftUI
         if let read: ServiceStatus = try? await Helper.call("services", timeout: 40) { services = read }
     }
 
+    /// As the Mac's: while it changes, again every five seconds, and a read that fails then says nothing.
     func loadVPN() async {
         guard ServerParts.shared.has("vpn") else { return }
-        if let read: VPN = try? await Helper.call("vpn", timeout: 40) {
-            vpn = read
-            Notifier.shared.notice(read)
+        while !Task.isCancelled {
+            do {
+                let read: VPN = try await Helper.call("vpn", timeout: 40)
+                (vpn, vpnIsUnknown) = (read, false)
+                Notifier.shared.notice(read)
+            } catch where !Task.isCancelled {
+                vpnIsUnknown = vpn?.isChanging != true
+            } catch {}
+            guard vpn?.isChanging == true else { return }
+            try? await Task.sleep(for: .seconds(5))
         }
     }
 
@@ -196,15 +259,28 @@ import SwiftUI
     private func findUpNext() {
         let shows = (library?.shows ?? []).filter { $0.owned > 0 }
         upNext = shows.compactMap { show in
-            guard let list = episodes[show.tvdbId], let next = list.episodes.first(where: { $0.id == list.next }),
+            guard let list = episodes[show.tvdbId], list.left != true, let next = list.episodes.first(where: { $0.id == list.next }),
                   list.episodes.contains(where: { $0.played || $0.position > 0 }), !next.played else { return nil }
-            return UpNext(show: show, episode: next)
+            return UpNext(show: show, episode: next, last: list.last ?? 0)
         }
+    }
+
+    /// Whether the show is on Continue Watching.
+    func isUpNext(_ show: Library.Show) -> Bool {
+        upNext.contains { $0.show.tvdbId == show.tvdbId && !Watched.shared.hides(show, played: $0.last) }
     }
 
     /// After playing: what changed, read again once the server has the place.
     func reread(after kind: Playable.Kind) async {
         if kind == .book { await loadBooks() } else { await loadLibrary() }
+    }
+
+    /// After something was marked as watched or taken off Continue Watching. An episode's show first: its page may be on show.
+    func reread(afterMarking episode: String?) async {
+        if let episode, let show = library?.shows?.first(where: { episodes[$0.tvdbId]?.episodes.contains { $0.id == episode } == true }) {
+            await loadEpisodes(show)
+        }
+        await loadLibrary()
     }
 
     func refreshEverything() async {

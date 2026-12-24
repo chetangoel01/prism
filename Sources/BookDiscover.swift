@@ -37,7 +37,7 @@ enum BookPlace: Hashable {
 }
 
 /// Discover's rows under Books' title: a book trending this month, Your Requests, Trending on Hardcover, Next in Your
-/// Series, Top Lists and Browse. Without a Hardcover token, only Your Requests.
+/// Series, Top Lists and Browse. Without a Hardcover token, only Your Requests, and what would fill the rest.
 struct BookDiscoverRows: View {
     let browse: BookBrowse
     @Environment(Store.self) private var store
@@ -58,6 +58,13 @@ struct BookDiscoverRows: View {
                 .padding(.horizontal, Look.page)
         }
         requests
+        // With no requests either, it is said in the middle of the page (BooksView).
+        if NeedsHardcover.applies, !browse.requests.isEmpty {
+            VStack(alignment: .leading, spacing: 8) { NeedsHardcover() }
+                .font(.system(size: 13))
+                .frame(maxWidth: 560, alignment: .leading)
+                .padding(.horizontal, Look.page)
+        }
         if !browse.trending.isEmpty {
             WhenSeen {
                 Shelf(title: "Trending on Hardcover") {
@@ -125,7 +132,8 @@ struct BookDiscoverRows: View {
         if !browse.requests.isEmpty {
             Shelf(title: "Your Requests") {
                 ForEach(browse.requests) { task in
-                    BookRequestRow(task: task, inLibrary: shelf.has(task))
+                    let owned = shelf.has(task)
+                    BookRequestRow(task: task, inLibrary: owned).modifier(FailedBook(task: task, inLibrary: owned))
                 }
             }
         }
@@ -175,7 +183,7 @@ struct BookRequestRow: View {
 
     var body: some View {
         let format = BookFormat(rawValue: task.format ?? "") ?? .ebook
-        let failed = task.state == "error" || task.state == "cancelled"
+        let failed = task.didntFinish && !inLibrary
         HStack(spacing: 12) {
             Picture(id: task.picture, title: task.title, symbol: format.symbol, width: 40)
                 .shadow(color: .black.opacity(0.14), radius: 3, y: 1)
@@ -195,7 +203,7 @@ struct BookRequestRow: View {
         .padding(12)
         .frame(width: 310, height: 72, alignment: .leading)
         .background(.primary.opacity(0.05), in: .rect(cornerRadius: Look.cardRadius))
-        .help([task.title, task.author, format.name, state(format)].filter { !$0.isEmpty }.joined(separator: "\n"))
+        .help([task.title, task.author, format.name, state(format), task.reason ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
     }
 
     /// "Ebook · Downloading · 64%", "In your library".
@@ -205,7 +213,7 @@ struct BookRequestRow: View {
         case "complete": "Adding to library"
         case "resolving", "locating": "Finding a copy"
         case "downloading" where (task.progress ?? 0) > 0:
-            "\(task.status) · \((task.progress ?? 0).formatted(.percent.precision(.fractionLength(0))))"
+            "\(task.status) · \(percentDone(task.progress ?? 0))"
         default: task.status
         }
         return "\(format.name) · \(state)"
@@ -228,7 +236,7 @@ struct BookTile: View {
 
     var body: some View {
         let asked = BookFormat.allCases.filter { gets.isAsked(book, $0) }
-        let canGet = book.library == nil && ServerParts.shared.has("bookDownloads") && Reach.shared.isOnline
+        let canGet = book.library == nil && ServerParts.shared.has("bookDownloads")
         Button { open(book) } label: {
             PosterCard(picture: book.picture, symbol: "book.closed", title: book.title, subtitle: subtitle ?? book.scoreLine, tag: tag) {
                 if book.library != nil {
@@ -277,7 +285,7 @@ struct BookHero: View {
                         .font(.system(size: 12, weight: .semibold))
                         .textCase(.uppercase)
                         .tracking(1.2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Look.onBackdrop)
                         .padding(.bottom, 10)
                 }
                 Button { open(card) } label: {
@@ -287,7 +295,7 @@ struct BookHero: View {
                 .help("Show Details")
                 if !card.author.isEmpty { Text(card.author).font(.system(size: 17, weight: .medium)).padding(.top, 6) }
                 if !details.facts.isEmpty {
-                    Text(details.facts).font(.system(size: 14)).foregroundStyle(.secondary).monospacedDigit().padding(.top, 10)
+                    Facts(details.facts).font(.system(size: 14)).foregroundStyle(Look.onBackdrop).monospacedDigit().padding(.top, 10)
                 }
                 if let ratings = details.ratings, ratings.scored {
                     BookRatingLine(ratings: ratings) { reviewing = BookReviewing(ratings: ratings, source: $0) }.padding(.top, 10)
@@ -309,12 +317,11 @@ struct BookHero: View {
     }
 }
 
-/// Get Ebook and Get Audiobook, or where each stands once asked for; "…" holds Choose a Copy… and the book's page.
+/// Get Ebook and Get Audiobook, or where each stands once asked for, and in Discover's hero the way to the book's page.
 /// A book in the library has Open in Library instead.
 struct BookGetButtons: View {
     let card: BookCard
     var open: ((BookCard) -> Void)?
-    var choose: (() -> Void)?
     @State private var gets = BookGets.shared
     @Environment(Store.self) private var store
 
@@ -324,15 +331,10 @@ struct BookGetButtons: View {
                 StatusCapsule(state: "In your library")
                 Button { store.pages.append(BookLink(id: library)) } label: { Label("Open in Library", systemImage: "books.vertical") }
                     .buttonStyle(GlassButton())
-            } else if ServerParts.shared.has("bookDownloads"), Reach.shared.isOnline {
+            } else if ServerParts.shared.has("bookDownloads") {
                 button(.ebook)
                 button(.audiobook)
-                if choose != nil || open != nil {
-                    MoreMenu {
-                        if let choose { Button("Choose a Copy…", systemImage: "list.bullet") { choose() } }
-                        if let open { Button("Show Details", systemImage: "info.circle") { open(card) } }
-                    }
-                }
+                if let open { Button("Details") { open(card) }.buttonStyle(GlassButton()) }
             }
         }
     }
@@ -351,9 +353,9 @@ struct BookGetButtons: View {
     }
 }
 
-/// A book not in the library: its cover on a blur of itself, what it is, Hardcover's score, Get Ebook and Get
-/// Audiobook, its description, Ratings & Reviews beside, and the other books of its series below. Choose a Copy lists
-/// Shelfmark's copies, as Books' search does.
+/// A book not in the library: its cover on a blur of itself, what it is, its description, Get Ebook and Get Audiobook,
+/// Ratings & Reviews beside, and the other books of its series below. Choose a Copy lists Shelfmark's copies, as Books'
+/// search does.
 struct BookToGetPage: View {
     let card: BookCard
     @Environment(Store.self) private var store
@@ -404,7 +406,7 @@ struct BookToGetPage: View {
                 }
             }
             if details == nil, let failure {
-                Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                Outcome(failure)
                     .padding(.horizontal, Look.page)
             }
         }
@@ -412,7 +414,7 @@ struct BookToGetPage: View {
         .overlay(alignment: .bottom) { QuickRequestBar() }
         .animation(Motion.appear, value: details?.description)
         .animation(Motion.appear, value: details == nil)
-        .animation(Motion.appear, value: Pictures.shared.images[card.picture ?? ""] != nil)
+        .animation(Motion.appear, value: Pictures.shared[card.picture ?? ""] != nil)
         .sheet(item: $reviewing) { BookReviewsSheet(title: card.title, reviewing: $0) }
         .sheet(item: $copies) { BookSheet(book: $0, owned: [], opening: .ebook) }
         .task(id: [store.reloads, gets.sent]) { await load() }
@@ -439,8 +441,8 @@ struct BookToGetPage: View {
                     subtitle(self.card.subtitle)
                     author(card)
                 }
-                // What the page's answer brings, in room kept from the first frame (the facts, the ratings and three
-                // lines of description), so the title, the cover and the buttons stay put as it comes.
+                // What the page's answer brings, in room kept from the first frame (the facts and three lines of
+                // description), so the title, the cover and the buttons stay put as it comes.
                 ZStack(alignment: .topLeading) {
                     VStack(alignment: .leading, spacing: 0) {
                         if !known {
@@ -448,7 +450,6 @@ struct BookToGetPage: View {
                             Text(" ").font(.system(size: 17, weight: .medium)).padding(.top, 10)
                         }
                         Text(" ").font(.system(size: 14)).padding(.top, 12)
-                        Text(" ").font(.system(size: 14, weight: .semibold)).frame(minHeight: 16).padding(.top, 10)
                         Text(" \n \n ").font(.system(size: 15)).padding(.top, 14)
                     }
                     .hidden()
@@ -459,10 +460,7 @@ struct BookToGetPage: View {
                                 author(card)
                             }
                             if !details.facts.isEmpty {
-                                Text(details.facts).font(.system(size: 14)).foregroundStyle(.secondary).monospacedDigit().padding(.top, 12)
-                            }
-                            if let ratings = details.ratings, ratings.scored {
-                                BookRatingLine(ratings: ratings) { reviewing = BookReviewing(ratings: ratings, source: $0) }.padding(.top, 10)
+                                Facts(details.facts).font(.system(size: 14)).foregroundStyle(Look.onBackdrop).monospacedDigit().padding(.top, 12)
                             }
                             if let description = details.description, !description.isEmpty {
                                 Overview(text: description, color: .primary.opacity(0.85), width: 560).padding(.top, 14)
@@ -472,13 +470,13 @@ struct BookToGetPage: View {
                     } else {
                         VStack(alignment: .leading, spacing: 0) {
                             if !known { author(card) }
-                            if failure == nil { PendingLines(widths: [200, 150, 560, 560, 360], tops: [12, 10, 14, 0, 0], line: 17) }
+                            if failure == nil { PendingLines(widths: [200, 560, 560, 360], tops: [12, 14, 0, 0], line: 17) }
                         }
                         .transition(.opacity)
                     }
                 }
-                BookGetButtons(card: card, choose: { Task { await choose() } }).padding(.top, 24)
-                if card.library == nil, ServerParts.shared.has("bookDownloads"), Reach.shared.isOnline {
+                BookGetButtons(card: card).padding(.top, 24)
+                if card.library == nil, ServerParts.shared.has("bookDownloads") {
                     HStack(spacing: 4) {
                         Text("Gets the best English copy.")
                         Button("Choose a Copy") { Task { await choose() } }
@@ -488,11 +486,10 @@ struct BookToGetPage: View {
                         if isFinding { ProgressView().controlSize(.mini) }
                     }
                     .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Look.onBackdrop)
                     .padding(.top, 12)
                     if let findFailure {
-                        Label(findFailure, systemImage: "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor)
+                        Outcome(findFailure)
                             .font(.system(size: 13))
                             .padding(.top, 6)
                     }
@@ -504,7 +501,7 @@ struct BookToGetPage: View {
 
     @ViewBuilder private func subtitle(_ subtitle: String?) -> some View {
         if let subtitle, !subtitle.isEmpty {
-            Text(subtitle).font(.system(size: 17)).foregroundStyle(.secondary).lineLimit(2).padding(.top, 4)
+            Text(subtitle).font(.system(size: 17)).foregroundStyle(Look.onBackdrop).lineLimit(2).padding(.top, 4)
         }
     }
 

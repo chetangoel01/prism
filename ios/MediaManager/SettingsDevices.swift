@@ -23,7 +23,7 @@ struct DeviceSettings: View {
             }
             Section {
                 if let failure, devices == nil {
-                    Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                    Outcome(failure)
                 } else if devices == nil {
                     ProgressView().frame(maxWidth: .infinity)
                 }
@@ -50,6 +50,11 @@ struct DeviceSettings: View {
                             Button("Remove…", systemImage: "minus.circle", role: .destructive) { removing = device }.disabled(isWorking)
                         }
                     }
+                    .confirmationDialog("Remove “\(device.name)”?", isPresented: $removing.holds(device), titleVisibility: .visible) {
+                        Button("Remove", role: .destructive) { remove(device) }
+                    } message: {
+                        Text("It can’t reach \(Helper.serverName) until it connects again and is allowed.")
+                    }
                 }
             } footer: {
                 Text("To add one, open Prism on it and connect, or make a code on a Mac in Settings → Devices.")
@@ -57,12 +62,6 @@ struct DeviceSettings: View {
         }
         .navigationTitle("Devices")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Remove “\(removing?.name ?? "")”?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                            titleVisibility: .visible, presenting: removing) { device in
-            Button("Remove", role: .destructive) { remove(device) }
-        } message: { _ in
-            Text("It can’t reach \(Helper.serverName) until it connects again and is allowed.")
-        }
         .refreshable { await store.pulled { await load() } }
         .task {
             // Requests to connect come with the downloads list; this page reads it as Home does.

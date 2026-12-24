@@ -26,16 +26,26 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Books' Discover pages on a stack: a top list, a genre, every genre, and on the iPad a book to get.
+    /// Books' Discover pages on a stack: a top list, a genre, every genre, and on the iPad a book to get, which the phone has
+    /// in a sheet.
     func bookPlaces() -> some View {
         navigationDestination(for: BookPlace.self) { place in
             switch place {
-            case .book(let card): PadBookToGet(card: card)
+            case .book(let card): BookToGetDestination(card: card)
             case .chart(let list): BookChartPage(summary: list)
             case .genre(let genre): BookGenrePage(genre: genre)
             case .genres(let genres): BookGenresPage(genres: genres)
             }
         }
+    }
+}
+
+private struct BookToGetDestination: View {
+    let card: BookCard
+    @Environment(Pad.self) private var pad: Pad?
+
+    var body: some View {
+        if pad != nil { PadBookToGet(card: card) } else { BookToGetPage(card: card) }
     }
 }
 
@@ -70,7 +80,7 @@ extension BookLibrary {
         guard again || browse == nil || readFor != sent || readAt.timeIntervalSinceNow < -fresh else { return }
         do {
             let found: BookBrowse = try await Helper.call("bookBrowse", timeout: 60)
-            withAnimation(browse == nil ? .smooth : nil) { browse = found }
+            withAnimation(browse == nil ? Motion.appear : nil) { browse = found }
             // The first screenful's pages, so a book opens filled in.
             Screens.shared.readAhead("bookDetails", "hardcover", (found.featured.map(\.card) + found.trending.prefix(6) + found.next.prefix(6)).map(\.hardcover))
             (failure, readAt, readFor) = (nil, .now, sent)
@@ -90,35 +100,82 @@ struct BookChoice: Identifiable {
     var id: String { book.provider + book.id }
 }
 
+/// Books' search in Discover: Shelfmark's, which looks for the words once the person presses Search.
+@Observable final class BookSearch {
+    var words = Preview.word("search") ?? "" {
+        didSet { if words.isEmpty { (results, searching, failure) = (nil, nil, nil) } }
+    }
+    private(set) var results: [BookResults.Book]?
+    private(set) var failure: String?
+    /// The words being looked for. Another search drops this one.
+    private(set) var searching: String?
+    /// The words the results are for.
+    private(set) var searched = ""
+
+    func run() async {
+        let wanted = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wanted.isEmpty else { return }
+        searching = wanted
+        do {
+            let found: BookResults = try await Helper.call("bookSearch", ["query": wanted], timeout: 60)
+            if searching == wanted { (results, searched, searching, failure) = (found.books, wanted, nil, nil) }
+        } catch {
+            if searching == wanted { (searching, failure) = (nil, error.localizedDescription) }
+        }
+    }
+}
+
+extension View {
+    /// The system's search field over Books, for the half on show: it narrows the library's covers as the person types, and
+    /// in Discover looks for any book. None in Discover on a server without Shelfmark.
+    func searchesBooks(_ shown: BooksScreen.Shown, library: Binding<String>, any search: BookSearch) -> some View {
+        modifier(SearchesBooks(shown: shown, library: library, search: search))
+    }
+}
+
+private struct SearchesBooks: ViewModifier {
+    let shown: BooksScreen.Shown
+    @Binding var library: String
+    @Bindable var search: BookSearch
+
+    func body(content: Content) -> some View {
+        if shown == .library || ServerParts.shared.has("bookDownloads") {
+            content
+                .searchable(text: shown == .library ? $library : $search.words,
+                            placement: shown == .library ? .shelf : .navigationBarDrawer(displayMode: .always),
+                            prompt: shown == .library ? "Search your books" : "Search every book")
+                .onSubmit(of: .search) { if shown == .discover { Task { await search.run() } } }
+        } else {
+            content
+        }
+    }
+}
+
 /// Books' Discover under the Library | Discover picker, on the iPhone and the iPad.
 struct BookDiscover: View {
     @Binding var position: ScrollPosition
+    let search: BookSearch
     @Environment(Store.self) private var store
     @Environment(Pad.self) private var pad: Pad?
     @Environment(\.openBook) private var openBook
     @State private var discovery = BookDiscovery.shared
     @State private var gets = BookGets.shared
-    @State private var query = Preview.word("search") ?? ""
-    @State private var results: [BookResults.Book]?
-    @State private var searchFailure: String?
-    @State private var isSearching = false
     @State private var chosen: BookChoice?
     @State private var listWidth: CGFloat = 0
     @State private var genreWidth: CGFloat = 0
     /// tests/phone-screens.py's words open a page once, not each time Discover comes back on show.
     @MainActor private static var openedForPreview = false
 
-    private var margin: CGFloat { pad == nil ? 16 : PadLook.page }
+    @Environment(\.pageMargin) private var pageMargin
+    private var margin: CGFloat { pad == nil ? pageMargin : PadLook.page }
 
     var body: some View {
         VStack(alignment: .leading, spacing: pad == nil ? 28 : PadLook.section) {
-            if ServerParts.shared.has("bookDownloads") { field }
-            if let problem = searchFailure ?? (discovery.browse != nil ? discovery.failure : nil) {
-                Label(problem, systemImage: "exclamationmark.triangle.fill")
-                    .symbolRenderingMode(.multicolor)
+            if let problem = search.failure ?? (discovery.browse != nil ? discovery.failure : nil) {
+                Outcome(problem)
                     .padding(.horizontal, margin)
             }
-            if let results {
+            if let results = search.results {
                 found(results)
             } else if let browse = discovery.browse {
                 rows(browse)
@@ -129,10 +186,8 @@ struct BookDiscover: View {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 300)
             }
         }
-        .opacity(isSearching ? 0.3 : 1)
-        .onChange(of: query) {
-            if query.isEmpty { (results, searchFailure) = (nil, nil) }
-        }
+        .opacity(search.searching == nil ? 1 : 0.3)
+        .overlay(alignment: .top) { if search.searching != nil { ProgressView().controlSize(.large).padding(.top, 80) } }
         .onChange(of: gets.sent) { Task { await discovery.load() } }
         .task {
             // Often while Shelfmark is getting something, for its progress.
@@ -142,38 +197,17 @@ struct BookDiscover: View {
                 try? await Task.sleep(for: .seconds(discovery.isBusy ? 15 : 60))
             }
         }
-        .task { if !query.isEmpty { await search() } }
+        .task { if search.results == nil, !search.words.isEmpty { await search.run() } }
         .sheet(item: $chosen) { BookCopiesSheet(book: $0.book, opening: $0.format) }
     }
 
-    /// Shelfmark's search: the field narrows nothing until the person presses Search.
-    private var field: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField("Search every book", text: $query)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-                .onSubmit { Task { await search() } }
-            if isSearching {
-                ProgressView()
-            } else if !query.isEmpty {
-                Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.plain)
-            }
-        }
-        .font(.body)
-        .padding(.horizontal, 14)
-        .frame(height: 44)
-        .background(Color(.tertiarySystemFill), in: .capsule)
-        .frame(maxWidth: pad == nil ? .infinity : 520)
-        .padding(.horizontal, margin)
-    }
-
     @ViewBuilder private func found(_ results: [BookResults.Book]) -> some View {
-        if results.isEmpty {
-            ContentUnavailableView.search(text: query)
+        let typed = search.words.trimmingCharacters(in: .whitespacesAndNewlines)
+        if results.isEmpty, typed == search.searched {
+            ContentUnavailableView.search(text: search.searched)
+        } else if results.isEmpty {
+            ContentUnavailableView("Search Every Book", systemImage: "magnifyingglass",
+                                   description: Text("Press Search to look for “\(typed)”."))
         } else {
             VStack(alignment: .leading, spacing: pad == nil ? 10 : 16) {
                 header("Results")
@@ -200,7 +234,8 @@ struct BookDiscover: View {
                 header("Your Requests")
                 Shelf(spacing: pad == nil ? 12 : 18, margin: margin) {
                     ForEach(browse.requests) { task in
-                        BookRequestRow(task: task, inLibrary: store.books?.has(task) == true)
+                        let owned = store.books?.has(task) == true
+                        BookRequestRow(task: task, inLibrary: owned).modifier(FailedBook(task: task, inLibrary: owned))
                     }
                 }
             }
@@ -208,11 +243,19 @@ struct BookDiscover: View {
         // Hardcover not answering leaves its rows empty, which the reply doesn't otherwise say.
         if browse.trending.isEmpty, browse.featured.isEmpty, ServerParts.shared.has("hardcover") {
             HStack(spacing: 12) {
-                Label("Hardcover isn’t answering.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                Outcome("Hardcover isn’t answering.")
                 Spacer(minLength: 0)
                 Button("Try Again") { Task { await discovery.load(again: true) } }
+                    .tint(pad == nil ? nil : .primary)
             }
             .padding(.horizontal, margin)
+        }
+        if NeedsHardcover.applies {
+            VStack(alignment: .leading, spacing: 8) { NeedsHardcover() }
+                .tint(pad == nil ? nil : .primary)     // The iPad's pages have no blue.
+                .font(.subheadline)
+                .frame(maxWidth: 560, alignment: .leading)
+                .padding(.horizontal, margin)
         }
         shelf("Trending on Hardcover", browse.trending) { ($0.count ?? 0) > 1 ? "\($0.count ?? 0) books" : "" }
         shelf("Next in Your Series", browse.next) { $0.number ?? "" }.id("next")
@@ -257,7 +300,7 @@ struct BookDiscover: View {
                 header(title)
                 Shelf(spacing: pad == nil ? 12 : 18, margin: margin) {
                     ForEach(books) { book in
-                        BookTile(book: book, tag: tag(book)).frame(width: pad == nil ? 128 : PadLook.poster)
+                        BookTile(book: book, tag: tag(book)).posterWidth(pad == nil ? 128 : PadLook.poster)
                     }
                 }
             }
@@ -275,20 +318,6 @@ struct BookDiscover: View {
     /// A result's copies, on the format the library doesn't have yet.
     private func open(_ book: BookResults.Book, owned: Set<BookFormat>) {
         chosen = BookChoice(book: book, format: owned.contains(.ebook) && !owned.contains(.audiobook) ? .audiobook : .ebook)
-    }
-
-    private func search() async {
-        let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !wanted.isEmpty, !isSearching else { return }
-        isSearching = true
-        defer { isSearching = false }
-        do {
-            let found: BookResults = try await Helper.call("bookSearch", ["query": wanted], timeout: 60)
-            if !query.isEmpty { results = found.books }
-            searchFailure = nil
-        } catch {
-            searchFailure = error.localizedDescription
-        }
     }
 
     /// tests/phone-screens.py: "book:446681" opens that book's page, "list:hugo" a top list, "genre:Fantasy" a genre,
@@ -327,20 +356,23 @@ struct GenreGrid: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .padding(.horizontal, pad == nil ? 16 : PadLook.page)
+        .pageMargins(pad: pad != nil)
     }
 }
 
 /// A book Shelfmark is getting, on a quiet card: its cover, its name, and its format with where it stands, with a bar
-/// while it downloads. Orange only for one that failed.
+/// while it downloads. Orange only for one that failed. Larger text makes it taller, every one in the row alike.
 struct BookRequestRow: View {
     let task: BookDownloads.Book
     let inLibrary: Bool
+    /// Its name, its state and the bar.
+    @ScaledMetric(relativeTo: .subheadline) private var words: CGFloat = 52
     @Environment(Pad.self) private var pad: Pad?
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         let format = BookFormat(rawValue: task.format ?? "") ?? .ebook
-        let failed = task.state == "error" || task.state == "cancelled"
+        let failed = task.didntFinish && !inLibrary
         HStack(spacing: 12) {
             Artwork(id: task.picture, title: task.title, symbol: format.symbol, radius: 4).frame(width: 40)
             VStack(alignment: .leading, spacing: 4) {
@@ -354,15 +386,15 @@ struct BookRequestRow: View {
                 }
                 .font(.footnote)
                 .monospacedDigit()
-                .foregroundStyle(failed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .foregroundStyle(failed ? AnyShapeStyle(Color.amber) : AnyShapeStyle(.secondary))
                 if task.state == "downloading", let progress = task.progress, progress > 0 {
-                    Progress(fraction: progress, tint: .accentColor).padding(.top, 3)
+                    Progress(fraction: progress, tint: .accentColor, name: "Downloaded").padding(.top, 3)
                 }
             }
             Spacer(minLength: 0)
         }
         .padding(12)
-        .frame(width: pad == nil ? 264 : 310, height: 76, alignment: .leading)
+        .frame(width: size.isAccessibilitySize ? 330 : pad == nil ? 264 : 310, height: max(24 + words, 76), alignment: .leading)
         .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 16, style: .continuous))
         .accessibilityElement(children: .combine)
     }
@@ -371,7 +403,7 @@ struct BookRequestRow: View {
     /// the format's symbol; "In your library".
     private func states(_ format: BookFormat) -> (String, String) {
         if inLibrary { return ("In your library", "In your library") }
-        let percent = (task.progress ?? 0).formatted(.percent.precision(.fractionLength(0)))
+        let percent = percentDone(task.progress ?? 0)
         let state = switch task.state {
         case "complete": "Adding to library"
         case "resolving", "locating": "Finding a copy"
@@ -391,8 +423,6 @@ struct BookTile: View {
     var subtitle: String?
     /// On the cover's corner: its number in its series, or how many books the series has.
     var tag = ""
-    /// One in a row (Tile's noteLines); two in a grid, where the line under one cover can wrap.
-    var noteLines = 1
     @Environment(\.openBook) private var openBook
     @Environment(Pad.self) private var pad: Pad?
     @State private var gets = BookGets.shared
@@ -400,10 +430,10 @@ struct BookTile: View {
 
     var body: some View {
         let asked = BookFormat.allCases.filter { gets.isAsked(book, $0) }
-        let canGet = book.library == nil && ServerParts.shared.has("bookDownloads") && Reach.shared.isOnline
+        let canGet = book.library == nil && ServerParts.shared.has("bookDownloads")
         Button { openBook(.book(book)) } label: {
             Tile(picture: book.picture, symbol: "book.closed", title: book.title, note: subtitle ?? book.scoreLine,
-                 badge: book.library != nil ? "checkmark" : asked.isEmpty ? nil : "clock", noteLines: noteLines)
+                 badge: book.library != nil ? "checkmark" : asked.isEmpty ? nil : "clock")
                 .overlay(alignment: .topLeading) {
                     if !tag.isEmpty {
                         Text(tag).font(.caption2.weight(.bold)).monospacedDigit()
@@ -416,15 +446,10 @@ struct BookTile: View {
         .buttonStyle(Pressable())
         .overlay(alignment: .topLeading) {
             if canGet, !asked.contains(.ebook), pad == nil || isHovered {
-                Button { gets.get(book, .ebook) } label: {
-                    Image(systemName: "plus").font(.subheadline.weight(.bold)).frame(width: 32, height: 32).contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .padding(6)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .aspectRatio(2.0 / 3, contentMode: .fit)
-                .accessibilityLabel("Get the ebook of \(book.title)")
+                AddButton(label: "Get the ebook of \(book.title)") { gets.get(book, .ebook) }
+                    .padding(6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .aspectRatio(2.0 / 3, contentMode: .fit)
                 .transition(.scale.combined(with: .opacity))
             }
         }
@@ -437,8 +462,8 @@ struct BookTile: View {
             }
         }
         .onHover { isHovered = $0 }
-        .animation(.smooth, value: asked)
-        .animation(.snappy(duration: 0.15), value: isHovered)
+        .animation(Motion.layout, value: asked)
+        .animation(Motion.hover, value: isHovered)
         .sensoryFeedback(.success, trigger: asked.contains(.ebook)) { _, now in now }
     }
 }
@@ -448,23 +473,23 @@ struct BookTile: View {
 struct BookGetButtons: View {
     let card: BookCard
     @Environment(\.openBook) private var openBook
+    @Environment(\.dynamicTypeSize) private var size
     @State private var gets = BookGets.shared
 
     var body: some View {
-        HStack(spacing: 12) {
+        // Side by side, or one above the other at the largest text sizes.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
             if card.library != nil {
                 status("In your library", symbol: "checkmark")
-                Button { openBook(.book(card)) } label: {
-                    Label("Open in Library", systemImage: "books.vertical").font(.headline).frame(maxWidth: .infinity, minHeight: 50)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
-            } else if ServerParts.shared.has("bookDownloads"), Reach.shared.isOnline {
+                Button { openBook(.book(card)) } label: { Label("Open in Library", systemImage: "books.vertical") }
+                    .buttonStyle(GlassButtonStyle())
+            } else if ServerParts.shared.has("bookDownloads") {
                 button(.ebook)
                 button(.audiobook)
             }
         }
-        .animation(.smooth, value: BookFormat.allCases.map { gets.isAsked(card, $0) })
+        .animation(Motion.layout, value: BookFormat.allCases.map { gets.isAsked(card, $0) })
     }
 
     @ViewBuilder private func button(_ format: BookFormat) -> some View {
@@ -472,17 +497,11 @@ struct BookGetButtons: View {
             let waiting = gets.isWaiting(card, format) || gets.isSending(card, format)
             status(waiting ? "Getting \(format.name)" : "\(format.name) Requested", symbol: waiting ? "ellipsis" : "clock")
         } else if format == .ebook {
-            Button { gets.get(card, format) } label: { Label("Ebook", systemImage: "plus") }
+            Button { gets.get(card, format) } label: { Label("Get Ebook", systemImage: "plus") }
                 .buttonStyle(MainButtonStyle())
-                .accessibilityLabel("Get Ebook")
         } else {
-            Button { gets.get(card, format) } label: {
-                Label("Audiobook", systemImage: format.symbol).font(.headline).frame(maxWidth: .infinity, minHeight: 50)
-                    .contentShape(.capsule)
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .accessibilityLabel("Get Audiobook")
+            Button { gets.get(card, format) } label: { Label("Get Audiobook", systemImage: format.symbol) }
+                .buttonStyle(GlassButtonStyle())
         }
     }
 
@@ -546,21 +565,21 @@ struct BookToGetPage: View {
                         }
                         VStack(spacing: 10) {
                             BookGetButtons(card: shown)
-                            if shown.library == nil, ServerParts.shared.has("bookDownloads"), Reach.shared.isOnline {
+                            if shown.library == nil, ServerParts.shared.has("bookDownloads") {
                                 ChooseACopy(copies: copies, card: shown)
                             }
                         }
                     }
                 }
                 if let description = details?.description, !description.isEmpty {
-                    BookDescription(text: description).padding(.horizontal)
+                    Overview(text: description).pageMargins()
                 }
                 if let ratings = details?.ratings {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Ratings & Reviews").font(.title3.bold())
                         BookRatingsCard(ratings: ratings, fill: BackgroundStyle().secondary, short: true) { reviewing = BookReviewing(ratings: ratings, source: $0) }
                     }
-                    .padding(.horizontal)
+                    .pageMargins()
                 }
                 if let books = details?.seriesBooks, books.count > 1, let series = shown.series {
                     VStack(alignment: .leading, spacing: 10) {
@@ -569,14 +588,14 @@ struct BookToGetPage: View {
                             ForEach(books) { book in
                                 BookTile(book: book, subtitle: BookRatings.showsHardcover ? book.score.map { "★ \($0.formatted(.number.precision(.fractionLength(1))))" } ?? "" : "",
                                          tag: book.number ?? "")
-                                    .frame(width: 112)
+                                    .posterWidth(112)
                             }
                         }
                     }
                 }
                 if details == nil {
                     Group {
-                        if let failure { Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor) }
+                        if let failure { Outcome(failure) }
                         else { ProgressView() }
                     }
                     .frame(maxWidth: .infinity)
@@ -591,7 +610,7 @@ struct BookToGetPage: View {
             }
         }
         .overlay(alignment: .bottom) { QuickRequestBar() }
-        .animation(.smooth, value: details?.description)
+        .animation(Motion.appear, value: details?.description)
         .sheet(item: $reviewing) { BookReviewsSheet(reviewing: $0) }
         .sheet(item: $copies.found) { BookCopiesSheet(book: $0, opening: .ebook) }
         .task { await load() }
@@ -650,7 +669,7 @@ struct ChooseACopy: View {
 
     var body: some View {
         VStack(alignment: onPicture ? .leading : .center, spacing: 6) {
-            HStack(spacing: 4) {
+            Flow(spacing: 4, lineSpacing: 2, alignment: onPicture ? .leading : .center) {
                 Text("Gets the best English copy.").foregroundStyle(.secondary)
                 Button("Choose a Copy") { Task { await copies.find(card) } }
                     .buttonStyle(.plain)
@@ -660,7 +679,7 @@ struct ChooseACopy: View {
                 if copies.isFinding { ProgressView().controlSize(.mini) }
             }
             if let failure = copies.failure {
-                Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                Outcome(failure)
                     .multilineTextAlignment(onPicture ? .leading : .center)
             }
         }
@@ -700,7 +719,7 @@ struct BookCopiesSheet: View {
                         Artwork(id: book.picture, title: book.title, symbol: format.symbol, radius: 6).frame(width: 56)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(book.title).font(.headline).lineLimit(3)
-                            if !book.byline.isEmpty { Text(book.byline).font(.subheadline).foregroundStyle(.secondary) }
+                            if !book.byline.isEmpty { Facts(book.byline).font(.subheadline).foregroundStyle(.secondary) }
                         }
                     }
                     .listRowBackground(Color.clear)
@@ -737,9 +756,7 @@ struct BookCopiesSheet: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if added.contains(format) || sendFailure != nil {
-                    Label(added.contains(format) ? "Added" : sendFailure ?? "",
-                          systemImage: added.contains(format) ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.multicolor)
+                    Outcome(added.contains(format) ? "Added" : sendFailure ?? "", isDone: added.contains(format))
                         .font(.subheadline.weight(.medium))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
@@ -749,8 +766,8 @@ struct BookCopiesSheet: View {
                 }
             }
         }
-        .animation(.smooth, value: added)
-        .animation(.smooth, value: sendFailure)
+        .animation(Motion.appear, value: added)
+        .animation(Motion.appear, value: sendFailure)
         .interactiveDismissDisabled(isSending)
         .task(id: format) { await load(format) }
     }
@@ -770,7 +787,7 @@ struct BookCopiesSheet: View {
                 }
             }
         } else if let failure = failures[format] {
-            Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+            Outcome(failure)
         } else {
             VStack(spacing: 10) {
                 ProgressView()
@@ -907,7 +924,7 @@ struct BookGenresPage: View {
             }
             .padding(.vertical, pad == nil ? 8 : 16)
         }
-        .navigationTitle("All Genres")
+        .navigationTitle(pad == nil ? "All Genres" : "")     // The iPad's page says it itself.
         .navigationBarTitleDisplayMode(pad == nil ? .large : .inline)
         .serverItem()
     }
@@ -930,7 +947,7 @@ private struct BookGridPage: View {
                     Text(title).font(pad == nil ? .title2.bold() : .largeTitle.bold()).accessibilityAddTraits(.isHeader)
                     if !detail.isEmpty { Text(detail).font(pad == nil ? .subheadline : .title3).foregroundStyle(.secondary).monospacedDigit() }
                 }
-                .padding(.horizontal, pad == nil ? 16 : PadLook.page)
+                .pageMargins(pad: pad != nil)
                 if let books {
                     if pad == nil {
                         PosterGrid { tiles(books) }
@@ -941,9 +958,10 @@ private struct BookGridPage: View {
                 }
             }
             .padding(.vertical, pad == nil ? 8 : 16)
+            .fillsPage()
         }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        // Not on the iPad: a name in its bar takes a row of its own under the tabs.
+        .nameInBar(pad == nil ? title : "", after: 40)
         .serverItem()
         .overlay {
             if books == nil {
@@ -961,6 +979,6 @@ private struct BookGridPage: View {
     }
 
     private func tiles(_ books: [BookCard]) -> some View {
-        ForEach(books) { book in BookTile(book: book, subtitle: subtitle(book), noteLines: 2) }
+        ForEach(books) { book in BookTile(book: book, subtitle: subtitle(book)) }
     }
 }

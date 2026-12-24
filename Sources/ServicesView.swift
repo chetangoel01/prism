@@ -81,7 +81,7 @@ struct ServiceSections: View {
             if let status {
                 Section("Services") {
                     summary(status)
-                    if let failure, store.server == .answering { Warning(text: failure) }
+                    if let failure, store.serverNow == .answering { Outcome(failure) }
                     ForEach(status.services) { row($0, docker: status.docker).id($0.id) }
                 }
                 Section("Indexers") {
@@ -89,12 +89,12 @@ struct ServiceSections: View {
                         ForEach(indexers) { indexer($0) }
                         if indexers.isEmpty { Text("No indexers").foregroundStyle(.secondary) }
                     } else {
-                        Warning(text: "Prowlarr isn’t answering.")
+                        Outcome("Prowlarr isn’t answering.")
                     }
                 }
             } else {
                 Section("Services") {
-                    if let failure { Warning(text: failure) } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
+                    if let failure { Outcome(failure) } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
                 }
             }
         }
@@ -284,13 +284,5 @@ struct ServiceSections: View {
             }
             isSending = false
         }
-    }
-}
-
-private struct Warning: View {
-    let text: String
-
-    var body: some View {
-        Label(text, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
     }
 }

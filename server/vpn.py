@@ -174,21 +174,23 @@ class Tunnel:
             pass
 
     def reset_saved_bind(self):
-        """While qbittorrent-nox isn't running, its saved bind set to nowhere, once each time it stops."""
+        """While qbittorrent-nox isn't running, its saved bind set to nowhere, once each time it stops. False while it
+        isn't running and that hasn't worked: started now, it would start on the bind it saved."""
         if run(PGREP, '-x', 'qbittorrent-nox').returncode == 0:
             self.reset = False
-            return
+            return True
         if self.reset:
-            return
+            return True
         try:
             done = subprocess.run(['/usr/bin/python3', '-I', '-c', RESET, self.ini], capture_output=True, text=True,
                                   timeout=10, env=ENVIRONMENT, user=self.owner.st_uid, group=self.owner.st_gid,
                                   extra_groups=[])     # None of root's groups either.
         except subprocess.TimeoutExpired:
-            return
+            return False
         self.reset = done.returncode == 0
         if 'reset' in done.stdout:
             log('qBittorrent isn’t running: its saved bind is set to nowhere')
+        return self.reset
 
     def stop_leftover(self):
         """The wireguard-go of an earlier run that was killed before it could stop it. Its utun would hold the tunnel's
@@ -208,6 +210,9 @@ class Tunnel:
         """A new tunnel: wireguard-go on a new utun, the config, the address, and the default route scoped to it."""
         self.stop()
         self.started = self.last_start = time.time()
+        if not self.reset_saved_bind():     # wireguard-go makes the folder qBittorrent's LaunchAgent waits for.
+            log('qBittorrent’s saved bind couldn’t be set to nowhere: the tunnel waits.')
+            return
         self.address, self.lines = read_config()
         if not self.address:
             return

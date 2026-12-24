@@ -94,6 +94,8 @@ nonisolated struct Playable: Hashable {
 nonisolated struct Viewing: Codable, Hashable {
     let position: Double
     let played: Bool
+    /// When it was last played. Nil when it never was, and from a helper older than Dec 23.
+    var last: Double?
 }
 
 /// The helper's `episodes` reply: what Jellyfin has of one show, in order, and the one to play next.
@@ -112,6 +114,10 @@ nonisolated struct Episodes: Codable {
     let next: String?
     /// Jellyfin's ID for the show, under which its audio language is remembered.
     let show: String?
+    /// When one of them was last played, and whether the show was taken off Continue Watching and not played since. Nil
+    /// from a helper older than Dec 23.
+    var last: Double?
+    var left: Bool?
 }
 
 /// Plays one title at a time in the player window, and tells the server where the person is: once a minute, when a
@@ -132,7 +138,9 @@ nonisolated struct Episodes: Codable {
             switch self {
             case .automatic: "Automatic"
             case .original: "Original"
-            default: "\(rawValue / 1_000_000) Mbps"
+            case .high: "High, 20 Mbps"
+            case .medium: "Medium, 8 Mbps"
+            case .low: "Low, 3 Mbps"
             }
         }
     }
@@ -192,7 +200,6 @@ nonisolated struct Episodes: Codable {
     private(set) var sleep: Sleep?
     private(set) var sleepMinutesLeft: Int?
     @ObservationIgnored private var sleepLeft = 0.0
-    @ObservationIgnored private var sleepChapter: Int?
     /// A book's speed, kept between books, as Apple's Books keeps it, on every device (Settings' Books). A movie starts
     /// at 1×. Only the speeds the menu offers are kept.
     @ObservationIgnored private var bookSpeed: Float {
@@ -220,12 +227,10 @@ nonisolated struct Episodes: Codable {
     /// Whether the server still has the session open, so it is told once that it stopped.
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var startedAt = 0.0
-    /// When Automatic last switched: a better stream comes at most every `stepUpAfter`, as each switch restarts the picture.
-    @ObservationIgnored private var switchedAt = Date.distantPast
+    /// Automatic's rule for this title, which knows when it last changed the stream.
+    @ObservationIgnored private var automatic = AutomaticQuality()
     /// When the server was last told the link's speed (`link`), which it keeps for this network away.
     @ObservationIgnored private var linkTold = Date.distantPast
-    /// Whether the last reading said a better stream would fit: a step up waits for two in a row.
-    @ObservationIgnored private var wasBetter = false
     /// What the stream was asked for: its most bits a second (0 for the original), and the subtitles burned in (-1 for none).
     @ObservationIgnored private var cap = 0
     @ObservationIgnored private var burn = -1
@@ -245,6 +250,8 @@ nonisolated struct Episodes: Codable {
     @ObservationIgnored private var subtitlesPicked = false
     @ObservationIgnored private var listened = 0.0
     @ObservationIgnored private var lastTick: Date?
+    /// Where it was then.
+    @ObservationIgnored private var lastTime = 0.0
     @ObservationIgnored private var watchers: [Task<Void, Never>] = []
     @ObservationIgnored private var switching: Task<Bool, Never>?
 
@@ -284,7 +291,7 @@ nonisolated struct Episodes: Codable {
         // Automatic leaves the start to the server (-1): the original at home, 12 Mbps away, less on a network it knows
         // is slower. From there it follows what the stream fetches.
         cap = quality == .automatic ? -1 : quality.rawValue
-        (switchedAt, wasBetter, linkTold) = (.distantPast, false, .distantPast)
+        (automatic, linkTold) = (AutomaticQuality(), .distantPast)
         do {
             // A downloaded title plays from this Mac, even while the server answers.
             let reply: Playback = if let kept = Downloaded.shared.title(for: playable) {
@@ -359,6 +366,9 @@ nonisolated struct Episodes: Codable {
     /// How many times the server has been told where the person stopped: then the screens that
     /// show their place read it again.
     private(set) var reported = 0
+
+    /// The person changed their place without playing: marked something as watched, or took it off Continue Watching.
+    func placeChanged() { reported += 1 }
 
     /// A book's cover from the moment it is asked for, so its window never shows the black of a movie first: the
     /// library's, which the audiobook's own item can lack when the ebook brought the cover.
@@ -679,7 +689,6 @@ nonisolated struct Episodes: Codable {
         self.sleep = sleep
         player.volume = 1
         if case .minutes(let minutes) = sleep { sleepLeft = Double(minutes) * 60 }
-        sleepChapter = sleep == .chapterEnd ? chapter : nil
         sleepMinutesLeft = if case .minutes(let minutes) = sleep { minutes } else { nil }
     }
 
@@ -699,7 +708,7 @@ nonisolated struct Episodes: Codable {
         self.quality = quality
         guard playback?.isBook == false, playback?.isKept == false else { return }
         if quality == .automatic {
-            switchedAt = .distantPast
+            automatic = AutomaticQuality()
             if let item = player.currentItem { measure(item) }
         } else if quality.rawValue != cap {
             await switchStream(cap: quality.rawValue)
@@ -762,7 +771,7 @@ nonisolated struct Episodes: Codable {
         if artwork == nil, let picture = playback.picture ?? playing?.picture {
             Task {
                 await Pictures.shared.load(picture)
-                guard self.playback?.session == playback.session, let image = Pictures.shared.images[picture] else { return }
+                guard self.playback?.session == playback.session, let image = Pictures.shared[picture] else { return }
                 artwork = Self.artwork(image)
                 publish()
             }
@@ -793,10 +802,12 @@ nonisolated struct Episodes: Codable {
                 for await _ in stalled { self?.measure(item) }
             },
             Task { [weak self] in
-                // Every few seconds at first, so a stream the link can't carry is swapped before it stalls; then twice a
-                // minute, so a slow spell doesn't keep the rest of the movie at its quality.
+                // Every few seconds at first and while the picture waits for more, so a stream the link can't carry is
+                // swapped before it stalls or soon after; else twice a minute, so a slow spell doesn't keep the rest of
+                // the movie at its quality.
                 for reading in 0... {
-                    try? await Task.sleep(for: .seconds(reading < 10 ? 3 : 30))
+                    let waits = self?.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                    try? await Task.sleep(for: .seconds(reading < 10 || waits ? 3 : 30))
                     guard let self, !Task.isCancelled else { return }
                     measure(item)
                 }
@@ -851,64 +862,37 @@ nonisolated struct Episodes: Codable {
         }
     }
 
-    /// The link's speed, from what the stream has fetched, and the stream that suits it: the original when the link
-    /// carries it with a fifth to spare, else one at 70% of the link's speed, up to 12 Mbps. A stream the link can't
-    /// carry is swapped before what it has fetched runs out; a better one only when it is much better, and at most
-    /// every 10 seconds. Away, the speed goes to the server too, every two minutes at most, for the next start there.
-    /// (A new stream reads slow for its first seconds, while Jellyfin starts it, so stepping down waits for the link
-    /// to fall below the stream itself: a new stream can't be stepped straight back down.)
+    /// Swaps the stream for one that suits the link, with Quality on Automatic (AutomaticQuality): not while paused, as a
+    /// new stream starts by playing. Away, the link's speed goes to the server too, every two minutes at most, for the
+    /// next start there.
     private func measure(_ item: AVPlayerItem) {
         Task {
-            // Only once a few megabytes have come: before that, the reading is the playlist's, which is tiny.
-            // Apple's reading follows a change in the link within a minute (from 3 to 26 Mbps, measured Dec 5).
-            guard quality == .automatic, let event = await item.accessLog?.events.last, event.numberOfBytesTransferred > 4_000_000,
-                  item === player.currentItem, switching == nil, let playback, let bitrate = playback.bitrate,
-                  let full = playback.sourceBitrate, full > 0, event.observedBitrate > 0 else { return }
-            let speed = event.observedBitrate
+            guard quality == .automatic, let link = await AutomaticQuality.Link(of: item), item === player.currentItem,
+                  switching == nil, !isPaused, let playback, let bitrate = playback.bitrate,
+                  let full = playback.sourceBitrate, full > 0 else { return }
             if playback.network == "away", Date.now.timeIntervalSince(linkTold) > 120 {
                 linkTold = .now
-                Task { let _: Nothing? = try? await Helper.call("link", ["speed": min(speed, 10_000_000_000)]) }
+                Task { let _: Nothing? = try? await Helper.call("link", ["speed": min(link.speed, 10_000_000_000)]) }
             }
-            let fits = Double(full) * 1.2 < speed
-            let target = fits ? 0 : Self.cap(speed)
-            // A dip the stream has enough fetched to ride out isn't worth restarting the picture for.
-            let now = item.currentTime()
-            let ahead = item.loadedTimeRanges.map(\.timeRangeValue).first { $0.containsTime(now) }
-                .map { CMTimeGetSeconds(CMTimeRangeGetEnd($0)) - CMTimeGetSeconds(now) } ?? 0
-            let tooSlow = Double(bitrate) > speed && ahead < 30
-            // A step up needs two readings in a row to say so, as the link has bursts.
-            let better = bitrate < full && (fits || target > bitrate * 3 / 2)
-            let stepUp = better && wasBetter && Date.now.timeIntervalSince(switchedAt) > Self.stepUpAfter
-            wasBetter = better
-            guard tooSlow || stepUp, target != cap else { return }
-            (switchedAt, wasBetter) = (.now, false)
-            await switchStream(cap: target)
+            if let target = automatic.step(link, bitrate: bitrate, full: full, cap: cap) { await switchStream(cap: target, byItself: true) }
         }
     }
 
-    /// Bits a second to ask for: under the link's speed, which varies, and no more than the server's own HEVC needs to
-    /// look as the original does (12 Mbps, picked from side-by-side pictures, Dec 11). 0 asks for the original.
-    private static func cap(_ speed: Double) -> Int {
-        speed > 0 ? Int(min(max(speed * 0.7, 1_000_000), Double(awayCap))) : 0
-    }
-    private static let awayCap = 12_000_000
-    /// Seconds after a switch before a better stream: two readings in a row must say so as well.
-    private static let stepUpAfter = 10.0
-
     /// The same title from where the person is, in a stream that carries at most this many bits a second, with the
     /// subtitles asked for burned in. The first carries on if this fails.
+    /// `byItself`, one paused while the server was getting the new stream stays paused.
     @discardableResult
-    private func switchStream(cap: Int) async -> Bool {
+    private func switchStream(cap: Int, byItself: Bool = false) async -> Bool {
         // One at a time: a remembered audio and the automatic quality can both switch in the first seconds, and the
         // second would otherwise find the first's session gone and fail.
         while let running = switching { _ = await running.value }
-        let task = Task { await switchOnce(cap: cap) }
+        let task = Task { await switchOnce(cap: cap, byItself: byItself) }
         switching = task
         defer { if switching == task { switching = nil } }
         return await task.value
     }
 
-    private func switchOnce(cap: Int) async -> Bool {
+    private func switchOnce(cap: Int, byItself: Bool) async -> Bool {
         guard let old = playback, !old.isKept, let playing else { return false }
         let was = self.cap
         self.cap = cap
@@ -920,8 +904,9 @@ nonisolated struct Episodes: Codable {
             send(reply, position: reply.position, done: true)
             return false
         }
-        let at = position
+        let at = position, wasPaused = player.timeControlStatus == .paused
         begin(reply, at: at)     // Subtitles stay: their file is the title's, not the stream's.
+        if byItself, wasPaused { player.pause() }
         // Jellyfin stops the first stream's encoding, then hears the second is playing: it keeps one title playing
         // per Mac, so the other order would leave it showing nothing.
         await send(old, position: at, done: true).value
@@ -1100,7 +1085,8 @@ nonisolated struct Episodes: Codable {
     }
 
     private func tick(_ time: Double) {
-        let heard = lastTick.map { player.rate > 0 ? min(Date.now.timeIntervalSince($0), 1) : 0 } ?? 0
+        let since = lastTick.map { player.rate > 0 ? Date.now.timeIntervalSince($0) : 0 } ?? 0
+        let heard = min(since, 1)
         listened += heard
         lastTick = .now
         if case .minutes = sleep {
@@ -1114,6 +1100,9 @@ nonisolated struct Episodes: Codable {
             }
         }
         guard time.isFinite else { return }
+        // Whether it got here by playing on, and not by a skip or a chapter picked.
+        let playedOn = player.rate > 0 && time >= lastTime && time - lastTime <= since * Double(player.rate) + 2
+        lastTime = time
         let subtitleTime = time - subtitleDelay
         let line = cues.filter { $0.start <= subtitleTime && subtitleTime < $0.end }.map(\.text).joined(separator: "\n")
         if line != self.line { self.line = line }
@@ -1136,9 +1125,9 @@ nonisolated struct Episodes: Codable {
         }
         let chapter = playback?.chapters.lastIndex { $0.start <= time + 0.5 }
         if chapter != self.chapter {
-            // The chapter the sleep timer waited for has ended: the next starts from its
-            // beginning when the person comes back.
-            if sleep == .chapterEnd, let sleepChapter, let chapter, chapter == sleepChapter + 1, let playback {
+            // The sleep timer waits for the end of the chapter that is playing, whichever that has become since it was
+            // set. The next starts from its beginning when the person comes back.
+            if sleep == .chapterEnd, playedOn, let chapter, let playback {
                 player.pause()
                 seek(to: playback.chapters[chapter].start)
                 setSleep(nil)
@@ -1168,87 +1157,34 @@ struct PlayerWindow: View {
         Group {
             if let failure = player.failure {
                 ContentUnavailableView {
-                    Label("Didn’t Play", systemImage: "exclamationmark.triangle")
+                    Label("Couldn’t Play This", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(failure)
                 } actions: {
                     Button("Try Again") { Task { await player.retry() } }
                 }
+                .frame(minWidth: 480, minHeight: 300)
             } else if let cover = player.bookCover {
-                BookPlayer(picture: cover, playback: playback)
+                // As short as its controls allow: they set the least height themselves.
+                BookPlayer(picture: cover, playback: playback).frame(minWidth: 480)
             } else {
                 PlayerSurface()
                     .background(.black)
+                    .background { HoldsShape(picture: player.pictureSize) }
+                    .frame(minWidth: 480, minHeight: 300)
             }
         }
-        .frame(minWidth: 480, minHeight: 300)
+        // A film's window is dark in light mode too, its bar with it, as Apple's own. A book's follows the Mac's look, which
+        // the reader keeps. It is always told which, as a window that was told to be dark stays dark when told nothing.
+        .preferredColorScheme(player.bookCover == nil || Reader.shared.macIsDark ? .dark : .light)
         .navigationTitle(playback?.title ?? player.libraryBook?.title ?? "")
         .navigationSubtitle(playback?.subtitle ?? player.libraryBook?.author ?? "")
         .toolbar {
-            if let playback, !playback.chapters.isEmpty {
+            ForEach(PlayerMenu.menus(for: playback), id: \.self) { menu in
                 Menu {
-                    Picker("Chapters", selection: Binding(get: { player.chapter }, set: { index in
-                        if let index { player.seek(to: playback.chapters[index].start) }
-                    })) {
-                        ForEach(Array(playback.chapters.enumerated()), id: \.offset) { index, chapter in
-                            Text(chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title).tag(Optional(index))
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
+                    PlayerChoices(menu: menu)
                 } label: {
-                    Label("Chapters", systemImage: "list.bullet")
-                }
-            }
-            if let playback, playback.audio.count > 1 {
-                Menu {
-                    Picker("Audio", selection: Binding(get: { playback.audioIndex }, set: { index in
-                        if let audio = playback.audio.first(where: { $0.index == index }) { Task { await player.choose(audio) } }
-                    })) {
-                        ForEach(playback.audio, id: \.self) { Text($0.title).tag(Optional($0.index)) }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } label: {
-                    if player.isLoadingAudio {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("Audio", systemImage: "waveform")
-                    }
-                }
-            }
-            if let playback, !playback.subtitles.isEmpty {
-                Menu {
-                    Picker("Subtitles", selection: Binding(get: { player.subtitles }, set: { choice in
-                        Task { await player.pick(choice) }
-                    })) {
-                        Text("Off").tag(Playback.Subtitles?.none)
-                        ForEach(playback.subtitles, id: \.self) { Text($0.title).tag(Optional($0)) }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                    if player.subtitles?.burnIn == false {
-                        Divider()
-                        // macOS's own caption styles, the ones in System Settings → Accessibility → Captions.
-                        Picker("Style", selection: Binding(get: { CaptionStyle.shared.active }, set: { CaptionStyle.shared.active = $0 })) {
-                            ForEach(CaptionStyle.shared.profiles, id: \.id) { Text($0.name).tag($0.id) }
-                        }
-                        Menu("Timing") {
-                            Button("Earlier") { player.moveSubtitles(later: false) }
-                            Button("Later") { player.moveSubtitles(later: true) }
-                            Divider()
-                            Button("On Time") { player.moveSubtitles(later: nil) }.disabled(player.subtitleDelay == 0)
-                        }
-                        if player.subtitleDelay != 0 {
-                            Text("\(abs(player.subtitleDelay).formatted()) s \(player.subtitleDelay > 0 ? "later" : "earlier")")
-                        }
-                    }
-                } label: {
-                    if player.isLoadingSubtitles {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("Subtitles", systemImage: "captions.bubble")
-                    }
+                    PlayerMenuLabel(menu: menu)
                 }
             }
             if let book = readsAlong, let ebook = book.ebook {
@@ -1277,19 +1213,6 @@ struct PlayerWindow: View {
                     Label("Sleep Timer", systemImage: player.sleep == nil ? "moon.zzz" : "moon.zzz.fill")
                 }
             }
-            if let playback, !playback.isBook, !playback.isKept {
-                Menu {
-                    Picker("Quality", selection: Binding(get: { player.quality }, set: { quality in
-                        Task { await player.choose(quality) }
-                    })) {
-                        ForEach(Player.Quality.allCases) { Text($0 == .automatic ? player.automaticName : $0.name).tag($0) }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } label: {
-                    Label("Quality", systemImage: "dial.medium")
-                }
-            }
         }
         .onAppear { Dock.update() }
         .task(id: playback?.id) {
@@ -1304,9 +1227,128 @@ struct PlayerWindow: View {
     }
 }
 
+/// What there is to choose while something plays, each in a menu of its own: in the window's toolbar, and in the same corner
+/// of the picture in full screen, where the toolbar doesn't come along.
+private enum PlayerMenu: String, CaseIterable {
+    case chapters = "Chapters", audio = "Audio", subtitles = "Subtitles", quality = "Quality"
+
+    var symbol: String {
+        switch self {
+        case .chapters: "list.bullet"
+        case .audio: "waveform"
+        case .subtitles: "captions.bubble"
+        case .quality: "dial.medium"
+        }
+    }
+
+    /// Those with something in them.
+    static func menus(for playback: Playback?) -> [PlayerMenu] {
+        guard let playback else { return [] }
+        return allCases.filter { menu in
+            switch menu {
+            case .chapters: !playback.chapters.isEmpty
+            case .audio: playback.audio.count > 1
+            case .subtitles: !playback.subtitles.isEmpty
+            case .quality: !playback.isBook && !playback.isKept
+            }
+        }
+    }
+}
+
+private struct PlayerMenuLabel: View {
+    let menu: PlayerMenu
+    private var player: Player { .shared }
+
+    var body: some View {
+        if menu == .audio && player.isLoadingAudio || menu == .subtitles && player.isLoadingSubtitles {
+            ProgressView().controlSize(.small)
+        } else {
+            Label(menu.rawValue, systemImage: menu.symbol)
+        }
+    }
+}
+
+/// What is in one of them.
+private struct PlayerChoices: View {
+    let menu: PlayerMenu
+    private var player: Player { .shared }
+
+    var body: some View {
+        if let playback = player.playback {
+            switch menu {
+            case .chapters: chapters(playback)
+            case .audio: audio(playback)
+            case .subtitles: subtitles(playback)
+            case .quality: quality
+            }
+        }
+    }
+
+    private func chapters(_ playback: Playback) -> some View {
+        Picker("Chapters", selection: Binding(get: { player.chapter }, set: { index in
+            if let index { player.seek(to: playback.chapters[index].start) }
+        })) {
+            ForEach(Array(playback.chapters.enumerated()), id: \.offset) { index, chapter in
+                Text(chapter.title.isEmpty ? "Chapter \(index + 1)" : chapter.title).tag(Optional(index))
+            }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+    }
+
+    private func audio(_ playback: Playback) -> some View {
+        Picker("Audio", selection: Binding(get: { playback.audioIndex }, set: { index in
+            if let audio = playback.audio.first(where: { $0.index == index }) { Task { await player.choose(audio) } }
+        })) {
+            ForEach(playback.audio, id: \.self) { Text($0.title).tag(Optional($0.index)) }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+    }
+
+    @ViewBuilder private func subtitles(_ playback: Playback) -> some View {
+        Picker("Subtitles", selection: Binding(get: { player.subtitles }, set: { choice in
+            Task { await player.pick(choice) }
+        })) {
+            Text("Off").tag(Playback.Subtitles?.none)
+            ForEach(playback.subtitles, id: \.self) { Text($0.title).tag(Optional($0)) }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+        if player.subtitles?.burnIn == false {
+            Divider()
+            // macOS's own caption styles, the ones in System Settings → Accessibility → Captions.
+            Picker("Style", selection: Binding(get: { CaptionStyle.shared.active }, set: { CaptionStyle.shared.active = $0 })) {
+                ForEach(CaptionStyle.shared.profiles, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            Menu("Timing") {
+                Button("Earlier") { player.moveSubtitles(later: false) }
+                Button("Later") { player.moveSubtitles(later: true) }
+                Divider()
+                Button("On Time") { player.moveSubtitles(later: nil) }.disabled(player.subtitleDelay == 0)
+            }
+            if player.subtitleDelay != 0 {
+                Text("\(abs(player.subtitleDelay).formatted()) s \(player.subtitleDelay > 0 ? "later" : "earlier")")
+            }
+        }
+    }
+
+    private var quality: some View {
+        Picker("Quality", selection: Binding(get: { player.quality }, set: { quality in
+            Task { await player.choose(quality) }
+        })) {
+            ForEach(Player.Quality.allCases) { Text($0 == .automatic ? player.automaticName : $0.name).tag($0) }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+    }
+}
+
 /// Apple's player view, with the subtitle line drawn over the picture and under the controls. Picture in
 /// Picture is off: the line can't follow the picture there.
-struct PlayerSurface: NSViewRepresentable {
+private struct PlayerSurface: NSViewRepresentable {
+    func makeCoordinator() -> FullScreen { FullScreen() }
+
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
         view.player = Player.shared.player
@@ -1314,6 +1356,7 @@ struct PlayerSurface: NSViewRepresentable {
         view.allowsPictureInPicturePlayback = false
         view.updatesNowPlayingInfoCenter = false     // The player says it itself, with the title and poster.
         view.showsFullScreenToggleButton = true
+        view.delegate = context.coordinator
         if let overlay = view.contentOverlayView {
             let line = PassThrough(rootView: SubtitleLine())
             // Inside the player's view: over it, SwiftUI's own overlay doesn't show.
@@ -1324,7 +1367,9 @@ struct PlayerSurface: NSViewRepresentable {
             // Its own size only, so clicks beside it reach the player. Inside the player's view, it stays in full screen.
             let card = NSHostingView(rootView: UpNextCard())
             card.sizingOptions = .intrinsicContentSize
-            for part in [starting, line, scrub, card] as [NSView] {
+            let menus = Corner(rootView: FullScreenMenus(screen: context.coordinator))
+            menus.sizingOptions = .intrinsicContentSize
+            for part in [starting, line, scrub, card, menus] as [NSView] {
                 part.translatesAutoresizingMaskIntoConstraints = false
                 overlay.addSubview(part)
             }
@@ -1336,6 +1381,9 @@ struct PlayerSurface: NSViewRepresentable {
             ] } + [
                 card.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -28),
                 card.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -96),
+                menus.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -28),
+                // Clear of the menu bar and the title bar, which come down over the picture with the pointer at the top.
+                menus.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 76),
             ])
         }
         return view
@@ -1343,9 +1391,16 @@ struct PlayerSurface: NSViewRepresentable {
 
     func updateNSView(_ view: AVPlayerView, context: Context) {}
 
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: FullScreen) { coordinator.leave() }
+
     /// Lets clicks and hovering reach the player's controls.
     private final class PassThrough<Content: View>: NSHostingView<Content> {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    /// Takes clicks only while its menus show.
+    private final class Corner: NSHostingView<FullScreenMenus> {
+        override func hitTest(_ point: NSPoint) -> NSView? { rootView.screen.showsMenus ? super.hitTest(point) : nil }
     }
 
     /// A spinner while a title starts, as the Apple TV app shows, where the black would otherwise say nothing.
@@ -1359,56 +1414,198 @@ struct PlayerSurface: NSViewRepresentable {
     }
 }
 
+/// Holds the player's window to the picture's own shape, so no black shows beside it: once the picture's size is known,
+/// and each time the window has been resized. Under the title bar, that isn't a ratio of the window's own, so while it is
+/// dragged it keeps the one it had, which is near enough, and settles on the right one when it is let go.
+private struct HoldsShape: NSViewRepresentable {
+    /// Zero until it is known.
+    let picture: CGSize
+
+    func makeNSView(context: Context) -> Holder { Holder() }
+
+    func updateNSView(_ view: Holder, context: Context) {
+        // Another stream of the same title comes in another size, and the next episode usually in the same shape: neither
+        // moves a window the person has put somewhere.
+        let ratio = picture.height > 0 ? picture.width / picture.height : 0
+        guard ratio > 0, abs(ratio - view.ratio) > 0.01 else { return }
+        view.ratio = ratio
+        Task { view.fit() }     // Not while SwiftUI lays the window out.
+    }
+
+    final class Holder: NSView {
+        var ratio = 0.0
+        private var resized: (any NSObjectProtocol)?
+
+        override func viewWillMove(toWindow new: NSWindow?) {
+            super.viewWillMove(toWindow: new)
+            if let resized { NotificationCenter.default.removeObserver(resized) }
+            window?.contentResizeIncrements = NSSize(width: 1, height: 1)     // No ratio, for a book.
+            resized = new.map { window in
+                NotificationCenter.default.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.fit() }
+                }
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            Task { fit() }
+        }
+
+        /// As wide as it is, with its top left corner where it is, unless the screen or the least size keeps it from that.
+        func fit() {
+            guard ratio > 0, let window, let screen = window.screen, bounds.height > 0, !window.styleMask.contains(.fullScreen) else { return }
+            let bar = window.frame.height - bounds.height
+            let room = screen.visibleFrame
+            let least = CGSize(width: max(window.minSize.width, window.contentMinSize.width),
+                               height: max(window.minSize.height, window.contentMinSize.height))
+            let height = min(max(window.frame.width / ratio + bar, least.height), room.height)
+            let size = CGSize(width: min(max(((height - bar) * ratio).rounded(), least.width), room.width), height: height.rounded())
+            var frame = CGRect(x: window.frame.minX, y: window.frame.maxY - size.height, width: size.width, height: size.height)
+            frame.origin.x = max(min(frame.minX, room.maxX - frame.width), room.minX)
+            frame.origin.y = max(frame.minY, room.minY)
+            if abs(frame.width - window.frame.width) > 1 || abs(frame.height - window.frame.height) > 1 {
+                window.setFrame(frame, display: true, animate: window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            }
+            window.contentAspectRatio = window.contentRect(forFrameRect: window.frame).size
+        }
+    }
+}
+
+/// The player's own full screen, by the button in Apple's controls. It leaves the window behind, and with it the menus in
+/// the title bar, so they come over the picture there, as Apple's controls do: while the pointer moves, and three seconds
+/// more.
+@Observable private final class FullScreen: NSObject, AVPlayerViewDelegate {
+    private(set) var showsMenus = false
+    @ObservationIgnored private var moved = Date.distantPast
+    @ObservationIgnored private var monitor: Any?
+
+    func playerViewDidEnterFullScreen(_ playerView: AVPlayerView) {
+        playerView.contentOverlayView?.window?.acceptsMouseMovedEvents = true
+        if monitor == nil {
+            // Not a press: it would show the menus just before it lands, on one nobody could see.
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+                self?.show()
+                return event
+            }
+        }
+        show()
+    }
+
+    func playerViewWillExitFullScreen(_ playerView: AVPlayerView) { leave() }
+
+    /// The window can close while its picture fills the screen, as when the last episode ends.
+    func leave() {
+        monitor.map(NSEvent.removeMonitor)
+        (monitor, showsMenus) = (nil, false)
+    }
+
+    private func show() {
+        moved = .now
+        guard !showsMenus else { return }
+        showsMenus = true
+        Task {
+            while monitor != nil, moved.timeIntervalSinceNow > -3 {
+                try? await Task.sleep(for: .milliseconds(200))
+                // No pointer moves are heard while a menu is open, and none come from someone using VoiceOver.
+                if Notifier.shared.store?.menuIsOpen == true || NSWorkspace.shared.isVoiceOverEnabled { moved = .now }
+            }
+            showsMenus = false
+        }
+    }
+}
+
+/// The title bar's menus over the picture, in the corner they have there.
+private struct FullScreenMenus: View {
+    let screen: FullScreen
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(PlayerMenu.menus(for: Player.shared.playback), id: \.self) { menu in
+                Menu {
+                    PlayerChoices(menu: menu)
+                } label: {
+                    PlayerMenuLabel(menu: menu)
+                }
+                .menuStyle(.button)
+                .buttonStyle(GlassButton(round: true))
+                .menuIndicator(.hidden)
+                .background(.black.opacity(0.35), in: .circle)
+                .fixedSize()
+                .help(screen.showsMenus ? menu.rawValue : "")     // One on show would stay after the buttons went.
+            }
+        }
+        .labelStyle(.iconOnly)
+        .environment(\.colorScheme, .dark)
+        .opacity(screen.showsMenus ? 1 : 0)
+        .animation(.easeOut(duration: 0.2), value: screen.showsMenus)
+        .accessibilityHidden(!screen.showsMenus)
+    }
+}
+
 /// The next episode and how soon it plays, over the end of this one; Skip Intro over its intro.
 private struct UpNextCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var player: Player { .shared }
 
     var body: some View {
-        if let seconds = player.upNext, let next = player.playback?.next {
-            HStack(spacing: 14) {
-                Button(action: player.playNext) {
-                    ZStack {
-                        Circle().stroke(.white.opacity(0.25), lineWidth: 3)
-                        Circle().trim(from: 0, to: seconds / Player.countdown).stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .animation(.linear(duration: 0.25), value: seconds)
-                        Image(systemName: "play.fill").font(.title3)
-                    }
-                    .frame(width: 44, height: 44)
-                    .contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .help("Play Now")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Up Next").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.7))
-                    Text(next.title).font(.headline).lineLimit(1)
-                    Text(next.subtitle).font(.callout).foregroundStyle(.white.opacity(0.7)).monospacedDigit()
-                }
-                .frame(maxWidth: 220, alignment: .leading)
-                Button("Close", systemImage: "xmark", action: player.closeUpNext)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.white.opacity(0.7))
+        ZStack {
+            if let seconds = player.upNext, let next = player.playback?.next {
+                upNext(next, in: seconds).transition(arrival)
+            } else if let segment = player.skippable {
+                skip(segment).transition(arrival)
             }
-            .foregroundStyle(.white)
-            .padding(14)
-            .background(.black.opacity(0.35), in: .rect(cornerRadius: 18))
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
-            .environment(\.colorScheme, .dark)
-            .transition(.opacity)
-        } else if let skippable = player.skippable {
-            Button(skippable.kind == "recap" ? "Skip Recap" : "Skip Intro", action: player.skip)
-                .font(.headline)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                .background(.black.opacity(0.35), in: .capsule)
-                .contentShape(.capsule)
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .environment(\.colorScheme, .dark)
-                .transition(.opacity)
         }
+        .environment(\.colorScheme, .dark)
+        .animation(Motion.appear, value: player.upNext == nil)
+        .animation(Motion.appear, value: player.skippable == nil)
+    }
+
+    /// It rises in and goes at once: the view this is in shrinks as it goes, and would carry it away.
+    private var arrival: AnyTransition { .asymmetric(insertion: .rising(reduceMotion), removal: .identity) }
+
+    private func upNext(_ next: Playback.Next, in seconds: Double) -> some View {
+        HStack(spacing: 14) {
+            Button(action: player.playNext) {
+                ZStack {
+                    Circle().stroke(.white.opacity(0.25), lineWidth: 3)
+                    Circle().trim(from: 0, to: seconds / Player.countdown).stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(.linear(duration: 0.25), value: seconds)
+                    Image(systemName: "play.fill").font(.title3)
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .help("Play Now")
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Up Next").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.7))
+                Text(next.title).font(.headline).lineLimit(1)
+                Text(next.subtitle).font(.callout).foregroundStyle(.white.opacity(0.7)).monospacedDigit()
+            }
+            .frame(maxWidth: 220, alignment: .leading)
+            Button("Close", systemImage: "xmark", action: player.closeUpNext)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.7))
+        }
+        .foregroundStyle(.white)
+        .padding(14)
+        .background(.black.opacity(0.35), in: .rect(cornerRadius: 18))
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+    }
+
+    private func skip(_ segment: Playback.Segment) -> some View {
+        Button(segment.kind == "recap" ? "Skip Recap" : "Skip Intro", action: player.skip)
+            .font(.headline)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .background(.black.opacity(0.35), in: .capsule)
+            .contentShape(.capsule)
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .capsule)
     }
 }
 

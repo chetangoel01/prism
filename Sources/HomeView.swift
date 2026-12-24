@@ -7,17 +7,25 @@ struct HomeView: View {
     private struct UpNext: Identifiable {
         let show: Library.Show
         let episode: Episodes.Episode
+        /// When any of its episodes was last played, or 0 from a helper older than Dec 23.
+        let last: Double
         var id: String { episode.id }
     }
 
-    /// A title part way through: a movie, or a show's next episode; offline, one on this Mac.
+    /// A title part way through: a movie, or a show's next episode.
     private enum Watching: Identifiable {
-        case movie(Library.Movie), episode(UpNext), kept(Downloaded.Title)
+        case movie(Library.Movie), episode(UpNext)
         var id: String {
             switch self {
             case .movie(let movie): "movie-\(movie.id)"
             case .episode(let next): "episode-\(next.id)"
-            case .kept(let title): "kept-\(title.id)"
+            }
+        }
+        /// When it was last played, for the row's order.
+        var last: Double {
+            switch self {
+            case .movie(let movie): movie.viewing?.last ?? 0
+            case .episode(let next): next.last
             }
         }
     }
@@ -29,6 +37,12 @@ struct HomeView: View {
             switch self {
             case .movie(let movie): "movie-\(movie.id)"
             case .show(let show): "show-\(show.id)"
+            }
+        }
+        var title: String {
+            switch self {
+            case .movie(let movie): movie.title
+            case .show(let show): show.title
             }
         }
         var added: Double {
@@ -56,13 +70,14 @@ struct HomeView: View {
     /// Which of the newest additions the picture shows.
     @State private var featured = 0
     @State private var heroIsHovered = false
+    /// The ones whose pictures and logos have been read.
+    @State private var heroesRead: [String] = []
     @State private var position = ScrollPosition(edge: .top)
-    /// Scrolled past the picture: the toolbar's edge effect comes back for the rows under it.
-    @State private var isPastHero = false
     @State private var query = Preview.word("search") ?? Preview.word("typed") ?? ""
     /// What Discover found for the search, once Return was pressed.
     @State private var found: SearchResults?
-    @State private var isFinding = false
+    /// The words being looked for in Discover. Another search, or other words typed, drops this one.
+    @State private var finding: String?
     @State private var findFailure: String?
 
     private var library: Library? { LibraryStore.shared.library }
@@ -73,18 +88,14 @@ struct HomeView: View {
             if query.isEmpty {
                 home
             } else {
-                HomeSearch(query: query, found: found, isFinding: isFinding, failure: findFailure)
+                HomeSearch(query: query, found: found, isFinding: finding != nil, failure: findFailure)
             }
         }
         .findable($query, prompt: "Find a movie, show or book") { Task { await find() } }
-        .onChange(of: query) {
-            if query.isEmpty { (found, findFailure) = (nil, nil) }
-            isPastHero = false     // Home comes back at its top.
-        }
-        .onChange(of: query.isEmpty && !heroes.isEmpty && !isPastHero, initial: true) { _, under in
-            if under { store.heroesUnderToolbar.insert(.home) } else { store.heroesUnderToolbar.remove(.home) }
-        }
-        .whileOnShow(id: store.reloads) { await load() }
+        .onChange(of: query) { (found, finding, findFailure) = (nil, nil, nil) }
+        // Its results have no picture; Home comes back at its top, and says so itself.
+        .onChange(of: query.isEmpty) { if !query.isEmpty { store.heroesUnderToolbar.remove(.home) } }
+        .whileOnShow(id: [store.reloads, Player.shared.reported]) { await load() }
         .task {
             // tests/screens.py: "search:dune" starts with that typed and Return pressed, "typed:dune" with it only typed.
             if Preview.word("search")?.isEmpty == false { await find() }
@@ -92,13 +103,17 @@ struct HomeView: View {
     }
 
     private var home: some View {
-        let watching = watching, listening = listening, going = coming, heroes = heroes, threshold = heroHeight - 120
+        let watching = watching, listening = listening, going = coming, heroes = heroes
         return ScrollView {
             VStack(alignment: .leading, spacing: Look.section) {
-                if !heroes.isEmpty { hero(heroes[featured % heroes.count]) }
-                if Reach.shared.isOnline { attention } else { OfflineNote() }
+                if !heroes.isEmpty {
+                    hero(heroes[featured % heroes.count])
+                        .overlay(alignment: .bottomTrailing) { HeroDots(names: heroes.map(\.title), index: $featured, bottom: 48) }
+                        .onHover { heroIsHovered = $0 }
+                        .turns($featured, among: heroes.count, isHeld: heroIsHovered || heroesRead != heroes.map(\.id))
+                }
+                attention
                 if !watching.isEmpty { continueWatching(watching) }
-                if !Reach.shared.isOnline { OnThisMac() }
                 // Side by side when there is room for both.
                 if !listening.isEmpty, !going.isEmpty {
                     ViewThatFits(in: .horizontal) {
@@ -115,7 +130,7 @@ struct HomeView: View {
                     if !listening.isEmpty { continueListening(listening) }
                     if !going.isEmpty { downloading(going) }
                 }
-                if Reach.shared.isOnline { recentlyAdded }
+                recentlyAdded
             }
             .padding(.top, heroes.isEmpty ? Look.page / 2 : 0)
             .padding(.bottom, Look.page)
@@ -125,11 +140,10 @@ struct HomeView: View {
         .scrollIndicators(.never)     // As Discover: no stripe over the picture where scroll bars always show.
         // The picture runs under the toolbar, with the tabs on it.
         .ignoresSafeArea(.container, edges: heroes.isEmpty ? [] : .top)
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > threshold } action: { isPastHero = $1 }
-        .scrollEdgeEffectHidden(!heroes.isEmpty && !isPastHero, for: .top)
+        .pictureUnderToolbar(!heroes.isEmpty, until: heroHeight - 120, on: .home)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .overlay { placeholder }
-        .whileOnShow(id: heroes.map(\.id)) { await turn(heroes) }
+        .whileOnShow(id: heroes.map(\.id)) { await read(heroes) }
         .task {
             // tests/screens.py: "scroll:end" shows the last rows.
             guard Preview.word("scroll") == "end" else { return }
@@ -139,9 +153,7 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var placeholder: some View {
-        if !Reach.shared.isOnline {
-            if watching.isEmpty, listening.isEmpty, OnThisMac.isEmpty { NothingDownloaded() }
-        } else if library == nil, store.list == nil {
+        if library == nil, store.list == nil {
             if store.server != .answering {
                 ContentUnavailableView(store.server.title, systemImage: "exclamationmark.triangle",
                                        description: ServerState.detail(store.downloadsError).map(Text.init))
@@ -167,7 +179,7 @@ struct HomeView: View {
         await LibraryStore.shared.load(for: reason, unlessReadIn: 30)
         if let upNextRead, upNextRead.reason == reason, -upNextRead.at.timeIntervalSinceNow < 30 { return }
         if let library { await loadUpNext(library) }
-        upNextRead = (reason, .now)
+        if !Task.isCancelled { upNextRead = (reason, .now) }
     }
 
     /// Each started show's next episode. Jellyfin keeps the place per episode, so each show with episodes is asked:
@@ -186,10 +198,13 @@ struct HomeView: View {
                 for await (tvdb, episodes) in group { found[tvdb] = episodes }
             }
         }
+        guard !Task.isCancelled else { return }     // Cut short by the next read, which fills the row whole.
+        let before = upNext
         upNext = shows.compactMap { show in
-            guard let list = found[show.tvdbId], let next = list.episodes.first(where: { $0.id == list.next }),
+            guard let list = found[show.tvdbId] else { return before.first { $0.show.id == show.id } }     // Not read: as it was.
+            guard list.left != true, let next = list.episodes.first(where: { $0.id == list.next }),
                   list.episodes.contains(where: { $0.played || $0.position > 0 }), !next.played else { return nil }
-            return UpNext(show: show, episode: next)
+            return UpNext(show: show, episode: next, last: list.last ?? 0)
         }
     }
 
@@ -199,12 +214,11 @@ struct HomeView: View {
         ((library?.movies ?? []).map(Added.movie) + (library?.shows ?? []).map(Added.show)).sorted { $0.added > $1.added }
     }
 
-    /// The five newest with a backdrop, shown one after another. None offline: what is on this Mac leads.
-    private var heroes: [Added] { Reach.shared.isOnline ? Array(added.filter { $0.backdrop != nil }.prefix(5)) : [] }
+    /// The five newest with a backdrop, shown one after another.
+    private var heroes: [Added] { Array(added.filter { $0.backdrop != nil }.prefix(5)) }
 
-    /// The next one every nine seconds, while Home is on show and the pointer isn't over the picture. Their pictures
-    /// and logos load first, so each arrives whole.
-    private func turn(_ heroes: [Added]) async {
+    /// Their pictures and logos, before the picture turns to the next, so each arrives whole.
+    private func read(_ heroes: [Added]) async {
         for item in heroes {
             switch item {
             case .movie(let movie): await logos.load(movie.tmdbId)
@@ -212,12 +226,9 @@ struct HomeView: View {
             }
             if let backdrop = item.backdrop { await Pictures.shared.load("wide:" + backdrop) }
         }
-        guard heroes.count > 1, !Preview.isOn else { return }     // tests/screens.py photographs the first.
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(9))
-            if Task.isCancelled { return }
-            if !heroIsHovered, !store.menuIsOpen { withAnimation(.easeInOut(duration: 0.8)) { featured = (featured + 1) % heroes.count } }
-        }
+        if !Task.isCancelled { heroesRead = heroes.map(\.id) }
+        // Then each at its largest, so it is sharp a moment after the picture turns to it.
+        for backdrop in heroes.compactMap(\.backdrop) { await Pictures.shared.prefetch("largest:" + backdrop) }
     }
 
     /// Most of the window, leaving room for the top of the first row.
@@ -231,20 +242,22 @@ struct HomeView: View {
                 .textCase(.uppercase)
                 .tracking(1.2)
                 .foregroundStyle(.white.opacity(0.7))
+                .readableOnPicture()
             heroMark(item).padding(.top, 12)
-            Text(facts(item)).font(.system(size: 15)).foregroundStyle(.white.opacity(0.75)).monospacedDigit().padding(.top, 14)
+            Text(facts(item)).font(.system(size: 15)).foregroundStyle(.white.opacity(0.75)).monospacedDigit().readableOnPicture().padding(.top, 14)
             let overview = firstSentence(summary(item))
             if !overview.isEmpty {
                 Text(overview).font(.system(size: 15)).foregroundStyle(.white.opacity(0.92))
                     .lineLimit(3)
+                    .readableOnPicture()
                     .frame(maxWidth: 480, alignment: .leading)
                     .padding(.top, 12)
             }
             heroButtons(item).padding(.top, 26)
+            if case .movie(let movie) = item, !movie.canPlay { ReadySoon() }
         }
         .id(item.id)
         .transition(.opacity)
-        .onHover { heroIsHovered = $0 }
         .accessibilityElement(children: .contain)
     }
 
@@ -281,12 +294,16 @@ struct HomeView: View {
         HStack(spacing: 12) {
             switch item {
             case .movie(let movie):
-                Button { play(.movie(movie.tmdbId, picture: movie.picture), fromStart: false) } label: {
-                    Label(movie.viewing.flatMap(resumePoint) == nil ? "Play" : "Resume", systemImage: "play.fill")
-                        .waitsToPlay(.movie(movie.tmdbId))
+                if movie.canPlay {
+                    Button { play(.movie(movie.tmdbId, picture: movie.picture), fromStart: false) } label: {
+                        Label(movie.viewing.flatMap(resumePoint) == nil ? "Play" : "Resume", systemImage: "play.fill")
+                            .waitsToPlay(.movie(movie.tmdbId))
+                    }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(Player.shared.isBusy(besides: .movie(movie.tmdbId)))
+                } else {
+                    GettingReady()
                 }
-                .buttonStyle(PrimaryButton())
-                .disabled(Player.shared.isBusy(besides: .movie(movie.tmdbId)))
                 Button("Details") { store.pages.append(TitleLink.movie(movie.id)) }.buttonStyle(GlassButton())
             case .show(let show):
                 if show.owned > 0 {
@@ -316,26 +333,30 @@ struct HomeView: View {
 
     // MARK: Needs attention
 
-    /// The server not answering, or what needs attention on it, each leading to where it gets sorted out. Offline with
-    /// nothing to show, the placeholder says so instead.
+    /// The server not answering, or what needs attention on it, each leading to where it gets sorted out. With nothing
+    /// else to show, the placeholder says the first instead.
     @ViewBuilder private var attention: some View {
         let problems = store.problems
         // Docker stopped is one of the problems.
-        let offline = store.server == .notAnswering && store.failure != nil && (library != nil || store.list != nil)
-        if offline || !problems.isEmpty {
+        let isSilent = store.server == .notAnswering && (library != nil || store.list != nil)
+        if isSilent || !problems.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 SectionHeader("Needs Attention")
                 VStack(spacing: 0) {
-                    if offline {
+                    if isSilent {
                         let heard = store.updated.map { "Last answered at " + $0.formatted(date: .omitted, time: .shortened) }
                         attentionRow(symbol: "exclamationmark.triangle.fill", title: store.server.title,
                                      detail: ServerState.detail(store.downloadsError) ?? heard ?? "", action: nil)
                     }
                     ForEach(problems) { problem in
-                        if problem.id != problems.first?.id || offline { Divider().padding(.leading, 32) }
+                        if problem.id != problems.first?.id || isSilent { Divider().padding(.leading, 32) }
                         attentionRow(symbol: problem.symbol, title: "\(problem.name) · \(problem.state)", detail: problem.detail) {
                             switch problem.place {
-                            case .downloads: store.section = .downloads
+                            case .downloads:
+                                // The title no copy was found for, or the download's details.
+                                if let title = problem.title { return store.pages.append(TitleLink.title(title)) }
+                                store.section = .downloads
+                                store.toShow = problem.id
                             case .server:
                                 store.serverFocus = problem.id
                                 openWindow(id: "server")
@@ -369,11 +390,11 @@ struct HomeView: View {
 
     // MARK: Continue
 
-    /// Offline, what is on this Mac part way through, by where the person got to here.
+    /// Movies and shows together, the last played first.
     private var watching: [Watching] {
-        guard Reach.shared.isOnline else { return Downloaded.shared.partWay.filter { $0.playable.kind != .book }.map(Watching.kept) }
-        let movies = (library?.movies ?? []).filter { $0.viewing.flatMap(resumePoint) != nil }.map(Watching.movie)
-        return movies + upNext.map(Watching.episode)
+        let movies = (library?.movies ?? []).filter { $0.viewing.flatMap(resumePoint) != nil && !Watched.shared.hides($0) }
+        let shows = upNext.filter { !Watched.shared.hides($0.show, played: $0.last) }
+        return (movies.map(Watching.movie) + shows.map(Watching.episode)).sorted { $0.last > $1.last }
     }
 
     private func continueWatching(_ items: [Watching]) -> some View {
@@ -392,6 +413,8 @@ struct HomeView: View {
                             play(.movie(movie.tmdbId, picture: movie.picture), fromStart: true)
                         }
                         Button("Go to Movie", systemImage: "film") { store.pages.append(TitleLink.movie(movie.id)) }
+                        Divider()
+                        WatchedItems(playable: .movie(movie.tmdbId), viewing: movie.viewing) { Watched.shared.leave(movie: movie.tmdbId) }
                     }
                 case .episode(let next):
                     let episode = next.episode
@@ -408,31 +431,17 @@ struct HomeView: View {
                             play(.episode(episode.id, picture: next.show.picture), fromStart: true)
                         }
                         Button("Go to Show", systemImage: "tv") { store.pages.append(TitleLink.show(next.show.id)) }
-                    }
-                case .kept(let title):
-                    let (name, episode) = OnThisMac.names(title.kept.title, title.kept.subtitle, title.playable.kind)
-                    WatchCard(wide: OnThisMac.backdrop(title.playable, show: name).map { "wide:" + $0 }, poster: title.picture,
-                              symbol: OnThisMac.symbol(title.playable.kind), title: name,
-                              note: [episode, timeLeft(title.kept.duration - title.place)].filter { !$0.isEmpty }.joined(separator: " · "),
-                              progress: title.place / max(title.kept.duration, 1), playable: title.playable) {
-                        play(title.playable, fromStart: false)
-                    }
-                    .contextMenu {
-                        Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(title.playable, fromStart: true) }
+                        Divider()
+                        WatchedItems(playable: .episode(episode.id), viewing: Viewing(position: episode.position, played: episode.played),
+                                     name: "S\(episode.season) E\(episode.number)") { Watched.shared.leave(show: next.show.tvdbId) }
                     }
                 }
             }
         }
     }
 
-    /// Offline, the books on this Mac part way through, by where the person got to here.
     private var listening: [BookLibrary.Book] {
-        let books = shelf.books ?? []
-        guard Reach.shared.isOnline else {
-            return Downloaded.shared.partWay.filter { $0.playable.kind == .book }
-                .compactMap { title in books.first { $0.audiobook?.item == title.playable.id } }
-        }
-        return books.filter { $0.audiobook?.resumeAt != nil && ($0.audiobook?.heard ?? 1) > 0 }
+        (shelf.books ?? []).filter { $0.audiobook?.resumeAt != nil && ($0.audiobook?.heard ?? 1) > 0 }
             .sorted { ($0.audiobook?.heard ?? 0) > ($1.audiobook?.heard ?? 0) }
     }
 
@@ -443,7 +452,7 @@ struct HomeView: View {
                     let listen = { play(.book(audiobook.item, picture: book.picture), fromStart: false) }
                     Button(action: listen) {
                         PosterCard(picture: book.picture, symbol: "headphones", title: book.title, subtitle: book.author,
-                                   note: Downloaded.shared.left(audiobook)) {
+                                   note: audiobook.left) {
                             EmptyView()
                         } actions: {
                             HoverCircle(title: "Listen", symbol: "play.fill", playable: .book(audiobook.item), action: listen)
@@ -474,9 +483,7 @@ struct HomeView: View {
 
     /// What is on its way, what is moving first: the copy coming to this Mac, the title the selector is busy finding a
     /// copy of, what is downloading to the server, then the titles waiting their turn or for a copy to turn up.
-    /// Nothing offline: the list is as the server last said, and a copy waiting for it is under On This Mac.
     private var coming: [Coming] {
-        guard Reach.shared.isOnline else { return [] }
         let going = (store.list?.downloads ?? []).filter(\.isUnfinished)
             .sorted { ($0.group == .active ? 0 : 1, $0.queuePosition) < ($1.group == .active ? 0 : 1, $1.queuePosition) }
         let looking = store.list?.looking ?? []
@@ -519,7 +526,9 @@ struct HomeView: View {
                     case .movie(let movie):
                         Button { store.pages.append(TitleLink.movie(movie.id)) } label: {
                             PosterCard(picture: movie.picture, symbol: "film", title: movie.title,
-                                       subtitle: movie.year > 0 ? String(movie.year) : "")
+                                       subtitle: movie.year > 0 ? String(movie.year) : "") {
+                                if movie.isWatched { WatchedTick() }
+                            }
                         }
                         .buttonStyle(Pressable())
                         .help(movie.title)
@@ -540,15 +549,13 @@ struct HomeView: View {
     /// What Discover has for the search, below what the library has.
     private func find() async {
         let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !wanted.isEmpty, !isFinding, Reach.shared.isOnline else { return }
-        isFinding = true
-        defer { isFinding = false }
+        guard !wanted.isEmpty else { return }
+        (finding, findFailure) = (wanted, nil)
         do {
             let results: SearchResults = try await Helper.call("search", ["query": wanted])
-            if !query.isEmpty { found = results }
-            findFailure = nil
+            if finding == wanted { (found, finding) = (results, nil) }
         } catch {
-            findFailure = error.localizedDescription
+            if finding == wanted { (finding, findFailure) = (nil, error.localizedDescription) }
         }
     }
 
@@ -614,7 +621,7 @@ private struct HomeSearch: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Look.section) {
                 if let failure, store.server == .answering {
-                    Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                    Outcome(failure)
                 }
                 if !owned.isEmpty {
                     VStack(alignment: .leading, spacing: 16) {
@@ -635,14 +642,14 @@ private struct HomeSearch: View {
                         SectionHeader("From Discover", count: more.count)
                         PosterGrid {
                             ForEach(more, id: \.self) { title in
-                                DiscoverTile(title: title) { store.pages.append(TitleLink.request($0)) }
+                                DiscoverTile(title: title) { store.pages.append(TitleLink.title($0)) }
                             }
                         }
                     }
                 }
                 if isFinding, !owned.isEmpty {
                     ProgressView().frame(maxWidth: .infinity)
-                } else if found == nil, !owned.isEmpty, Reach.shared.isOnline {
+                } else if found == nil, !owned.isEmpty {
                     Text("Press Return to look in Discover too.").font(.system(size: 13)).foregroundStyle(.secondary)
                 }
             }
@@ -658,7 +665,7 @@ private struct HomeSearch: View {
                     ContentUnavailableView.search(text: query)
                 } else if failure == nil {
                     ContentUnavailableView("Not in Your Library", systemImage: "magnifyingglass",
-                                           description: Reach.shared.isOnline ? Text("Press Return to look for “\(query)” in Discover.") : nil)
+                                           description: Text("Press Return to look for “\(query)” in Discover."))
                 }
             }
         }
@@ -678,7 +685,7 @@ private struct DownloadRow: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(download.shortTitle).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 12)
-                    Text(download.progress, format: .percent.precision(.fractionLength(0)))
+                    Text(download.percent)
                         .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
                 }
                 ThinBar(value: download.progress, isMoving: download.isMoving)
@@ -718,6 +725,7 @@ private struct CopyRow: View {
     var body: some View {
         let downloads = Downloaded.shared
         let fraction: Double? = { if case .downloading(let progress) = downloads.state(of: wanted.playable) { progress } else { nil } }()
+        let soFar = fraction == nil ? downloads.soFar(of: wanted.playable) : nil     // Cut off part way, waiting to go on.
         HStack(spacing: 14) {
             Thumbnail(picture: wanted.playable.picture, title: wanted.title, symbol: wanted.playable.kind == .movie ? "film" : "tv",
                       width: 72)
@@ -725,13 +733,13 @@ private struct CopyRow: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(wanted.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 12)
-                    if let fraction {
-                        Text(fraction, format: .percent.precision(.fractionLength(0)))
+                    if let shown = fraction ?? soFar {
+                        Text(percentDone(shown))
                             .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
-                ThinBar(value: fraction ?? 0, isMoving: fraction != nil)
-                Text("To this Mac · " + (fraction == nil ? "Waiting" : downloads.pace.words(short: true)))
+                ThinBar(value: fraction ?? soFar ?? 0, isMoving: fraction != nil)
+                Text("To this Mac · " + (fraction == nil ? downloads.waitingWords(for: wanted) : downloads.pace.words(short: true)))
                     .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
             }
         }
@@ -761,7 +769,7 @@ struct ThinBar: View {
 /// A title part way through, as the TV app's Up Next: its backdrop at 16:9 with how far along it is across the
 /// bottom, then its name and what is left. Under the pointer it lifts and shows Play. Without a backdrop, its poster
 /// shows whole on a blurred copy of itself.
-private struct WatchCard: View {
+struct WatchCard: View {
     /// The backdrop or the episode's still, as `WideImage` takes it, and the poster for when there is neither.
     let wide, poster: String?
     let symbol, title, note: String

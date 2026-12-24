@@ -1,41 +1,43 @@
 import SwiftUI
 
 /// Discover: what's trending, coming and like what the person watched, what they have asked for and isn't in the
-/// library yet, and a search for movies, shows and people to ask for, laid out as the search tab in Apple's TV app.
+/// library yet, and a search for movies, shows, books and people, laid out as the search tab in Apple's TV app. The
+/// search finds what the library has as the person types, and the rest once they press Search, as the iPad's does.
 struct RequestsScreen: View {
     @Environment(Store.self) private var store
     @State private var query = Preview.word("search") ?? ""
     @State private var results: SearchResults?
-    @State private var list: RequestList?
+    /// The words being looked for in Discover. Another search, or other words typed, drops this one.
+    @State private var searching: String?
+    @State private var requests = RequestStore.shared
     @State private var genres: [Genre] = []
-    @State private var failure: String?
-    @State private var isSearching = false
+    /// The title tests/phone-screens.py opens.
     @State private var chosen: SearchResults.Title?
     @State private var selected: ActiveRequest?
     @State private var path = NavigationPath()
     @State private var discovery: Discovery?
     @State private var rowsFailed = false
     @State private var browsed = Date.distantPast
-    @State private var quick = QuickRequests.shared
     @State private var position = ScrollPosition()
     @State private var shownChart: String?
     @State private var browseWidth: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var sizeClass
 
-    private var active: [ActiveRequest] { list.map(ActiveRequest.from) ?? [] }
+    private var typed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Nothing shows until the rows come, or can't: Your Requests or Browse alone would move down as they came.
+    private var isReading: Bool { discovery == nil && !rowsFailed }
 
     var body: some View {
+        let owned = store.owned(matching: typed)
+        let more = (results?.results ?? []).without(owned)
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    if !Reach.shared.isOnline {
-                        // Offline: the placeholder says so.
-                    } else if let results {
-                        found(results)
-                    } else {
-                        if let featured = discovery?.featured, !featured.isEmpty {
-                            FeaturedCarousel(titles: featured) { chosen = $0 }
-                        }
+                    if !typed.isEmpty {
+                        found(owned, more)
+                    } else if !isReading {
+                        if let words = store.withoutDocker { Outcome(words).font(.subheadline).pageMargins() }
+                        if let featured = discovery?.featured, !featured.isEmpty { FeaturedCarousel(titles: featured) }
                         asked
                         if let discovery {
                             row("Trending", discovery.trending).id("trending")
@@ -46,54 +48,50 @@ struct RequestsScreen: View {
                             row("Popular Shows", discovery.shows, more: ExploreChoice(type: "tv")).id("shows")
                             servicesShelf(discovery.services ?? []).id("services")
                         }
-                        // With the rows, as on the Mac: alone on top, it moved down when they came.
-                        if discovery != nil || rowsFailed { browse(genres).id("genres") }
+                        browse(genres).id("genres")
                     }
                 }
                 .padding(.vertical, 8)
-                .opacity(isSearching ? 0.3 : 1)
+                .fillsPage()
             }
             .scrollPosition($position)
-            .overlay { placeholder }
+            .overlay { placeholder(owned, more) }
             .overlay(alignment: .bottom) { QuickRequestBar() }
             .navigationTitle("Discover")
             .serverItem()
-            .searchable(text: $query, prompt: "Movies, Shows and People")
+            // Always on show: a page this long hides it until it is pulled down, and this is the phone's one search for
+            // everything.
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies, Shows, Books and People")
             .onSubmit(of: .search) { Task { await search() } }
-            .onChange(of: query) { if query.isEmpty { results = nil } }
+            .onChange(of: query) { (results, searching) = (nil, nil) }
+            .onChange(of: typed.isEmpty) { position.scrollTo(edge: .top) }
             .refreshable {
-                await store.pulled("discover") {
-                    async let rows: Void = readRows(again: true)
-                    await load()
-                    await rows
-                }
+                await store.pulled("discover") { await readAgain() }
             }
-            .task { await load() }
+            .task { await requests.load() }
             .task { await readRows() }
             // What is on the person's services, left out or put back (Settings' Discover): the helper leaves it out.
             .onChange(of: Preferences.shared.hidden) { Task { await readRows(again: true) } }
-            .onChange(of: quick.sent) { Task { await load() } }
             .task {
                 if let found: Genres = try? await Helper.call("genres") { genres = Genre.all(found) }
-                // tests/phone-screens.py starts with a search done, or a sheet open.
+                // tests/phone-screens.py starts with a search done, or a title open.
                 if !query.isEmpty { await search() }
                 if let n = Preview.number("open"), let titles = results?.results, titles.indices.contains(n - 1) { chosen = titles[n - 1] }
             }
-            .onChange(of: active.map(\.id)) { _, ids in
-                if selected == nil, let n = Preview.number("select"), ids.indices.contains(n - 1) { selected = active[n - 1] }
+            .onChange(of: requests.active.map(\.id)) { _, ids in
+                if selected == nil, let n = Preview.number("select"), ids.indices.contains(n - 1) { selected = requests.active[n - 1] }
             }
-            .navigationDestination(for: PersonSummary.self) { PersonPage(person: $0) { chosen = $0 } }
-            .navigationDestination(for: ExploreChoice.self) { choice in
-                ExplorePage(choice: choice, services: discovery?.services ?? []) { chosen = $0 }
-            }
-            .navigationDestination(for: ChartSummary.self) { ChartPage(summary: $0) { chosen = $0 } }
+            .libraryDestinations()
+            .navigationDestination(for: PersonSummary.self) { PersonPage(person: $0) }
+            .navigationDestination(for: ExploreChoice.self) { ExplorePage(choice: $0, services: discovery?.services ?? []) }
+            .navigationDestination(for: ChartSummary.self) { ChartPage(summary: $0) }
         }
-        .sheet(item: $chosen, onDismiss: { Task { await load() } }) { RequestSheet(title: $0) }
         .sheet(item: $selected) { RequestDetail(item: $0) }
+        .opensTitles(on: $path, chosen: chosen)
     }
 
     @ViewBuilder private var asked: some View {
-        let upgrades = list?.looking.filter { $0.upgrade == true } ?? []
+        let active = requests.active, upgrades = requests.upgrades
         if !active.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 ShelfHeader("Your Requests")
@@ -106,7 +104,7 @@ struct RequestsScreen: View {
                                  badge: mark(item.looking.isEmpty ? status : "Looking or downloading"))
                         }
                         .buttonStyle(.plain)
-                        .frame(width: 128)
+                        .posterWidth(128)
                     }
                 }
             }
@@ -124,7 +122,7 @@ struct RequestsScreen: View {
                             Tile(picture: item.picture, symbol: item.symbol, title: item.title, note: "Waiting for a 4K copy")
                         }
                         .buttonStyle(.plain)
-                        .frame(width: 128)
+                        .posterWidth(128)
                     }
                 }
             }
@@ -132,41 +130,64 @@ struct RequestsScreen: View {
     }
 
     /// Something deliberate whenever there are no posters to show.
-    @ViewBuilder private var placeholder: some View {
-        if !Reach.shared.isOnline {
-            EmptyScreen(title: "Discover Needs \(Helper.serverName)", symbol: "sparkle.magnifyingglass",
-                        message: "Search and requests come back when \(Helper.serverName) can be reached.")
-        } else if isSearching {
-            ProgressView().controlSize(.large)
-        } else if let results, results.results.isEmpty, results.people?.isEmpty ?? true, matching.isEmpty {
-            ContentUnavailableView.search(text: query)
-        } else if results == nil, list == nil, discovery == nil, genres.isEmpty {
-            if let failure {
+    @ViewBuilder private func placeholder(_ owned: [Owned], _ more: [SearchResults.Title]) -> some View {
+        if !typed.isEmpty {
+            if owned.isEmpty, more.isEmpty, results?.people?.isEmpty ?? true, matching.isEmpty {
+                if searching != nil {
+                    ProgressView().controlSize(.large)
+                } else if results != nil {
+                    ContentUnavailableView.search(text: query)
+                } else if store.library == nil, store.libraryFailure == nil {
+                    ProgressView().controlSize(.large)     // Not read yet, so nobody knows.
+                } else {
+                    ContentUnavailableView("Not in Your Library", systemImage: "magnifyingglass",
+                                           description: Text("Press Search to look for “\(typed)” in Discover."))
+                }
+            }
+        } else if isReading {
+            ProgressView()
+        } else if requests.list == nil, discovery == nil, genres.isEmpty {
+            if let failure = requests.failure {
                 EmptyScreen(title: store.server.title, symbol: "wifi.exclamationmark", message: failure,
-                            action: ("Try Again", { Task { await load() } }))
+                            action: ("Try Again", { Task { await readAgain() } }))
             } else {
                 ProgressView()
             }
         }
     }
 
-    /// Genres whose name is what was searched for, or starts with it.
+    /// Genres whose name is what was typed, or starts with it.
     private var matching: [Genre] {
-        let typed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let typed = typed.lowercased()
         return typed.count < 3 ? [] : genres.filter { $0.name.lowercased().hasPrefix(typed) }
     }
 
-    @ViewBuilder private func found(_ results: SearchResults) -> some View {
-        let people = results.people ?? []
+    /// What the library has, as the person types; then, once they have pressed Search, what else Discover finds.
+    @ViewBuilder private func found(_ owned: [Owned], _ more: [SearchResults.Title]) -> some View {
+        let people = results?.people ?? [], peopleFirst = results?.peopleFirst == true
         if !matching.isEmpty { browse(matching, searched: true) }
-        if results.peopleFirst == true, !people.isEmpty { peopleShelf(people) }
-        if !results.results.isEmpty {
+        // First when what was typed looks like someone's name.
+        if peopleFirst, !people.isEmpty { peopleShelf(people) }
+        if !owned.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                ShelfHeader("Movies and Shows")
-                TitleGrid(titles: results.results) { chosen = $0 }
+                ShelfHeader("In Your Library")
+                PosterGrid { ForEach(owned) { OwnedPoster(item: $0) } }
             }
         }
-        if results.peopleFirst != true, !people.isEmpty { peopleShelf(people) }
+        if !more.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                ShelfHeader("From Discover")
+                TitleGrid(titles: more)
+            }
+        }
+        if !peopleFirst, !people.isEmpty { peopleShelf(people) }
+        if !owned.isEmpty || !matching.isEmpty {
+            if searching != nil {
+                ProgressView().frame(maxWidth: .infinity)
+            } else if results == nil {
+                Text("Press Search to look in Discover too.").font(.footnote).foregroundStyle(.secondary).pageMargins()
+            }
+        }
     }
 
     private func peopleShelf(_ people: [PersonSummary]) -> some View {
@@ -198,7 +219,7 @@ struct RequestsScreen: View {
             if searched {
                 ShelfHeader("Genres")
             } else {
-                ShelfHeader(title: "Browse") { ExplorePage(choice: ExploreChoice(), services: discovery?.services ?? []) { chosen = $0 } }
+                ShelfHeader(title: "Browse") { ExplorePage(choice: ExploreChoice(), services: discovery?.services ?? []) }
             }
             LazyVGrid(columns: BrowseStyle.columns(browseWidth, minimum: sizeClass == .regular ? 240 : 150, spacing: 12), spacing: 12) {
                 if !searched {
@@ -214,7 +235,7 @@ struct RequestsScreen: View {
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { browseWidth = $0 }
-            .padding(.horizontal)
+            .pageMargins()
         }
     }
 
@@ -224,13 +245,13 @@ struct RequestsScreen: View {
         if !titles.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 if let more {
-                    ShelfHeader(title: title) { ExplorePage(choice: more, services: discovery?.services ?? []) { chosen = $0 } }
+                    ShelfHeader(title: title) { ExplorePage(choice: more, services: discovery?.services ?? []) }
                 } else {
                     ShelfHeader(title)
                 }
                 Shelf {
                     ForEach(titles, id: \.self) { item in
-                        DiscoverTile(title: item, note: dated ? item.coming : nil, wide: wide) { chosen = $0 }.frame(width: wide ? 272 : 128)
+                        DiscoverTile(title: item, note: dated ? item.coming : nil, wide: wide).posterWidth(wide ? 272 : 128)
                     }
                 }
             }
@@ -265,6 +286,12 @@ struct RequestsScreen: View {
         }
     }
 
+    private func readAgain() async {
+        async let rows: Void = readRows(again: true)
+        await requests.load()
+        await rows
+    }
+
     /// Discover's rows: read again when pulled, or once they are a quarter of an hour old.
     private func readRows(again: Bool = false) async {
         guard again || discovery == nil || browsed.timeIntervalSinceNow < -900 else { return }
@@ -293,27 +320,15 @@ struct RequestsScreen: View {
         if let id = Preview.word("shelf") { shownChart = id }
     }
 
-    private func load() async {
-        do {
-            let read: RequestList = try await Helper.call("requests", timeout: 60)
-            (list, failure) = (read, nil)
-            Notifier.shared.notice(read)
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
-
     private func search() async {
-        let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !wanted.isEmpty, !isSearching else { return }
-        isSearching = true
-        defer { isSearching = false }
+        let wanted = typed
+        guard !wanted.isEmpty else { return }
+        searching = wanted
         do {
             let found: SearchResults = try await Helper.call("search", ["query": wanted])
-            if !query.isEmpty { results = found }
-            failure = nil
+            if searching == wanted { (results, searching) = (found, nil) }
         } catch {
-            store.alert = error.localizedDescription
+            if searching == wanted { (store.alert, searching) = (error.localizedDescription, nil) }
         }
     }
 }
@@ -341,8 +356,6 @@ struct Tile: View {
     var badge: String?
     /// 16:9 for a backdrop, else a poster's 2:3.
     var aspect: CGFloat = 2.0 / 3
-    /// 1 in a Shelf's row, where a tile taller than the first has its poster shrunk to the row's height.
-    var noteLines = 2
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -354,25 +367,22 @@ struct Tile: View {
                             .padding(6)
                     }
                 }
-            Text(title).font(.subheadline).lineLimit(1)
-            if !note.isEmpty {
-                Text(starred: note).font(.caption).foregroundStyle(.secondary).lineLimit(noteLines)
-            }
+            PosterWords(title: title, note: note, titleLines: aspect > 1 ? 1 : 2)
         }
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// Movies and shows that open the request sheet, each with its state in the corner.
+/// Movies and shows from Discover, each with its state in the corner.
 struct TitleGrid: View {
     let titles: [SearchResults.Title]
-    let choose: (SearchResults.Title) -> Void
+    @Environment(\.openTitle) private var openTitle
 
     var body: some View {
         PosterGrid {
             ForEach(titles, id: \.self) { title in
-                Button { choose(title) } label: {
+                Button { openTitle(title) } label: {
                     Tile(picture: title.picture, symbol: title.symbol, title: title.title,
                          note: [title.year, title.note].filter { !$0.isEmpty }.joined(separator: " · "), badge: mark(title.note))
                 }
@@ -382,24 +392,25 @@ struct TitleGrid: View {
     }
 }
 
-/// A title in one of Discover's rows. A tap opens its sheet; the + on its corner asks for a movie at once, with a few
-/// seconds to undo, and opens a show's sheet for its seasons. On the iPad the + shows only under a pointer, and the
-/// poster gives under a touch as the iPad's other posters do.
+/// A title in one of Discover's rows. A tap opens it (`openTitle`); the + on its corner asks for a movie at once, with a
+/// few seconds to undo, and opens the page to ask for a show's seasons. On the iPad the + shows only under a pointer, and
+/// the poster gives under a touch as the iPad's other posters do.
 struct DiscoverTile: View {
     let title: SearchResults.Title
     /// In place of its year and state: "Out Dec 16".
     var note: String?
     /// On its backdrop at 16:9 instead of its poster, as Coming Soon is.
     var wide = false
-    let choose: (SearchResults.Title) -> Void
 
     @State private var requests = QuickRequests.shared
     @State private var isHovered = false
     @Environment(Pad.self) private var pad: Pad?
+    @Environment(\.openTitle) private var openTitle
+    @Environment(\.requestTitle) private var requestTitle
 
     /// Written out, as the private state would make the one Swift writes private to this file.
-    init(title: SearchResults.Title, note: String? = nil, wide: Bool = false, choose: @escaping (SearchResults.Title) -> Void) {
-        (self.title, self.note, self.wide, self.choose) = (title, note, wide, choose)
+    init(title: SearchResults.Title, note: String? = nil, wide: Bool = false) {
+        (self.title, self.note, self.wide) = (title, note, wide)
     }
 
     private var aspect: CGFloat { wide ? 16.0 / 9 : 2.0 / 3 }
@@ -407,7 +418,7 @@ struct DiscoverTile: View {
     var body: some View {
         let asked = requests.isAsked(title)
         let state = asked ? "Requested" : title.note
-        let button = Button { choose(title) } label: {
+        let button = Button { openTitle(title) } label: {
             // A backdrop at the size the sheet's header loads, so opening it shows the same picture at once.
             Tile(picture: wide ? title.backdrop.map { "wide:" + $0 } ?? title.picture : title.picture,
                  symbol: title.symbol, title: title.title,
@@ -423,40 +434,35 @@ struct DiscoverTile: View {
         }
         .overlay(alignment: .topLeading) {
             if title.canAsk, !asked, pad == nil || isHovered {
-                Button(action: ask) {
-                    Image(systemName: "plus").font(.subheadline.weight(.bold)).frame(width: 32, height: 32).contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .padding(6)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .aspectRatio(aspect, contentMode: .fit)
-                .accessibilityLabel(title.type == "movie" ? "Request \(title.title)" : "Request seasons of \(title.title)")
-                .transition(pad == nil ? .scale.combined(with: .opacity) : .opacity)
+                AddButton(label: title.type == "movie" ? "Request \(title.title)" : "Request seasons of \(title.title)", action: ask)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .aspectRatio(aspect, contentMode: .fit)
+                    .transition(pad == nil ? .scale.combined(with: .opacity) : .opacity)
             }
         }
         .onHover { isHovered = $0 }
-        .animation(.smooth, value: asked)
-        .animation(.snappy(duration: 0.15), value: isHovered)
+        .animation(Motion.layout, value: asked)
+        .animation(Motion.hover, value: isHovered)
         .sensoryFeedback(.success, trigger: asked) { _, now in now }
     }
 
     private func ask() {
-        if title.type == "movie" { requests.request(title) } else { choose(title) }
+        if title.type == "movie" { requests.request(title) } else { requestTitle(title, nil) }
     }
 }
 
 /// Trending titles on their backdrops, side by side to swipe through, each with its scores and a button to ask for it.
 private struct FeaturedCarousel: View {
     let titles: [SearchResults.Title]
-    let choose: (SearchResults.Title) -> Void
     @Environment(\.horizontalSizeClass) private var size
+    @Environment(\.pageMargin) private var pageMargin
 
     var body: some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 12) {
                 ForEach(Array(titles.enumerated()), id: \.element) { index, title in
-                    FeaturedCard(title: title, rank: index + 1, choose: choose)
+                    FeaturedCard(title: title, rank: index + 1)
                         .containerRelativeFrame(.horizontal) { length, _ in size == .regular ? (length - 12) / 2 : length - 20 }
                 }
             }
@@ -464,22 +470,23 @@ private struct FeaturedCarousel: View {
         }
         .scrollIndicators(.hidden)
         .scrollTargetBehavior(.viewAligned)
-        .contentMargins(.horizontal, 16, for: .scrollContent)
+        .contentMargins(.horizontal, pageMargin, for: .scrollContent)
     }
 }
 
 private struct FeaturedCard: View {
     let title: SearchResults.Title
     let rank: Int
-    let choose: (SearchResults.Title) -> Void
     @State private var abouts = Abouts.shared
     @State private var requests = QuickRequests.shared
+    @Environment(\.openTitle) private var openTitle
+    @Environment(\.requestTitle) private var requestTitle
 
     private var wide: String? { title.backdrop.map { "wide:" + $0 } }
 
     var body: some View {
-        let image = wide.flatMap { Pictures.shared.images[$0] }
-        Button { choose(title) } label: {
+        let image = wide.flatMap { Pictures.shared[$0] }
+        Button { openTitle(title) } label: {
             VStack(spacing: 0) {
                 // The backdrop whole at its own shape, fading into a blurred copy of itself under the words: a
                 // landscape picture cropped to the card's shape shows only some middle part of it.
@@ -496,7 +503,11 @@ private struct FeaturedCard: View {
                 words
                     .padding(.horizontal, 18)
                     .padding(.top, 2)
-                    .frame(height: 252, alignment: .top)
+                    .padding(.bottom, 22)
+                // The room of the buttons, which lie over the card as they are pressed apart from it.
+                Label("Request", systemImage: "plus").font(.headline).lineLimit(1).frame(minHeight: 44)
+                    .padding(.bottom, 18)
+                    .hidden()
             }
             .background {
                 if let image {
@@ -512,7 +523,7 @@ private struct FeaturedCard: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .bottom) { buttons.padding(18) }
-        .animation(.smooth, value: image != nil)
+        .animation(Motion.appear, value: image != nil)
         .task { if let wide { await Pictures.shared.load(wide) } }
         .task { await abouts.load(title.type, title.id) }
     }
@@ -521,12 +532,13 @@ private struct FeaturedCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("#\(rank) Trending").font(.caption.weight(.bold)).textCase(.uppercase).kerning(0.8).opacity(0.75)
             Text(title.title).font(.title.bold()).lineLimit(1).minimumScaleFactor(0.7)
-            Text(subtitle(title.type, title.year)).font(.subheadline).opacity(0.85)
+            Text(subtitle(title.type, title.year)).font(.subheadline).lineLimit(1).opacity(0.85)
             // Its height kept while the scores are on their way, so the overview doesn't move down when they come.
-            Color.clear.frame(height: 24).overlay(alignment: .leading) {
+            RatingPills.room.frame(maxWidth: .infinity).overlay(alignment: .leading) {
                 RatingsLine(about: abouts[title.type, title.id], small: true, onPicture: true)
             }
-            Text(title.summary).font(.subheadline).lineLimit(2).opacity(0.85)
+            // Two lines whatever it says, so every card in the row is one height.
+            Text(title.summary.isEmpty ? " " : title.summary).font(.subheadline).lineLimit(2, reservesSpace: true).opacity(0.85)
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -543,7 +555,7 @@ private struct FeaturedCard: View {
                     .glassEffect(.regular, in: .capsule)
             } else if title.canAsk {
                 Button {
-                    if title.type == "movie" { requests.request(title) } else { choose(title) }
+                    if title.type == "movie" { requests.request(title) } else { requestTitle(title, nil) }
                 } label: {
                     Label(title.type == "movie" ? "Request" : "Request Seasons", systemImage: "plus").frame(maxWidth: .infinity, minHeight: 44)
                 }
@@ -551,14 +563,16 @@ private struct FeaturedCard: View {
                 .foregroundStyle(.black)
                 .background(.white, in: .capsule)
             }
-            Button { choose(title) } label: {
-                Image(systemName: "info").frame(width: 44, height: 44)
+            Button { openTitle(title) } label: {
+                Image(systemName: "info").keepsToItsRoom().frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .circle)
             .accessibilityLabel("More about \(title.title)")
         }
         .font(.headline)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
     }
@@ -573,7 +587,7 @@ struct Portrait: View {
     var body: some View {
         ZStack {
             Circle().fill(.quaternary)
-            if let image = id.flatMap({ Pictures.shared.images[$0] }) {
+            if let image = id.flatMap({ Pictures.shared[$0] }) {
                 Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
             } else {
                 Text(name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined())
@@ -583,17 +597,27 @@ struct Portrait: View {
         }
         .frame(width: size, height: size)
         .clipShape(.circle)
-        .animation(.smooth, value: id.flatMap { Pictures.shared.images[$0] } != nil)
+        .animation(Motion.appear, value: id.flatMap { Pictures.shared[$0] } != nil)
         .accessibilityHidden(true)
         .task(id: id) { if let id { await Pictures.shared.load(id) } }
     }
 }
 
-/// What has been asked for, where it stands, why the selector hasn't found it, and Delete.
+/// What has been asked for, where it stands, why the selector hasn't found it, and Delete; and the way to its own page, for
+/// one the library has some of.
 private struct RequestDetail: View {
     let item: ActiveRequest
+    @Environment(Store.self) private var store
+    @Environment(\.openTitle) private var openTitle
     @Environment(\.dismiss) private var dismiss
     @State private var deleting: Deletable?
+    @State private var choosing: CopyChoice?
+    @State private var requests = RequestStore.shared
+
+    /// Its jobs as last read, so a rule let go once shows as soon as Choose a Copy has done it.
+    private var looking: [RequestList.Looking] {
+        requests.active.first { $0.id == item.id }?.looking ?? item.looking
+    }
 
     /// Radarr knows a movie by its TMDB number and Sonarr a show by its TVDB one. Not a movie waiting for a 4K copy,
     /// which is in the library.
@@ -608,9 +632,14 @@ private struct RequestDetail: View {
                 Section {
                     DetailHeader(picture: item.picture, title: item.title, symbol: item.symbol,
                                  facts: [subtitle(item.type, item.year)], stretches: false) {
-                        Label(item.looking.isEmpty ? item.note : "Looking for a copy",
-                              systemImage: mark(item.looking.isEmpty ? item.note : "Looking or downloading") ?? "clock")
+                        let isLooking = !item.looking.isEmpty
+                        let words = isLooking ? "Looking for a copy" : item.note
+                        let symbol = mark(isLooking ? "Looking or downloading" : item.note) ?? "clock"
+                        // In one text with its symbol, which a second line then stays centred under.
+                        Text("\(Image(systemName: symbol)) \(words)")
+                            .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
+                            .accessibilityLabel(words)
                     }
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
@@ -619,25 +648,56 @@ private struct RequestDetail: View {
                     if let status = item.status, !item.looking.isEmpty { LabeledContent("Request", value: status) }
                     let asked = Set(item.requests.flatMap(\.seasons)).sorted()
                     if !asked.isEmpty { LabeledContent("Asked For", value: seasonNames(asked)) }
+                    if let title = item.listed, store.movie(title) != nil || store.show(title) != nil {
+                        Button(item.type == "movie" ? "Go to Movie" : "Go to Show", systemImage: item.symbol) {
+                            dismiss()
+                            openTitle(title)
+                        }
+                    }
                 }
-                ForEach(item.looking.sorted { ($0.season ?? 0) < ($1.season ?? 0) }) { job in
-                    Section(job.season.map { "Season \($0) · " + episodeNames(job.episodes) } ?? "Why It Isn’t Here Yet") {
-                        Text(job.reason)
+                ForEach(looking.sorted { ($0.season ?? 0) < ($1.season ?? 0) }) { job in
+                    Section {
+                        Text(job.words)
+                        if let line = job.allowedLine { Text(line).foregroundStyle(.secondary) }
+                        if item.tmdbId ?? job.tmdbId != nil {
+                            Button("Choose a Copy…") { choosing = CopyChoice(season: job.season) }
+                        }
+                    } header: {
+                        Text(job.season.map { "Season \($0) · " + episodeNames(job.episodes) } ?? "Why It Isn’t Here Yet")
+                    } footer: {
+                        Text("See every copy found and what turned it down, to download one anyway or let some rules go once.")
                     }
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } }
-                if let deletable {
+                let movieJob = item.type == "movie" && (item.tmdbId ?? looking.first?.tmdbId) != nil ? looking.first : nil
+                if deletable != nil || movieJob != nil {
                     ToolbarItem(placement: .primaryAction) {
                         Menu("More", systemImage: "ellipsis") {
-                            Button("Delete…", systemImage: "trash", role: .destructive) { deleting = deletable }
+                            if let movieJob {
+                                Button("Choose a Copy…", systemImage: "list.bullet.rectangle") { choosing = CopyChoice(season: movieJob.season) }
+                            }
+                            if let deletable {
+                                Button("Delete…", systemImage: "trash", role: .destructive) { deleting = deletable }
+                            }
                         }
+                        .deletes($deleting)
                     }
                 }
             }
-            .deletes($deleting)
+            .sheet(item: $choosing) { choice in
+                if let tmdb = item.tmdbId ?? looking.first?.tmdbId {
+                    CopiesSheet(type: item.type, tmdb: tmdb, name: item.title, season: choice.season)
+                }
+            }
+            .task {
+                // tests/phone-screens.py: "bypass:open" (and "bypass:allow", "bypass:confirm") opens Choose a Copy.
+                guard Preview.word("bypass") != nil, let job = looking.first else { return }
+                try? await Task.sleep(for: .seconds(1))
+                choosing = CopyChoice(season: job.season)
+            }
         }
     }
 }
@@ -645,14 +705,13 @@ private struct RequestDetail: View {
 /// Someone's movies and shows, best known first.
 struct PersonPage: View {
     let person: PersonSummary
-    let choose: (SearchResults.Title) -> Void
     @State private var details: PersonDetails?
     @State private var failure: String?
 
     var body: some View {
         ScrollView {
-            if let details {
-                VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 28) {
+                if let details {
                     header(details)
                     // A director's own films come first.
                     let sections = [("Appears In", details.cast), ("Directed", details.directing)]
@@ -660,13 +719,14 @@ struct PersonPage: View {
                         if !titles.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 ShelfHeader(title)
-                                TitleGrid(titles: titles, choose: choose)
+                                TitleGrid(titles: titles)
                             }
                         }
                     }
                 }
-                .padding(.bottom, 40)
             }
+            .padding(.bottom, 40)
+            .fillsPage()
         }
         .overlay {
             if details == nil {
@@ -692,7 +752,7 @@ struct PersonPage: View {
                 .formatted(Date.FormatStyle(date: .long, time: .omitted, timeZone: .gmt))
             let facts = [details.department, born.map { "Born \($0)" } ?? "", details.place].filter { !$0.isEmpty }
             if !facts.isEmpty {
-                Text(facts.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Facts(facts).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             if !details.biography.isEmpty {
                 Text(details.biography).font(.callout).lineLimit(5).padding(.top, 4)
@@ -704,36 +764,30 @@ struct PersonPage: View {
     }
 }
 
-/// Text cut to a few lines, with More under it only when something was cut.
-private struct ShortenedText: View {
-    let text: String
-    let lines: Int
-    @Binding var isWhole: Bool
-    @State private var whole: CGFloat = 0
-    @State private var shown: CGFloat = 0
-
-    var body: some View {
-        Text(text).font(.body).lineLimit(isWhole ? nil : lines)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
-            .background {
-                Text(text).font(.body).fixedSize(horizontal: false, vertical: true).hidden()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { whole = $0 }
-            }
-        if !isWhole, whole > shown + 1 {
-            Button("More") { withAnimation { isWhole = true } }.font(.subheadline.weight(.semibold))
-        }
-    }
-}
-
-/// A title to ask for, with its seasons for a show, its scores and trailer, and more like it to open in turn.
+/// A title to ask for, with its seasons for a show, its scores and trailer, and more like it to open in turn: one the
+/// library has on its own page (`open`), under the sheet, which closes.
 struct RequestSheet: View {
-    let title: SearchResults.Title
+    let asked: TitleToAsk
+    let open: (SearchResults.Title) -> Void
+    @State private var path = NavigationPath()
+    @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    /// Written out, as the private state would make the one Swift writes private to this file.
+    init(asked: TitleToAsk, open: @escaping (SearchResults.Title) -> Void) { (self.asked, self.open) = (asked, open) }
+
     var body: some View {
-        NavigationStack {
-            RequestPage(title: title, isFirst: true) { dismiss() }
-                .navigationDestination(for: SearchResults.Title.self) { RequestPage(title: $0, isFirst: false) { dismiss() } }
+        NavigationStack(path: $path) {
+            RequestPage(asked, isFirst: true) { dismiss() }
+                .navigationDestination(for: SearchResults.Title.self) { RequestPage(TitleToAsk(title: $0), isFirst: false) { dismiss() } }
+        }
+        .environment(\.openTitle) { title in
+            if store.movie(title) != nil || store.show(title) != nil {
+                dismiss()
+                open(title)
+            } else {
+                path.append(title)
+            }
         }
         .presentationSizing(.page)     // On iPad, a page rather than a small card that cuts off the seasons.
     }
@@ -741,42 +795,30 @@ struct RequestSheet: View {
 
 /// One title in the request sheet, laid out as a movie's page in the library: the backdrop from edge to edge with the
 /// title over it, the facts and scores, Request beside the trailer, then the overview, seasons, ratings and more like
-/// it. Sends at most one request each time it opens.
-private struct RequestPage: View {
+/// it. Seerr takes at most one request each time it opens; one that failed can be tried again.
+struct RequestPage: View {
     let title: SearchResults.Title
     /// The sheet's own first page; a page opened from More Like This has Back as well.
     let isFirst: Bool
-    let close: () -> Void
-    @State private var details: TitleDetails?
-    @State private var seasons: Set<Int> = []
-    @State private var result: String?
-    /// Seerr took the request.
-    @State private var sent = false
-    @State private var isSending = false
+    /// Closes the sheet. Nothing on a tab's own stack.
+    let close: (() -> Void)?
+    @State private var asking: Asking
     @State private var abouts = Abouts.shared
     @State private var position = ScrollPosition(edge: .top)
-    @State private var showsWholeOverview = false
     @Environment(\.openURL) private var openURL
 
-    /// Opens with the request state and seasons the server read ahead, when Discover's answers brought them; the sheet
-    /// asks for them again as it opens.
-    init(title: SearchResults.Title, isFirst: Bool, close: @escaping () -> Void) {
-        self.title = title
-        self.isFirst = isFirst
-        self.close = close
-        let kept: TitleDetails? = Screens.shared.peek("title", ["type": title.type, "id": title.id])
-        _details = State(initialValue: kept)
-        _seasons = State(initialValue: kept.map { Preferences.startingSeasons($0.requestable) } ?? [])
+    init(_ asked: TitleToAsk, isFirst: Bool, close: (() -> Void)? = nil) {
+        (title, self.isFirst, self.close) = (asked.title, isFirst, close)
+        _asking = State(initialValue: Asking(asked.title, season: asked.season))
     }
 
     private var about: TitleAbout? { abouts[title.type, title.id] }
     private var backdrop: String? { title.backdrop ?? about?.backdrop }
-    private var requestable: Set<Int> { details?.requestable ?? [] }
-    private var canSend: Bool {
-        details?.canRequest == true && result == nil && !isSending && (title.type == "movie" || !seasons.isEmpty)
-    }
+    private var details: TitleDetails? { asking.details }
+    /// "Requested" once Seerr has taken a request, or where the title stands when there is nothing to ask for.
+    private var state: String? { asking.sent ? "Requested" : asking.state }
 
-    /// "2026 · Science Fiction · 2 hr, 47 min · PG-13", as much as is known.
+    /// "2026 · Science Fiction · 2 hr 47 min · PG-13", as much as is known.
     private var facts: [String] {
         [title.year, about?.genres.first ?? "", (about?.runtime ?? 0) > 0 ? length(Double((about?.runtime ?? 0) * 60)) : "",
          about?.certification ?? "", title.type == "tv" ? about?.networks.first ?? "" : ""]
@@ -798,56 +840,38 @@ private struct RequestPage: View {
                 if let details, !details.seasons.isEmpty { seasonList(details.seasons) }
                 overview
                 RatingsCard(about: about, showsTrailer: false)
-                if let more = about?.more, !more.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ShelfHeader("More Like This")
-                        Shelf {
-                            ForEach(more, id: \.self) { item in
-                                NavigationLink(value: item) {
-                                    Tile(picture: item.picture, symbol: item.symbol, title: item.title, note: item.year, badge: mark(item.note))
-                                }
-                                .buttonStyle(.plain)
-                                .frame(width: 112)
-                            }
-                        }
-                    }
-                }
+                MoreLikeThis(titles: about?.more ?? [])
             }
             .padding(.bottom, 40)
         }
         .scrollPosition($position)
         .heroBar(title.title, hasPicture: backdrop != nil)
         .toolbar {
-            ToolbarItem(placement: isFirst ? .cancellationAction : .topBarTrailing) {
-                Button(result == nil ? "Close" : "Done", systemImage: result == nil ? "xmark" : "checkmark", action: close)
-                    .disabled(isSending)
+            if let close {
+                ToolbarItem(placement: isFirst ? .cancellationAction : .topBarTrailing) {
+                    Button(asking.sent ? "Done" : "Close", systemImage: asking.sent ? "checkmark" : "xmark", action: close)
+                        .disabled(asking.isSending)
+                }
             }
         }
-        .interactiveDismissDisabled(isSending)
-        .animation(.smooth, value: about != nil)
-        .animation(.smooth, value: result)
+        .interactiveDismissDisabled(asking.isSending)
+        .animation(Motion.appear, value: about != nil)
+        .animation(Motion.appear, value: asking.line)
         .task {
-            do {
-                let found: TitleDetails = try await Helper.call("title", ["type": title.type, "id": title.id])
-                // Every season not yet asked for starts ticked: the main button says how many it asks for. Ticks made
-                // since the sheet opened stay, unless the seasons that can be asked for changed.
-                if details == nil || found.requestable != requestable { seasons = Preferences.startingSeasons(found.requestable) }
-                details = found
-            } catch {
-                result = error.localizedDescription
-            }
-            // tests/phone-screens.py: "send:sheet" presses Request, then closes the sheet once it has answered.
-            if isFirst, Preview.word("send") == "sheet" {
-                await send()
-                try? await Task.sleep(for: .seconds(1.5))
-                close()
-            }
+            await asking.read()
+            // tests/phone-screens.py: "send:sheet" presses Request, then closes the sheet once it has answered; "send:stay"
+            // leaves it open.
+            guard isFirst, let send = Preview.word("send"), send != "plus" else { return }
+            await asking.send()
+            guard send == "sheet" else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            close?()
         }
         .task {
             await abouts.load(title.type, title.id)
             // tests/phone-screens.py: "sheet:end" shows the bottom of the sheet, once all of it is there.
             if isFirst, Preview.word("sheet") == "end" {
-                for _ in 0..<50 where details == nil && result == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                for _ in 0..<50 where details == nil && asking.unread == nil { try? await Task.sleep(for: .milliseconds(100)) }
                 try? await Task.sleep(for: .seconds(1.5))
                 position.scrollTo(edge: .bottom)
             }
@@ -858,7 +882,7 @@ private struct RequestPage: View {
     private var actions: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                if let state = asked {
+                if let state {
                     Label(state, systemImage: mark(state) ?? "checkmark")
                         .font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 50)
@@ -868,7 +892,8 @@ private struct RequestPage: View {
                 }
                 if let trailer = about?.trailerURL {
                     Button { openURL(trailer) } label: {
-                        Image(systemName: "play.rectangle").font(.title3.weight(.semibold)).frame(width: 50, height: 50)
+                        Image(systemName: "play.rectangle").font(.title3.weight(.semibold)).keepsToItsRoom()
+                            .frame(width: 50, height: 50)
                     }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .circle)
@@ -876,36 +901,23 @@ private struct RequestPage: View {
                     .accessibilityHint("Opens YouTube")
                 }
             }
-            if let result {
-                Text(result).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            } else if let details, !details.canRequest, !details.message.isEmpty, asked == nil {
-                Text(details.message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if !asking.line.isEmpty {
+                Text(asking.line).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
         }
     }
 
+    /// Request, or Try Again after a read or a request that failed.
     private var sendButton: some View {
-        Button { Task { await send() } } label: {
-            if isSending {
+        Button { Task { await asking.press() } } label: {
+            if asking.isBusy {
                 ProgressView().tint(Color(.systemBackground))
             } else {
-                Label(requestName, systemImage: "plus")
+                Label(asking.button.name, systemImage: asking.button.symbol)
             }
         }
         .buttonStyle(MainButtonStyle())
-        .disabled(!canSend)
-    }
-
-    /// What the main button says once nothing more can be asked for: "Requested" or "In your library".
-    private var asked: String? {
-        if sent { return "Requested" }
-        guard let details, !details.canRequest else { return nil }
-        return title.note.isEmpty ? nil : title.note
-    }
-
-    private var requestName: String {
-        guard title.type == "tv", let details else { return "Request" }
-        return seasonsName(seasons, of: Set(details.seasons.map(\.number)))
+        .disabled(!asking.canPress)
     }
 
     @ViewBuilder private var overview: some View {
@@ -917,14 +929,14 @@ private struct RequestPage: View {
                     Text(tagline).font(.headline)
                 }
                 if !summary.isEmpty {
-                    ShortenedText(text: summary, lines: 4, isWhole: $showsWholeOverview)
+                    Overview(text: summary)
                 }
                 if !streaming.isEmpty {
                     StreamingLine(streaming: streaming, yours: about?.yours ?? [])
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal)
+            .pageMargins()
         }
     }
 
@@ -934,49 +946,34 @@ private struct RequestPage: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Seasons").font(.title3.bold())
                 Spacer()
-                if requestable.count > 1, result == nil {
-                    Button(seasons == requestable ? "Clear" : "Select All") { seasons = seasons == requestable ? [] : requestable }
+                if asking.requestable.count > 1, state == nil {
+                    let isAll = asking.seasons == asking.requestable
+                    Button(isAll ? "Clear" : "Select All") { asking.seasons = isAll ? [] : asking.requestable }
                         .font(.subheadline.weight(.semibold))
-                        .disabled(isSending)
+                        .disabled(asking.isSending)
                 }
             }
             VStack(spacing: 0) {
                 ForEach(all) { season in
-                    Toggle(isOn: Binding(get: { seasons.contains(season.number) || !season.requestable },
-                                         set: { if $0 { seasons.insert(season.number) } else { seasons.remove(season.number) } })) {
+                    Toggle(isOn: Binding(get: { asking.seasons.contains(season.number) || !season.requestable },
+                                         set: { if $0 { asking.seasons.insert(season.number) } else { asking.seasons.remove(season.number) } })) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Season \(season.number)").font(.body)
                             Text(season.requestable ? episodeCount(season.episodes) : "Requested or in your library")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(!season.requestable || result != nil || isSending)
+                    .disabled(!season.requestable || state != nil || asking.isSending)
                     .padding(.horizontal, 16)
+                    .padding(.vertical, 7)     // Within the 56, until larger text fills it.
                     .frame(minHeight: 56)
                     if season.id != all.last?.id { Divider().padding(.leading, 16) }
                 }
             }
             .background(.background.secondary, in: .rect(cornerRadius: 16, style: .continuous))
             // A long list puts the main button out of sight, so it is under the seasons as well.
-            if all.count > 4, asked == nil, details?.canRequest == true { sendButton }
+            if all.count > 4, state == nil, details?.canRequest == true { sendButton }
         }
-        .padding(.horizontal)
-    }
-
-    private func send() async {
-        guard canSend else { return }
-        isSending = true
-        defer { isSending = false }
-        do {
-            let reply: RequestOutcome = try await Helper.call("request", [
-                "type": title.type, "id": title.id,
-                "seasons": title.type == "tv" ? seasons.sorted() : NSNull()], timeout: 60)
-            sent = !["unavailable", "failed"].contains(reply.outcome)
-            result = [reply.message, reply.detail].compactMap(\.self).joined(separator: " ")
-            // Its row on a top list and its poster in Explore show Requested once the sheet closes, as after its +.
-            if sent { QuickRequests.shared.requested(title) }
-        } catch {
-            result = changeProblem(error)
-        }
+        .pageMargins()
     }
 }

@@ -20,29 +20,35 @@ enum Look {
     static let raised = Color(nsColor: NSColor(name: "raised") { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(srgbRed: 0.13, green: 0.13, blue: 0.14, alpha: 1) : .white
     })
-    /// For a problem, and nothing else: a request declined, a download that failed. Darker in light, to read on white.
+    /// For a problem, and nothing else: a request declined, a download that failed. Much darker in light, to read on
+    /// white.
     static let amber = Color(nsColor: NSColor(name: "amber") { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .systemOrange : NSColor(srgbRed: 0.72, green: 0.42, blue: 0, alpha: 1)
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .systemOrange : NSColor(srgbRed: 0.59, green: 0.31, blue: 0, alpha: 1)
     })
+    /// `.secondary` for words over a Backdrop, where the usual grey is too pale to read on a cover's colors. It goes on the
+    /// words themselves: set once on what holds them, a Text with a `.secondary` of its own keeps the usual grey, and the
+    /// lines, chevrons and empty covers among them take this one instead of their own.
+    static let onBackdrop = Color.primary.opacity(0.8)
     /// Behind every screen, and what a hero fades into at its foot: white, or nearly black.
     static let pageColor = Color(nsColor: NSColor(name: "page") { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(srgbRed: 0.082, green: 0.082, blue: 0.086, alpha: 1) : .white
     })
 }
 
-/// The main window's width, and its page margin, which follows it: 56 points, down to 28 in a window about 900 wide.
+/// The main window's size, and its page margin, which follows its width: 56 points, down to 28 in a window about 900 wide.
 @Observable final class MainWindow {
     static let shared = MainWindow()
     private(set) var width: CGFloat = 1280
+    private(set) var height: CGFloat = 800
     private(set) var margin: CGFloat = 56
     /// The toolbar's tabs, as wide as the system draws them, and the server's capsule with its words.
     var tabs: CGFloat = 540
     var server: CGFloat = 80
 
     static func margin(for width: CGFloat) -> CGFloat { min(max(28 + (width - 900) * 0.1, 28), 56).rounded() }
-    func fit(_ width: CGFloat) {
-        self.width = width
-        margin = Self.margin(for: width)
+    func fit(_ size: CGSize) {
+        (width, height) = (size.width, size.height)
+        margin = Self.margin(for: size.width)
     }
 }
 
@@ -85,16 +91,6 @@ private struct WhileOnShow<ID: Equatable>: ViewModifier {
     func body(content: Content) -> some View {
         content.task(id: Run(id: id, isOnShow: isOnShow)) { if isOnShow { await action() } }
     }
-}
-
-/// Motion is quick and never bounces. Scale and movement stop under Reduce Motion; fades stay.
-/// Nothing animates in answer to a key press.
-enum Motion {
-    static let press = Animation.easeOut(duration: 0.12)
-    static let hover = Animation.smooth(duration: 0.2)
-    static let layout = Animation.smooth(duration: 0.3)
-    static let appear = Animation.easeOut(duration: 0.2)
-    static let progress = Animation.linear(duration: 0.4)
 }
 
 /// Shrinks a little the moment it is pressed.
@@ -149,6 +145,28 @@ struct GlassButton: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .opacity(isEnabled ? 1 : 0.4)
             .animation(Motion.press, value: configuration.isPressed)
+    }
+}
+
+/// On a picture in place of Play, for a movie that has just downloaded, until Jellyfin has added it.
+struct GettingReady: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text("Getting Ready")
+        }
+        .font(.system(size: 15, weight: .semibold))
+        .padding(.horizontal, 22)
+        .frame(height: 44)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Under Getting Ready: when it can play.
+struct ReadySoon: View {
+    var body: some View {
+        Text(Library.Movie.canPlaySoon).font(.system(size: 13)).foregroundStyle(.secondary).readableOnPicture().padding(.top, 14)
     }
 }
 
@@ -369,11 +387,13 @@ struct WhenSeen<Content: View>: View {
 /// A titled row of posters that scrolls sideways. No scroll bar: under the pointer, arrows on its ends move it a
 /// window's width at a time, as the TV app's rows do. A trackpad still swipes it.
 struct Shelf<Header: View, Content: View>: View {
-    @ViewBuilder var header: Header
-    @ViewBuilder var content: Content
+    /// How far along it opens, and goes to when that changes: a season's row, at the next episode.
+    private let start: CGFloat
     /// Builds only the posters in view: More Like This, on a page that has to open within a frame. A lazy stack takes its
     /// height from its first poster, so the posters must all be one height (`PosterCard.reservesLines`).
-    var lazy = false
+    private let lazy: Bool
+    private let header: Header
+    private let content: Content
 
     /// Where the row is scrolled to, how much of it is in view, and how wide all of it is. A row with a leading inset
     /// rests scrolled to less than zero; the offset here counts from where it rests, as `scrollTo(x:)` does.
@@ -381,10 +401,16 @@ struct Shelf<Header: View, Content: View>: View {
         var offset: CGFloat = 0, visible: CGFloat = 0, whole: CGFloat = 0
     }
 
-    @State private var position = ScrollPosition(edge: .leading)
+    @State private var position: ScrollPosition
     @State private var span = Span()
     /// tests/screens.py: "arrows:on" shows the arrows without the pointer.
     @State private var isHovered = Preview.word("arrows") == "on"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(start: CGFloat = 0, lazy: Bool = false, @ViewBuilder header: () -> Header, @ViewBuilder content: () -> Content) {
+        (self.start, self.lazy, self.header, self.content) = (start, lazy, header(), content())
+        _position = State(initialValue: start > 0 ? ScrollPosition(x: start) : ScrollPosition(edge: .leading))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -401,6 +427,7 @@ struct Shelf<Header: View, Content: View>: View {
             .onScrollGeometryChange(for: Span.self) {
                 Span(offset: $0.contentOffset.x + $0.contentInsets.leading, visible: $0.containerSize.width, whole: $0.contentSize.width)
             } action: { _, new in span = new }
+            .onChange(of: start) { withAnimation(reduceMotion ? nil : Motion.layout) { position.scrollTo(x: start) } }
             .overlay(alignment: .leading) { arrow(back: true) }
             .overlay(alignment: .trailing) { arrow(back: false) }
             .onHover { isHovered = $0 }
@@ -441,7 +468,7 @@ struct Shelf<Header: View, Content: View>: View {
 
 extension Shelf where Header == ShelfTitle {
     init(title: String, count: Int? = nil, more: (() -> Void)? = nil, lazy: Bool = false, @ViewBuilder content: () -> Content) {
-        self.init(header: { ShelfTitle(title: title, count: count, more: more) }, content: content, lazy: lazy)
+        self.init(lazy: lazy, header: { ShelfTitle(title: title, count: count, more: more) }, content: content)
     }
 }
 
@@ -484,45 +511,8 @@ struct QuietMenu<Content: View>: View {
     }
 }
 
-/// Views side by side, running onto the next line where the width runs out, as words do.
-struct Flow: Layout {
-    var spacing: CGFloat = 22
-    var lineSpacing: CGFloat = 8
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let lines = lines(subviews, width: proposal.width ?? .infinity)
-        return CGSize(width: lines.map(\.width).max() ?? 0,
-                      height: lines.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(lines.count - 1, 0)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for line in lines(subviews, width: bounds.width) {
-            var x = bounds.minX
-            for index in line.views {
-                subviews[index].place(at: CGPoint(x: x, y: y + line.height / 2), anchor: .leading, proposal: .unspecified)
-                x += subviews[index].sizeThatFits(.unspecified).width + spacing
-            }
-            y += line.height + lineSpacing
-        }
-    }
-
-    private func lines(_ subviews: Subviews, width: CGFloat) -> [(views: [Int], width: CGFloat, height: CGFloat)] {
-        var lines: [(views: [Int], width: CGFloat, height: CGFloat)] = []
-        for (index, subview) in subviews.enumerated() {
-            let size = subview.sizeThatFits(.unspecified)
-            if let last = lines.last, last.width + spacing + size.width <= width {
-                lines[lines.count - 1] = (last.views + [index], last.width + spacing + size.width, max(last.height, size.height))
-            } else {
-                lines.append(([index], size.width, size.height))
-            }
-        }
-        return lines
-    }
-}
-
-/// A backdrop filling the top of a page under the toolbar, darker on the left under white words and fading into the
-/// page at its foot. `content` stands on its lower left; the hero grows with it past `height`.
+/// A backdrop filling the top of a page under the toolbar, darker at the lower left, under white words, and fading into
+/// the page at its foot. `content` stands on its lower left; the hero grows with it past `height`.
 struct Hero<Content: View>: View {
     let backdrop: String?
     let height: CGFloat
@@ -540,10 +530,8 @@ struct Hero<Content: View>: View {
             .background {
                 ZStack {
                     WideImage(id: backdrop.map { "wide:" + $0 })
-                    LinearGradient(stops: [.init(color: .black.opacity(0.6), location: 0), .init(color: .black.opacity(0.25), location: 0.42),
-                                           .init(color: .clear, location: 0.7)], startPoint: .leading, endPoint: .trailing)
-                    LinearGradient(stops: [.init(color: Look.pageColor.opacity(0), location: 0.6), .init(color: Look.pageColor, location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
+                    LargestImage(id: backdrop)
+                    HeroShade(page: Look.pageColor, foot: bottom + 90)
                 }
                 .padding(.bottom, -90)     // On under the start of the rows below.
                 .stretchesOnPull()
@@ -551,8 +539,102 @@ struct Hero<Content: View>: View {
     }
 }
 
-/// A title's logo on a hero, or its name in large type when it has none. Nothing shows for the first moments the logo
-/// is being asked for, so the name doesn't flash before it; a slow logo replaces the name.
+extension View {
+    /// For a scroll view with a picture at its top, under the toolbar: the toolbar draws nothing behind the tabs until the
+    /// page has scrolled `distance` down, when its edge comes back for what goes under it. `screen` is the tab, whose
+    /// toolbar the window sets (`ToolbarOverPictures`); a page of its own sets it itself. Off for a page without a picture.
+    func pictureUnderToolbar(_ isOn: Bool = true, until distance: CGFloat, on screen: ContentView.Section? = nil) -> some View {
+        modifier(PictureUnderToolbar(isOn: isOn, distance: distance, screen: screen))
+    }
+}
+
+/// Keeps how far the page is itself: kept by the page, the change drew the whole page again as the picture left the tabs.
+private struct PictureUnderToolbar: ViewModifier {
+    let isOn: Bool
+    let distance: CGFloat
+    let screen: ContentView.Section?
+    @Environment(Store.self) private var store
+    @State private var isPast = false
+
+    func body(content: Content) -> some View {
+        let isUnder = isOn && !isPast, distance = distance
+        let followed = content
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > distance } action: { isPast = $1 }
+            .scrollEdgeEffectHidden(isUnder, for: .top)
+        if let screen {
+            followed.onChange(of: isUnder, initial: true) {
+                if isUnder { store.heroesUnderToolbar.insert(screen) } else { store.heroesUnderToolbar.remove(screen) }
+            }
+        } else {
+            followed.toolbarBackgroundVisibility(isUnder ? .hidden : .automatic, for: .windowToolbar)
+        }
+    }
+}
+
+/// The toolbar over the tab on show. Read here, not by the window: there, each change drew every tab it keeps again, a stall
+/// of 50 ms as a picture left the tabs.
+struct ToolbarOverPictures: ViewModifier {
+    let shown: ContentView.Section
+    @Environment(Store.self) private var store
+
+    func body(content: Content) -> some View {
+        content.toolbarBackgroundVisibility(store.heroesUnderToolbar.contains(shown) ? .hidden : .automatic, for: .windowToolbar)
+    }
+}
+
+/// Where a picture at the top is among the titles it turns through, level with its buttons: the one on show is a short
+/// bar. A click shows that one.
+struct HeroDots: View {
+    let names: [String]
+    @Binding var index: Int
+    /// The hero's `bottom`.
+    let bottom: CGFloat
+
+    var body: some View {
+        if names.count > 1 {
+            HStack(spacing: 0) {
+                ForEach(names.indices, id: \.self) { i in
+                    let isShown = i == index % names.count
+                    Button { withAnimation(.easeOut(duration: 0.3)) { index = i } } label: {
+                        Capsule().fill(.white.opacity(isShown ? 0.95 : 0.45)).frame(width: isShown ? 18 : 6, height: 6)
+                            .frame(width: isShown ? 32 : 20, height: 44)     // More than the dot takes the click.
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(names[i])
+                    .accessibilityAddTraits(isShown ? .isSelected : [])
+                }
+            }
+            .padding(.trailing, Look.page - 7)     // The last dot ends at the page's margin.
+            .padding(.bottom, bottom)
+        }
+    }
+}
+
+extension View {
+    /// Moves a picture at the top on to its next title after nine seconds, unless it is held, by the pointer on it say, or
+    /// the person has Reduce Motion on. Another title on show, or letting go, starts the nine seconds again.
+    func turns(_ index: Binding<Int>, among count: Int, isHeld: Bool) -> some View {
+        modifier(Turns(index: index, count: count, isHeld: isHeld))
+    }
+}
+
+private struct Turns: ViewModifier {
+    @Binding var index: Int
+    let count: Int, isHeld: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(Store.self) private var store
+
+    func body(content: Content) -> some View {
+        content.whileOnShow(id: [index, count, isHeld || reduceMotion ? 1 : 0]) {
+            guard count > 1, !isHeld, !reduceMotion, !Preview.isOn else { return }     // tests/screens.py photographs the first.
+            repeat { try? await Task.sleep(for: .seconds(9)) } while !Task.isCancelled && store.menuIsOpen
+            if !Task.isCancelled { withAnimation(.easeInOut(duration: 0.8)) { index = (index + 1) % count } }
+        }
+    }
+}
+
+/// A title's logo on a hero, or its name in large type when it has none or the logo is slow to come (`waitsForLogo`).
 struct HeroMark: View {
     let logo: String?
     let asking: Bool
@@ -564,7 +646,7 @@ struct HeroMark: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            if let image = logo.flatMap({ Pictures.shared.images[$0] }) {
+            if let image = logo.flatMap({ Pictures.shared[$0] }) {
                 Image(nsImage: image).resizable().scaledToFit()
                     .frame(maxWidth: width, maxHeight: height, alignment: .bottomLeading)
                     .transition(.opacity)
@@ -575,27 +657,16 @@ struct HeroMark: View {
                     .transition(.opacity)
             }
         }
-        .frame(minHeight: 84, alignment: .bottomLeading)
+        // A logo's room is kept until it comes. A name takes only its own, so what is over it stays close.
+        .frame(minHeight: logo != nil || asking ? 84 : nil, alignment: .bottomLeading)
         .shadow(color: .black.opacity(0.3), radius: 10)
         .animation(Motion.appear, value: settled)
-        .animation(Motion.appear, value: logo.flatMap { Pictures.shared.images[$0] } != nil)
+        .animation(Motion.appear, value: logo.flatMap { Pictures.shared[$0] } != nil)
+        .animation(Motion.layout, value: logo != nil || asking)     // What is over it moves with its room.
         .accessibilityElement()
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isHeader)
-        .task(id: [logo ?? "", String(asking)]) {
-            settled = false
-            guard !asking else { return }
-            if let logo {
-                // The logo, or two seconds, whichever comes first.
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { await Pictures.shared.load(logo) }
-                    group.addTask { try? await Task.sleep(for: .seconds(2)) }
-                    await group.next()
-                    group.cancelAll()
-                }
-            }
-            settled = true
-        }
+        .waitsForLogo(logo, asking: asking, of: title, settled: $settled)
     }
 }
 
@@ -660,12 +731,65 @@ struct WideCard<Corner: View, Actions: View>: View {
     }
 }
 
-/// A backdrop filling its frame, or a quiet grey until it loads.
-struct WideImage: View {
+/// A poster or cover, or a stand-in when there isn't one.
+struct Picture: View {
     let id: String?
+    let title: String
+    let symbol: String
+    let width: CGFloat
+    /// Takes the width it is given instead of `width`, which then only sets the corners and the stand-in's text.
+    var fills = false
+
+    static func radius(_ width: CGFloat) -> CGFloat { max(4, width / 14) }
+    private var image: NSImage? { id.flatMap { Pictures.shared[$0] } }
 
     var body: some View {
-        let image = id.flatMap { Pictures.shared.images[$0] }
+        let shape = RoundedRectangle(cornerRadius: Self.radius(width), style: .continuous)
+        // Audiobook covers are often square, so show all of it on a blurred copy. A poster, or a cover within a hair of its
+        // shape, fills the frame instead: a blur nobody sees still costs a blur. The two have an overlay each: in one, the
+        // copy that fills the frame, larger than it, would set the size the whole one is fitted to.
+        let isPoster = image.map { abs($0.size.width / $0.size.height - 2.0 / 3) <= 0.01 } ?? true
+        Rectangle().fill(.quaternary)
+            .aspectRatio(2.0 / 3, contentMode: .fit)
+            .frame(width: fills ? nil : width, height: fills ? nil : width * 1.5)
+            .overlay {
+                if let image, !isPoster {
+                    Image(nsImage: image).resizable().scaledToFill().blur(radius: width / 6, opaque: true).transition(.opacity)
+                }
+            }
+            .overlay {
+                if let image {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: isPoster ? .fill : .fit).transition(.opacity)
+                } else {
+                    VStack(spacing: width * 0.07) {
+                        Image(systemName: symbol).font(.system(size: width * (width < 80 ? 0.3 : 0.18), weight: .light))
+                        // Too small to read on a little picture.
+                        if width >= 80 {
+                            Text(title).font(.system(size: width * 0.085, weight: .semibold, design: .serif))
+                                .multilineTextAlignment(.center).lineLimit(4)
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(width * 0.1)
+                    .transition(.opacity)
+                }
+            }
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
+        .animation(Motion.appear, value: image != nil)
+        .accessibilityHidden(true)
+        .task(id: id) { if let id { await Pictures.shared.load(id) } }
+    }
+}
+
+/// A backdrop filling its frame, or a quiet grey until it loads. `fallback` is a picture to show until then, or for good
+/// where none comes, as offline.
+struct WideImage: View {
+    let id: String?
+    var fallback: String?
+
+    var body: some View {
+        let image = id.flatMap { Pictures.shared[$0] } ?? fallback.flatMap { Pictures.shared[$0] }
         Rectangle().fill(.quaternary)
             .overlay {
                 if let image { Image(nsImage: image).resizable().scaledToFill().transition(.opacity) }
@@ -674,6 +798,7 @@ struct WideImage: View {
             .animation(Motion.appear, value: image != nil)
             .accessibilityHidden(true)
             .task(id: id) { if let id { await Pictures.shared.load(id) } }
+            .task(id: fallback) { if let fallback { await Pictures.shared.load(fallback) } }
     }
 }
 
@@ -682,7 +807,7 @@ struct Backdrop: View {
     let picture: String?
 
     var body: some View {
-        if let image = picture.flatMap({ Pictures.shared.images[$0] }) {
+        if let image = picture.flatMap({ Pictures.shared[$0] }) {
             Rectangle().fill(.clear)
                 .overlay { Image(nsImage: image).resizable().scaledToFill().blur(radius: 60, opaque: true).saturation(1.4) }
                 .overlay { Rectangle().fill(.background).opacity(0.3) }
@@ -694,8 +819,7 @@ struct Backdrop: View {
     }
 }
 
-/// Shown above every screen when something on the server needs attention. Nothing while it can't be reached: each
-/// screen starts with the quiet offline line then (OfflineNote).
+/// Shown above every screen when something on the server needs attention, or its answer failed.
 struct StatusBanner: View {
     var showsListAge = false
     @Environment(Store.self) private var store
@@ -711,10 +835,10 @@ struct StatusBanner: View {
     }
 
     var body: some View {
-        if Reach.shared.isOnline, !lines.isEmpty {
+        if !lines.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(lines, id: \.self) {
-                    Label($0, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                    Outcome($0)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -855,5 +979,6 @@ extension View {
 
 private struct ArrivingPage: ViewModifier {
     @Environment(Store.self) private var store
-    func body(content: Content) -> some View { content.modifier(Arriving(arrival: store.arrival, isNew: true)) }
+    // Not at launch, where the offline page can be there from the start.
+    func body(content: Content) -> some View { content.modifier(Arriving(arrival: store.arrival, isNew: store.arrival.number > 0)) }
 }

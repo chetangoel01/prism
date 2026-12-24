@@ -6,11 +6,9 @@ import SwiftUI
 /// Movies or shows for one choice, with the choices along the top and more coming as the person scrolls.
 struct ExplorePage: View {
     @State private var model: Exploring
-    let choose: (SearchResults.Title) -> Void
 
-    init(choice: ExploreChoice, services: [StreamingService], choose: @escaping (SearchResults.Title) -> Void) {
+    init(choice: ExploreChoice, services: [StreamingService]) {
         _model = State(initialValue: Exploring(choice, services: services))
-        self.choose = choose
     }
 
     var body: some View {
@@ -18,7 +16,7 @@ struct ExplorePage: View {
             VStack(alignment: .leading, spacing: 18) {
                 ExploreFilters(model: model)
                 PosterGrid {
-                    ForEach(model.titles, id: \.self) { DiscoverTile(title: $0, choose: choose) }
+                    ForEach(model.titles, id: \.self) { DiscoverTile(title: $0) }
                 }
                 if !model.titles.isEmpty { footer }
             }
@@ -113,15 +111,16 @@ struct ExploreFilters: View {
                     }
                     .labelStyle(.iconOnly)
                     .font(.subheadline.weight(.semibold))
+                    .keepsToItsRoom()
                     .frame(width: 36, height: 36)
                     .background(Color(.secondarySystemFill), in: .circle)
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal)
+            .pageMargins()
         }
         .scrollIndicators(.hidden)
-        .animation(.smooth, value: model.choice)
+        .animation(Motion.layout, value: model.choice)
     }
 
     private func menu(_ title: String, symbol: String? = nil, isSet: Bool, @ViewBuilder content: () -> some View) -> some View {
@@ -133,7 +132,7 @@ struct ExploreFilters: View {
             }
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 14)
-            .frame(height: 34)
+            .frame(minHeight: 34)
             .foregroundStyle(isSet ? Color.accentColor : .primary)
             .background(isSet ? Color.accentColor.opacity(0.16) : Color(.secondarySystemFill), in: .capsule)
             .contentShape(.capsule)
@@ -150,11 +149,10 @@ struct ChartPage: View {
     /// The screens tests' words were acted on: the list reads itself again each time a page closes over it.
     @State private var previewed = false
     @Environment(\.openURL) private var openURL
-    let choose: (SearchResults.Title) -> Void
+    @Environment(\.openTitle) private var openTitle
 
-    init(summary: ChartSummary, choose: @escaping (SearchResults.Title) -> Void) {
+    init(summary: ChartSummary) {
         _model = State(initialValue: Charting(summary))
-        self.choose = choose
     }
 
     private var shown: [SearchResults.Title] {
@@ -169,12 +167,10 @@ struct ChartPage: View {
                     if model.chart == nil, model.failure == nil {
                         ForEach(0..<8, id: \.self) { _ in ChartRowPlaceholder(rank: 34, poster: 54, spacing: 12) }
                     } else {
-                        ForEach(shown, id: \.self) { title in
-                            ChartRow(title: title, choose: choose)
-                        }
+                        ForEach(shown, id: \.self) { ChartRow(title: $0) }
                     }
                 }
-                .padding(.horizontal)
+                .pageMargins()
             }
             .padding(.vertical, 8)
         }
@@ -185,10 +181,9 @@ struct ChartPage: View {
                             action: ("Try Again", { Task { await model.load() } }))
             }
         }
-        .animation(.easeOut(duration: 0.2), value: model.chart == nil)
+        .animation(Motion.appear, value: model.chart == nil)
         .overlay(alignment: .bottom) { QuickRequestBar() }
-        .navigationTitle(model.summary.name)
-        .navigationBarTitleDisplayMode(.inline)
+        .nameInBar(model.summary.name, after: 40)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("Options", systemImage: "ellipsis") {
@@ -199,7 +194,7 @@ struct ChartPage: View {
                 }
             }
         }
-        .animation(.smooth, value: hidesOwned)
+        .animation(Motion.layout, value: hidesOwned)
         .task {
             await model.load()
             await preview()
@@ -217,7 +212,7 @@ struct ChartPage: View {
         try? await Task.sleep(for: .seconds(0.5))
         switch Preview.word("send") {
         case "plus": QuickRequests.shared.request(title)
-        case "sheet": choose(title)
+        case "sheet": openTitle(title)
         default: break
         }
     }
@@ -230,7 +225,7 @@ struct ChartPage: View {
                 Text(model.detail).font(.subheadline).foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal)
+        .pageMargins()
     }
 }
 
@@ -255,14 +250,14 @@ struct ChartRowPlaceholder: View {
 /// A top list's row: its place, poster, name, year, Tomatometer and state, with + to ask for a movie.
 private struct ChartRow: View {
     let title: SearchResults.Title
-    let choose: (SearchResults.Title) -> Void
+    @Environment(\.openTitle) private var openTitle
     @State private var requests = QuickRequests.shared
 
     var body: some View {
         let asked = requests.isAsked(title)
         let state = asked ? "Requested" : title.note
         HStack(spacing: 12) {
-            Button { choose(title) } label: {
+            Button { openTitle(title) } label: {
                 HStack(spacing: 12) {
                     Text(title.rank.map(String.init) ?? "")
                         .font(.title3.weight(.bold)).monospacedDigit()
@@ -289,24 +284,23 @@ private struct ChartRow: View {
             }
             .buttonStyle(.plain)
             if title.canAsk, !asked {
-                Button { requests.request(title) } label: {
-                    Image(systemName: "plus").font(.subheadline.weight(.bold)).frame(width: 34, height: 34)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("Request \(title.title)")
-                .transition(.scale.combined(with: .opacity))
+                AddButton(label: "Request \(title.title)") { requests.request(title) }
+                    .transition(.scale.combined(with: .opacity))
             }
         }
         .padding(.vertical, 8)
-        .animation(.smooth, value: asked)
+        .animation(Motion.layout, value: asked)
         .sensoryFeedback(.success, trigger: asked) { _, now in now }
     }
 }
 
-/// Discover's Top Lists: a card for each, with its mark and the first few posters fanned out.
+/// Discover's Top Lists: a card for each, with its mark and the first few posters fanned out. Larger text makes it
+/// taller, every one in the row alike, and at the largest sizes one poster leaves the name its room.
 struct ChartCard: View {
     let summary: ChartSummary
+    /// Two lines of name and the count.
+    @ScaledMetric(relativeTo: .headline) private var words: CGFloat = 66
+    @Environment(\.dynamicTypeSize) private var size
 
     private var tint: Color {
         switch summary.kind {
@@ -318,19 +312,20 @@ struct ChartCard: View {
     }
 
     var body: some View {
+        let posters = Array(summary.pictures.prefix(size.isAccessibilitySize ? 1 : 3))
         HStack(alignment: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 RatingMark(kind: summary.kind, size: 24)
                 Spacer(minLength: 0)
                 Text(summary.name).font(.headline).lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("\(summary.count) movies").font(.caption).opacity(0.75)
+                Text("\(summary.count) movies").font(.caption).lineLimit(1).opacity(0.75)
             }
             .frame(maxHeight: .infinity, alignment: .topLeading)
             .layoutPriority(1)     // The posters give way to the name.
             Spacer(minLength: 4)
             ZStack(alignment: .bottomTrailing) {
-                ForEach(Array(summary.pictures.prefix(3).enumerated().reversed()), id: \.offset) { index, picture in
+                ForEach(Array(posters.enumerated().reversed()), id: \.offset) { index, picture in
                     Artwork(id: picture, title: "", symbol: "film", radius: 6)
                         .frame(width: 62)
                         .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
@@ -340,12 +335,12 @@ struct ChartCard: View {
             }
             // Offsets and turns don't take up room, so the frame holds the whole fan: three posters 22 pt
             // apart plus what the back one leans, and the name never runs under them.
-            .frame(width: 62 + 2 * 22 + 8, alignment: .bottomTrailing)
+            .frame(width: size.isAccessibilitySize ? 62 : 62 + 2 * 22 + 8, alignment: .bottomTrailing)
             .padding(.trailing, 4)
         }
         .foregroundStyle(.white)
         .padding(16)
-        .frame(width: 300, height: 150)
+        .frame(width: 300, height: 84 + words)
         .background(tint.gradient, in: .rect(cornerRadius: 20, style: .continuous))
         .contentShape(.rect(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .ignore)
@@ -356,12 +351,13 @@ struct ChartCard: View {
 /// A streaming service to browse by: its logo, or its name on a tile when there is none.
 struct ServiceTile: View {
     let service: StreamingService
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         VStack(spacing: 6) {
             ZStack {
                 RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.quaternary)
-                if let image = service.picture.flatMap({ Pictures.shared.images[$0] }) {
+                if let image = service.picture.flatMap({ Pictures.shared[$0] }) {
                     Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
                 } else {
                     Text(service.name).font(.subheadline.weight(.bold)).multilineTextAlignment(.center).padding(6)
@@ -372,12 +368,13 @@ struct ServiceTile: View {
             .clipShape(.rect(cornerRadius: 18, style: .continuous))
             // An edge for a logo as dark as the page, as Netflix's is in dark mode.
             .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.separator, lineWidth: 0.5) }
-            Text(service.name).font(.caption).lineLimit(1).foregroundStyle(.secondary)
+            Text(service.name).font(.caption).lineLimit(size > .xLarge ? 2 : 1, reservesSpace: true)
+                .multilineTextAlignment(.center).foregroundStyle(.secondary)
         }
-        .frame(width: 84)
+        .frame(width: size.isAccessibilitySize ? 112 : 84)
         .contentShape(.rect)
         .task(id: service.picture) { if let picture = service.picture { await Pictures.shared.load(picture) } }
-        .animation(.smooth, value: service.picture.flatMap { Pictures.shared.images[$0] } != nil)
+        .animation(Motion.appear, value: service.picture.flatMap { Pictures.shared[$0] } != nil)
     }
 }
 

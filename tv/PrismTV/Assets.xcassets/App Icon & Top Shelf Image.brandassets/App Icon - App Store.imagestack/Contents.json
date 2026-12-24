@@ -1,0 +1,20 @@
+{
+  "layers": [
+    {
+      "filename": "Amber.imagestacklayer"
+    },
+    {
+      "filename": "Rose.imagestacklayer"
+    },
+    {
+      "filename": "Violet.imagestacklayer"
+    },
+    {
+      "filename": "Back.imagestacklayer"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

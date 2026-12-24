@@ -11,7 +11,8 @@ rows and a restart (a new pid) from a shell and from a LaunchAgent, as the front
 list and a pause over HTTP; what a qBittorrent that doesn't answer says; and the VPN's state from fresh, stale and
 troubled status files, a refused country change, and a reconnect with and without a daemon to take it. It also
 checks setup.py's update of a Servarr app against a stand-in for its update list: a 500, as when Servarr's update
-service fails, lets setup go on, and a 401 still stops it. The test's LaunchAgents are booted out at the end. Takes about two minutes, one of them waiting out a reconnect nobody takes.
+service fails, lets setup go on, and a 401 still stops it; and that a settings.json that isn't JSON stops setup and
+is left as it is (659). The test's LaunchAgents are booted out at the end. Takes about two minutes, one of them waiting out a reconnect nobody takes.
 See failure-modes.md (397 to 404).
 """
 import http.server
@@ -136,6 +137,30 @@ def servarr_update():
         check('and stops on any other refusal', reply == '401', reply)
     finally:
         server.shutdown()
+
+
+# setup.py's saved_settings() in a home of its own, with settings.json holding what it is given.
+SETTINGS = '''
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('setup', sys.argv[1])
+setup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(setup)
+setup.STATE.mkdir(parents=True, exist_ok=True)
+(setup.STATE / 'settings.json').write_text(sys.argv[2])
+print(setup.saved_settings())
+'''
+
+
+def settings_unreadable():
+    """A settings.json that is there and isn't JSON stops setup and is left as it is (failure-modes.md, 659)."""
+    home = SCRATCH / 'unreadable'
+    home.mkdir()
+    junk = '{"radarr": {"key": "kept"},}'     # A stray comma, as a part added by hand can leave.
+    done = subprocess.run([sys.executable, '-I', '-c', SETTINGS, str(ROOT / 'server/setup.py'), junk],
+                          env={**os.environ, 'HOME': str(home)}, capture_output=True, text=True, timeout=60)
+    kept = [path.read_text() for path in home.rglob('settings.json')]
+    check('setup stops at a settings.json that isn’t JSON, and leaves it as it is',
+          done.returncode == 1 and kept == [junk], f'exit {done.returncode}, {done.stdout.strip()[-80:]!r}')
 
 
 def agent(label, arguments, **more):
@@ -311,6 +336,7 @@ def main():
         vpn()
         downloads(torrents)
         servarr_update()
+        settings_unreadable()
     finally:
         for label in (RADARR, ASKER):
             booted_out(label)

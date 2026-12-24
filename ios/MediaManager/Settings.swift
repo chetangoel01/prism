@@ -57,6 +57,13 @@ struct SettingsScreen: View {
                     row(.devices, "Devices", "laptopcomputer.and.iphone", .green, value: devices.map { "\($0.count)" })
                     LabeledContent("Connected As", value: Helper.pairing?.name ?? "")
                     Button("Disconnect…", role: .destructive) { isForgetting = true }
+                        .confirmationDialog("Disconnect from \(Helper.serverName)?", isPresented: $isForgetting, titleVisibility: .visible) {
+                            Button("Disconnect", role: .destructive) { Task { await disconnect() } }
+                        } message: {
+                            Text(Reach.shared.isOnline
+                                 ? "This \(Helper.device) forgets its key, and \(Helper.serverName) stops listing it. To use it again, connect it and allow it on another device."
+                                 : "This \(Helper.device) forgets its key. \(Helper.serverName) isn’t answering, so it keeps listing this \(Helper.device) until it’s removed in Settings → Devices on another device.")
+                        }
                 } header: {
                     Text("This " + Helper.device)
                 } footer: {
@@ -93,13 +100,6 @@ struct SettingsScreen: View {
                 async let read: Void = loadDevices()
                 _ = await (preferences, vpn, read)
             }
-            .confirmationDialog("Disconnect from \(Helper.serverName)?", isPresented: $isForgetting, titleVisibility: .visible) {
-                Button("Disconnect", role: .destructive) { Task { await disconnect() } }
-            } message: {
-                Text(Reach.shared.isOnline
-                     ? "This \(Helper.device) forgets its key, and \(Helper.serverName) stops listing it. To use it again, connect it and allow it on another device."
-                     : "This \(Helper.device) forgets its key. \(Helper.serverName) isn’t answering, so it keeps listing this \(Helper.device) until it’s removed in Settings → Devices on another device.")
-            }
         }
         // Over Settings and its pages, rather than closing it to show over the tabs.
         .modifier(AllowsRequests())
@@ -123,6 +123,7 @@ struct SettingsScreen: View {
     /// Connect says the server still lists it.
     private func disconnect() async {
         let server = Helper.serverName
+        await Downloaded.shared.sendPlaces()     // While its key still works: another server couldn't take them.
         var told = false
         if let id = Helper.pairing?.id {
             let removed: Nothing? = try? await Helper.call("removeDevice", ["id": id], timeout: 8)
@@ -131,7 +132,8 @@ struct SettingsScreen: View {
         Connection.shared.forget()
         // A poll can meet the removed key first and say another device removed it; the person did it themselves.
         Connection.shared.notice = told ? nil
-            : "\(server) didn’t answer, so it still lists this \(Helper.device). Remove it in Settings → Devices on another device."
+            : Connection.Notice(symbol: "exclamationmark.triangle", title: "\(server) still lists this \(Helper.device)",
+                                message: "It didn’t answer. Remove this \(Helper.device) in Settings → Devices on another device.")
     }
 }
 
@@ -167,7 +169,7 @@ struct AllDevicesHeader: View {
             Text(title)
             Text("All Devices")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)     // Not the header's own grey made fainter still.
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2)
                 .background(.fill.tertiary, in: .capsule)
@@ -175,9 +177,13 @@ struct AllDevicesHeader: View {
     }
 }
 
-/// The server at the top of Settings: whether it answers, how fast it downloads and where its VPN comes out.
+/// The server at the top of Settings: whether it answers, how fast it downloads and where its VPN comes out, or when it
+/// last answered.
 private struct ServerCard: View {
     @Environment(Store.self) private var store
+    @Environment(\.dynamicTypeSize) private var size
+    /// Half the height of a letter: how far the dot's middle is above the line.
+    @ScaledMetric(relativeTo: .subheadline) private var rise: CGFloat = 5
 
     var body: some View {
         HStack(spacing: 14) {
@@ -187,14 +193,21 @@ private struct ServerCard: View {
                 .frame(width: 60, height: 60)
                 .background(Color.blue.gradient, in: .rect(cornerRadius: 14, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
-                Text(Helper.serverName).font(.title2.weight(.semibold)).foregroundStyle(Color.primary).lineLimit(1)
-                HStack(spacing: 6) {
+                Text(Helper.serverName).font(.title2.weight(.semibold)).foregroundStyle(Color.primary)
+                    .lineLimit(size.isAccessibilitySize ? 2 : 1)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Circle().fill(Reach.shared.isOnline ? Color.green : .secondary).frame(width: 8, height: 8)
-                    Text(status).monospacedDigit().contentTransition(.numericText())
+                        .alignmentGuide(.firstTextBaseline) { [rise] in $0[VerticalAlignment.center] + rise }
+                    // Its numbers roll while it has one line. In larger text it breaks between its two parts.
+                    if size > .xLarge { Facts(status) } else { Text(status).monospacedDigit().contentTransition(.numericText()) }
                 }
-                if Reach.shared.isOnline, let vpn = store.vpn, ServerParts.shared.has("vpn") {
-                    if !vpn.healthy {
-                        Text("VPN not connected").foregroundStyle(.orange)
+                if !Reach.shared.isOnline {
+                    if let since = Reach.shared.since { Text(lastAnswered(since)) }
+                } else if let vpn = store.vpn, !store.vpnIsUnknown, ServerParts.shared.has("vpn") {
+                    if vpn.isChanging {
+                        Text("VPN: " + vpn.place)
+                    } else if !vpn.healthy {
+                        Text("VPN not connected").foregroundStyle(Color.amber)
                     } else if let place = [vpn.country, vpn.location].first(where: { !$0.isEmpty }) {
                         Text("VPN in " + place)
                     }
@@ -204,12 +217,12 @@ private struct ServerCard: View {
             .foregroundStyle(.secondary)
         }
         .padding(.vertical, 6)
-        .animation(.smooth, value: status)
+        .animation(Motion.layout, value: status)
         .accessibilityElement(children: .combine)
     }
 
     private var status: String {
-        guard Reach.shared.isOnline else { return ["Offline", Reach.shared.since.map(lastAnswered)].compactMap { $0 }.joined(separator: " · ") }
+        guard Reach.shared.isOnline else { return "Offline" }
         if let list = store.downloads, list.downloadSpeed > 0 { return "Connected · ↓ " + speed(list.downloadSpeed) }
         return ServerParts.shared.has("vpn") ? "Connected · Idle" : "Connected"
     }

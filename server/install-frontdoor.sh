@@ -74,7 +74,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
 done
 curl -s -o /dev/null "http://127.0.0.1:$PORT/" || { echo "The front door did not start. See $LOG."; exit 1; }
-[ -f "$STATE/frontdoor-key" ] && grep '^Calls ' "$LOG" | tail -n 1
+[ -f "$STATE/frontdoor-key" ] && grep ' Calls ' "$LOG" | tail -n 1
 
 # Adds these entries; serve's other entries stay. The forward starts each connection with a PROXY line. HTTPS at the
 # ts.net name needs the tailnet's HTTPS certificates, which a new tailnet has off. Only a typed ts.net name uses it;

@@ -52,7 +52,8 @@ BREW = '/opt/homebrew/bin/brew'
 TAILSCALE = '/opt/homebrew/bin/tailscale'
 TAILSCALE_APP = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
 SETUP = STATE / 'setup.json'
-KEYCHAIN = 'Media Manager'     # The password's name in Keychain Access.
+# The password's name in Keychain Access, then the one it keeps on a server set up while the app was Media Manager.
+KEYCHAIN = ('Prism', 'Media Manager')
 DOMAIN = f'gui/{os.getuid()}'
 PROGRESS = STATE / 'setup-progress.jsonl'     # setup.sh starts it at each run, and the app follows it.
 # Prism's setup window's answers. A LaunchAgent runs setup then, with no terminal, so stdin is nobody's.
@@ -204,14 +205,16 @@ def answers():
 
 
 def remember(**found):
-    SETUP.write_text(json.dumps({**answers(), **found}, indent=2))
+    private(SETUP, json.dumps({**answers(), **found}, indent=2).encode())
 
 
 def private(path, data):
-    """A file only this user can read, from its first byte: settings.json and the LaunchAgents hold keys."""
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as file:
+    """A file only this user can read, from its first byte: settings.json and the LaunchAgents hold keys. Written
+    beside itself and moved into place, so a run cut off part way leaves the one from before."""
+    new = path.with_name(path.name + '.new')
+    with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as file:
         file.write(data)
-    path.chmod(0o600)     # One made before keeps the mode it had.
+    os.replace(new, path)
 
 
 def answering(port):
@@ -251,6 +254,9 @@ def questions():
     given = answers()
     while True:
         media = typed_path(ask('Where should your movies, shows and books go?', given.get('media') or str(HOME / 'Media')))
+        if LINUX and "'" in str(media):     # It would end the quote it is written in, in .env.
+            say(f'Docker can’t be given a folder with an apostrophe in its path, as {media} has. Choose another.')
+            continue
         if LINUX or str(media) == given.get('media') or not pane(media):
             break
         say(f'macOS asks before each service can use {media}: once each now, and again after some updates. A folder on '
@@ -547,24 +553,28 @@ def password():
     on the Mac. Linux has no Keychain: it's kept in a file only this user can read."""
     if LINUX and PASSWORD_FILE.exists():
         return PASSWORD_FILE.read_text().strip()
-    found = None if LINUX else subprocess.run(['security', 'find-generic-password', '-a', 'admin', '-s', KEYCHAIN, '-w'],
-                           capture_output=True, text=True)
-    if found and found.returncode == 0:
-        return found.stdout.strip()
+    for name in () if LINUX else KEYCHAIN:
+        found = subprocess.run(['security', 'find-generic-password', '-a', 'admin', '-s', name, '-w'], capture_output=True, text=True)
+        if found.returncode == 0:
+            return found.stdout.strip()
     made = saved_settings().get('audiobookshelf', {}).get('login', {}).get('password')
     while not made or made.startswith('-'):     # security would read it as an option.
         made = secrets.token_urlsafe(15)
     if LINUX:
         private(PASSWORD_FILE, made.encode())
     else:
-        saved = subprocess.run(['security', '-i'], input=f'add-generic-password -a admin -s "{KEYCHAIN}" -w "{made}"\n',
+        saved = subprocess.run(['security', '-i'], input=f'add-generic-password -a admin -s "{KEYCHAIN[0]}" -w "{made}"\n',
                                capture_output=True, text=True)
-        if saved.returncode or subprocess.run(['security', 'find-generic-password', '-a', 'admin', '-s', KEYCHAIN],
-                                              capture_output=True).returncode:
+        if saved.returncode or not in_keychain(KEYCHAIN[0]):
             stop('Setup can’t use your login Keychain, where it keeps the password. Over ssh the Keychain is locked: run '
                  '`security unlock-keychain` first, or run setup in Terminal on this Mac.', 'checks')
     remember(**{'password shown': False})
     return made
+
+
+def in_keychain(name):
+    """Whether the login Keychain has the password under this name."""
+    return subprocess.run(['security', 'find-generic-password', '-a', 'admin', '-s', name], capture_output=True).returncode == 0
 
 
 def tailscale():
@@ -1437,10 +1447,15 @@ def install_helper(name):
 
 
 def saved_settings():
+    """settings.json, or {} before there is one. One that's there and can't be read stops setup: taken for none,
+    setup would make keys the services don't have and write over what was added by hand."""
     try:
         return json.loads((STATE / 'settings.json').read_text())
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError):
+        stop(f'{STATE / "settings.json"} is there but isn’t JSON, so setup left it as it is. Mend it (a line added by '
+             'hand is the likely cause), then run setup again.')
 
 
 def write_settings(settings):
@@ -1474,7 +1489,8 @@ def finish(secret, downloads, name, port=None):
     say('Your server is set up.')
     if downloads:
         say(vpn_state(port))
-    kept = f'in {PASSWORD_FILE}' if LINUX else f'in your login Keychain, as “{KEYCHAIN}”'
+    kept = (f'in {PASSWORD_FILE}' if LINUX
+            else f'in your login Keychain, as “{next(filter(in_keychain, KEYCHAIN), KEYCHAIN[0])}”')
     if new and not APP:
         say(f'Each service’s web page signs in as admin with this password: {secret}')
         say(f'It’s also {kept}.')

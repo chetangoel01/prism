@@ -5,35 +5,31 @@ import SwiftUI
 struct HomeScreen: View {
     let openDownloads: () -> Void
     @Environment(Store.self) private var store
-    @State private var isShowingSettings = Preview.word("settings") != nil
+    /// The page Settings opens on, while it is open.
+    @State private var settings = Preview.word("settings").map { SettingsPage(rawValue: $0)?.path ?? [] }
     @State private var reading: Reader.Book?
+    @State private var path = NavigationPath()
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollViewReader { scroller in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 30) {
-                        OfflineNote()
-                        if Reach.shared.isOnline, store.isAwaitingDownloads {
+                        if store.isAwaitingDownloads {
                             // Until the downloads list comes with the screen's reply, so Needs Attention is there first.
                             ProgressView().frame(maxWidth: .infinity).padding(.top, 120)
                         } else {
-                            // Offline, only what is on this phone.
-                            if Reach.shared.isOnline { attention }
+                            attention
                             continueWatching
                             continueListening
                             onThisDevice.id("downloaded")
-                            if Reach.shared.isOnline {
-                                downloading
-                                recentlyAdded
-                            } else if Downloaded.shared.titles.isEmpty, Downloaded.shared.waiting.isEmpty, Downloaded.shared.ebooksAlone.isEmpty {
-                                NothingDownloaded()
-                            }
-                            if Reach.shared.isOnline, store.library == nil, store.libraryFailure != nil, store.downloads == nil {
+                            downloading
+                            recentlyAdded
+                            if store.library == nil, store.libraryFailure != nil, store.downloads == nil {
                                 EmptyScreen(title: "\(Helper.serverName) Isn’t Answering", symbol: "wifi.exclamationmark",
                                             message: "Check that Tailscale is on, on this \(UIDevice.current.model), and that \(Helper.serverName) is awake.",
                                             action: ("Try Again", { Task { await store.refreshEverything() } }))
-                            } else if Reach.shared.isOnline, store.library == nil, store.downloads == nil {
+                            } else if store.library == nil, store.downloads == nil {
                                 // Until the screen's reply comes, as on the iPad and the Mac.
                                 ProgressView().frame(maxWidth: .infinity).padding(.top, 120)
                             }
@@ -51,10 +47,9 @@ struct HomeScreen: View {
             .navigationTitle("Home")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Settings", systemImage: "gearshape") { isShowingSettings = true }
+                    Button("Settings", systemImage: "gearshape") { settings = [] }
                 }
             }
-            .sheet(isPresented: $isShowingSettings) { SettingsScreen() }
             .fullScreenCover(item: $reading) { _ in ReaderScreen() }
             .onChange(of: reading) { if let reading { Task { await Reader.shared.open(reading) } } }
             .refreshable { await store.pulled("home") { await store.refreshEverything() } }
@@ -68,93 +63,84 @@ struct HomeScreen: View {
             }
             .libraryDestinations()
         }
+        // Around the stack: inside it, Settings goes back to its first page as the offline screen comes or goes.
+        .sheet(isPresented: Binding(get: { settings != nil }, set: { if !$0 { settings = nil } })) { SettingsScreen(opening: settings) }
+        .opensTitles(on: $path)
+        // A tapped notification about the server.
+        .onChange(of: store.following, initial: true) {
+            guard store.following == .server else { return }
+            store.followed()
+            settings = SettingsPage.server.path
+        }
     }
 
     // MARK: Needs attention
 
-    private struct Problem: Identifiable {
-        let id, title, detail, symbol: String
-    }
-
-    private var problems: [Problem] {
-        var found: [Problem] = []
-        for download in store.downloads?.downloads ?? [] where download.group == .problem {
-            found.append(Problem(id: download.hash, title: download.title, detail: download.messages.first ?? download.detail,
-                                 symbol: "exclamationmark.triangle.fill"))
-        }
-        for title in store.downloads?.stoppedLooking ?? [] {
-            found.append(Problem(id: "finding:" + title.id, title: title.title + " · Stopped Looking",
-                                 detail: [title.facts, title.reason].filter { !$0.isEmpty }.joined(separator: " · "),
-                                 symbol: "exclamationmark.triangle.fill"))
-        }
-        for warning in store.downloads?.warnings ?? [] {
-            found.append(Problem(id: warning, title: "Downloads", detail: warning, symbol: "exclamationmark.triangle.fill"))
-        }
-        if let status = store.services {
-            if !status.docker {
-                found.append(Problem(id: "docker", title: ServerState.dockerDown.title, detail: ServerParts.shared.has("books") ? "Downloads, requests and books are stopped." : "Downloads and requests are stopped.",
-                                     symbol: "shippingbox"))
-            }
-            for service in status.services where service.running == false || service.health == "unhealthy" || service.problem != nil {
-                let part = Part.named(service.id)
-                // Not "Stopped" again under "Isn't Running".
-                let problem = service.problem.flatMap { ["Stopped", "Not running"].contains($0) ? nil : $0 }
-                found.append(Problem(id: service.id, title: service.running == false ? "\(part.name) Isn’t Running" : "\(part.name) Needs Attention",
-                                     detail: problem ?? part.product, symbol: part.symbol))
-            }
-            let failing = (status.indexers ?? []).filter(\.isFailing)
-            if !failing.isEmpty {
-                found.append(Problem(id: "indexers", title: failing.count == 1 ? "An Indexer Is Failing" : "\(failing.count) Indexers Are Failing",
-                                     detail: failing.map(\.name).formatted(.list(type: .and)), symbol: "magnifyingglass"))
-            }
-        }
-        return found
-    }
-
+    /// A row each, which opens the place that puts it right: a download's page, a title's that no copy was found for,
+    /// Downloads, or the server's parts in Settings.
     @ViewBuilder private var attention: some View {
-        let problems = problems
+        let problems = store.problems
         if !problems.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 ShelfHeader("Needs Attention")
                 VStack(spacing: 0) {
                     ForEach(problems) { problem in
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: problem.symbol).foregroundStyle(.orange).font(.title3).frame(width: 28)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(problem.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                                Text(problem.detail).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                        LeadingRow(title: problem.title) { open(problem) } content: {
+                            HStack(spacing: 12) {
+                                Image(systemName: problem.symbol).font(.title3).keepsToItsRoom()
+                                    .foregroundStyle(.orange).frame(width: 28)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(problem.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                    Text(problem.line).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                                }
+                                .multilineTextAlignment(.leading)
                             }
-                            Spacer(minLength: 0)
+                            .padding(.vertical, 4)
                         }
-                        .padding(14)
                         if problem.id != problems.last?.id { Divider().padding(.leading, 54) }
                     }
                 }
                 .background(.background.secondary, in: .rect(cornerRadius: 22, style: .continuous))
-                .padding(.horizontal)
+                .pageMargins()
             }
+        }
+    }
+
+    private func open(_ problem: Problem) {
+        if problem.place == .server {
+            settings = SettingsPage.services.path
+        } else if let download = store.downloads?.downloads.first(where: { $0.hash == problem.id }) {
+            path.append(DownloadRoute(hash: download.hash))
+        } else {
+            openDownloads()
         }
     }
 
     // MARK: Continue
 
-    /// A movie or a show's next episode; offline, one on this phone.
+    /// A movie or a show's next episode.
     private enum Watching: Identifiable {
-        case movie(Library.Movie), episode(Store.UpNext), kept(Downloaded.Title)
+        case movie(Library.Movie), episode(Store.UpNext)
         var id: String {
             switch self {
             case .movie(let movie): "movie-\(movie.tmdbId)"
             case .episode(let next): "episode-\(next.id)"
-            case .kept(let title): "kept-\(title.id)"
+            }
+        }
+        /// When it was last played, for the row's order.
+        var last: Double {
+            switch self {
+            case .movie(let movie): movie.viewing?.last ?? 0
+            case .episode(let next): next.last
             }
         }
     }
 
-    /// Offline, what is on this phone part way through, by where the person got to here.
+    /// Movies and shows together, the last played first.
     private var watching: [Watching] {
-        guard Reach.shared.isOnline else { return Downloaded.shared.partWay.filter { $0.playable.kind != .book }.map(Watching.kept) }
-        let movies = (store.library?.movies ?? []).filter { resumePoint($0.viewing) != nil }.map(Watching.movie)
-        return movies + store.upNext.map(Watching.episode)
+        let movies = (store.library?.movies ?? []).filter { resumePoint($0.viewing) != nil && !Watched.shared.hides($0) }
+        let shows = store.upNext.filter { !Watched.shared.hides($0.show, played: $0.last) }
+        return (movies.map(Watching.movie) + shows.map(Watching.episode)).sorted { $0.last > $1.last }
     }
 
     @ViewBuilder private var continueWatching: some View {
@@ -171,13 +157,20 @@ struct HomeScreen: View {
                                 Task { await Player.shared.play(.movie(movie.tmdbId, picture: movie.picture), fromStart: false) }
                             } label: {
                                 WatchCard(backdrop: movie.backdrop, poster: movie.picture, title: movie.title,
-                                          subtitle: total > 0 ? length(total - at) + " left" : "", symbol: "film",
+                                          subtitle: total > 0 ? timeLeft(total - at) : "", symbol: "film",
                                           progress: total > 0 ? at / total : nil)
                             }
                             .waitsToPlay(over: .movie(movie.tmdbId))
                             .buttonStyle(.plain)
                             .frame(width: 300)
-                            .contextMenu { NavigationLink("Go to Movie", value: movie) }
+                            .contextMenu {
+                                Button("Play from Beginning", systemImage: "arrow.counterclockwise") {
+                                    Task { await Player.shared.play(.movie(movie.tmdbId, picture: movie.picture), fromStart: true) }
+                                }
+                                NavigationLink(value: movie) { Label("Go to Movie", systemImage: "film") }
+                                Divider()
+                                WatchedItems(playable: .movie(movie.tmdbId), viewing: movie.viewing) { Watched.shared.leave(movie: movie.tmdbId) }
+                            }
                         case .episode(let next):
                             let episode = next.episode
                             Button {
@@ -185,33 +178,22 @@ struct HomeScreen: View {
                             } label: {
                                 WatchCard(backdrop: next.show.backdrop, poster: next.show.picture, title: next.show.title,
                                           subtitle: "S\(episode.season) E\(episode.number)"
-                                              + (episode.position > 0 ? " · " + length(Double(episode.runtime) - episode.position) + " left" : ""),
+                                              + (episode.position > 0 ? " · " + timeLeft(Double(episode.runtime) - episode.position) : ""),
                                           symbol: "tv",
                                           progress: episode.position > 0 && episode.runtime > 0 ? episode.position / Double(episode.runtime) : nil)
                             }
                             .waitsToPlay(over: .episode(episode.id))
                             .buttonStyle(.plain)
                             .frame(width: 300)
-                            .contextMenu { NavigationLink("Go to Show", value: next.show) }
-                        case .kept(let title):
-                            // "Slow Horses · S1 E3", as an episode is kept, or a movie's year.
-                            let isMovie = title.kept.what == "movie"
-                            let split = title.kept.subtitle.range(of: " · ", options: .backwards)
-                            let name = isMovie ? title.kept.title : split.map { String(title.kept.subtitle[..<$0.lowerBound]) } ?? title.kept.title
-                            let which = isMovie ? "" : split.map { String(title.kept.subtitle[$0.upperBound...]) } ?? ""
-                            let backdrop = isMovie ? store.library?.movies?.first { String($0.tmdbId) == title.playable.id }?.backdrop
-                                                   : store.library?.shows?.first { $0.title == name }?.backdrop
-                            Button {
-                                Task { await Player.shared.play(title.playable, fromStart: false) }
-                            } label: {
-                                WatchCard(backdrop: backdrop, poster: title.picture, title: name,
-                                          subtitle: [which, length(title.kept.duration - title.place) + " left"].filter { !$0.isEmpty }
-                                              .joined(separator: " · "),
-                                          symbol: isMovie ? "film" : "tv", progress: title.place / max(title.kept.duration, 1))
+                            .contextMenu {
+                                Button("Play from Beginning", systemImage: "arrow.counterclockwise") {
+                                    Task { await Player.shared.play(.episode(episode.id, picture: next.show.picture), fromStart: true) }
+                                }
+                                NavigationLink(value: next.show) { Label("Go to Show", systemImage: "tv") }
+                                Divider()
+                                WatchedItems(playable: .episode(episode.id), viewing: Viewing(position: episode.position, played: episode.played),
+                                             name: "S\(episode.season) E\(episode.number)") { Watched.shared.leave(show: next.show.tvdbId) }
                             }
-                            .waitsToPlay(over: title.playable)
-                            .buttonStyle(.plain)
-                            .frame(width: 300)
                         }
                     }
                 }
@@ -220,26 +202,12 @@ struct HomeScreen: View {
     }
 
     @ViewBuilder private var continueListening: some View {
-        let downloads = Downloaded.shared
         let books = store.listening
         if !books.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 ShelfHeader("Continue Listening")
                 Shelf {
-                    ForEach(books) { book in
-                        if let audiobook = book.audiobook {
-                            Button {
-                                Task { await Player.shared.play(.book(audiobook.item, picture: book.picture), fromStart: false) }
-                            } label: {
-                                PosterCell(picture: book.picture, title: book.title, subtitle: downloads.left(audiobook), symbol: "headphones",
-                                           progress: (downloads.resumeAt(audiobook) ?? 0) / max(audiobook.duration, 1), aspect: 1)
-                            }
-                            .waitsToPlay(over: .book(audiobook.item))
-                            .buttonStyle(.plain)
-                            .frame(width: 150)
-                            .contextMenu { NavigationLink("Go to Book", value: book) }
-                        }
-                    }
+                    ForEach(books) { ListeningTile(book: $0).posterWidth(150) }
                 }
             }
         }
@@ -260,7 +228,7 @@ struct HomeScreen: View {
                     ForEach(coming) { wanted in
                         PosterCell(picture: wanted.picture, title: wanted.title, subtitle: downloads.status(of: wanted),
                                    symbol: wanted.playable.kind.symbol)
-                            .frame(width: 128)
+                            .posterWidth(128)
                             .contextMenu {
                                 Button("Stop Download", systemImage: "stop.circle", role: .destructive) { downloads.cancel(wanted.playable) }
                             }
@@ -275,15 +243,14 @@ struct HomeScreen: View {
                         }
                         .waitsToPlay(over: title.playable)
                         .buttonStyle(.plain)
-                        .frame(width: 128)
-                        .contextMenu {
+                        .posterWidth(128)
+                        .modifier(RemovingMenu(name: title.name) { downloads.remove(title) } items: {
                             if place != nil {
                                 Button("Play from Beginning", systemImage: "arrow.counterclockwise") {
                                     Task { await Player.shared.play(title.playable, fromStart: true) }
                                 }
                             }
-                            Button("Remove Download", systemImage: "trash", role: .destructive) { downloads.remove(title) }
-                        }
+                        })
                     }
                     ForEach(ebooks) { book in
                         if let ebook = book.ebook {
@@ -293,7 +260,7 @@ struct HomeScreen: View {
                                 PosterCell(picture: book.picture, title: book.title, subtitle: book.author, symbol: "book.closed")
                             }
                             .buttonStyle(.plain)
-                            .frame(width: 128)
+                            .posterWidth(128)
                             .contextMenu {
                                 Button("Remove Download", systemImage: "trash", role: .destructive) { Reader.shared.forget(ebook.item) }
                             }
@@ -330,22 +297,22 @@ struct HomeScreen: View {
                 ShelfHeader("Downloading Now", action: openDownloads)
                 VStack(spacing: 0) {
                     ForEach(list.prefix(4)) { item in
-                        Group {
-                            switch item {
-                            case .finding(let finding): FindingRow(finding: finding)
-                            case .server(let download): DownloadRow(download: download, picture: store.pictures[download.hash])
+                        switch item {
+                        case .finding(let finding):
+                            LeadingRow(title: finding.listed, otherwise: openDownloads) { FindingRow(finding: finding) }
+                        case .server(let download):
+                            LeadingRow { path.append(DownloadRoute(hash: download.hash)) } content: {
+                                DownloadRow(download: download, picture: store.pictures[download.hash])
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)     // A row with no spinner or bar is as wide.
-                        .padding(.horizontal, 14).padding(.vertical, 10)
                         if item.id != list.prefix(4).last?.id { Divider().padding(.leading, 14) }
                     }
                 }
                 .background(.background.secondary, in: .rect(cornerRadius: 22, style: .continuous))
-                .padding(.horizontal)
+                .pageMargins()
                 if let downloads = store.downloads, downloads.downloadSpeed > 0 {
                     Text("\(speed(downloads.downloadSpeed)) in all · \(fileSize(downloads.freeSpace)) free on \(Helper.serverName)")
-                        .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
+                        .font(.footnote).foregroundStyle(.secondary).pageMargins()
                 }
             }
         }
@@ -381,14 +348,14 @@ struct HomeScreen: View {
                         case .movie(let movie):
                             NavigationLink(value: movie) {
                                 PosterCell(picture: movie.picture, title: movie.title, subtitle: movie.year > 0 ? String(movie.year) : "",
-                                           symbol: "film")
+                                           symbol: "film", isWatched: movie.isWatched)
                             }
-                            .buttonStyle(.plain).frame(width: 128)
+                            .buttonStyle(.plain).posterWidth(128)
                         case .show(let show):
                             NavigationLink(value: show) {
                                 PosterCell(picture: show.picture, title: show.title, subtitle: "TV Show", symbol: "tv")
                             }
-                            .buttonStyle(.plain).frame(width: 128)
+                            .buttonStyle(.plain).posterWidth(128)
                         }
                     }
                 }
@@ -430,5 +397,25 @@ struct WatchCard: View {
         }
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A row in one of Home's cards: a tap opens the title it is about, else does what is given, and its chevron says so.
+private struct LeadingRow<Content: View>: View {
+    var title: SearchResults.Title?
+    let otherwise: () -> Void
+    @ViewBuilder let content: () -> Content
+    @Environment(\.openTitle) private var openTitle
+
+    var body: some View {
+        Button { if let title { openTitle(title) } else { otherwise() } } label: {
+            HStack(spacing: 12) {
+                content().frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 }

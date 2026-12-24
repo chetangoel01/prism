@@ -37,7 +37,8 @@ import Foundation
     private static let picturesWait: Duration = .seconds(1)
     /// Calls that change what the screens show.
     private static let changes: Set<String> = ["request", "delete", "played", "place", "bookPlace", "setPreferences",
-                                               "bookDownload", "bookGet", "allow", "deny"]
+                                               "bookDownload", "bookGet", "bookRetry", "bookRemove", "allow", "deny",
+                                               "markWatched", "leaveWatching"]
 
     private var arrived: [String: (reply: Data, at: Date)] = [:]
     private var copies: [String: (reply: Data, at: Date)] = [:]
@@ -204,7 +205,7 @@ import Foundation
                 #endif
             }
         case "episodes":
-            #if os(iOS)
+            #if !os(macOS)
             if let tvdb = fields["tvdb"] as? Int, let list: Episodes = try? Helper.decode(data) { Store.shared.keepEpisodes(list, for: tvdb) }
             #endif
         default:

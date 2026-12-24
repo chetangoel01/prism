@@ -28,6 +28,10 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<!-- Finder shows the app's Documents folder when the iPhone or iPad is connected to a Mac by cable (Files, then
+	     Prism): the downloads are there under their names, as hard links to their files (Files.swift). -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

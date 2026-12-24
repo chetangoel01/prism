@@ -17,7 +17,12 @@ struct DownloadSettings: View {
         let downloads = Downloaded.shared
         let total = space.movies + space.shows + space.books
         List {
-            Section { SpaceUsed(space: space, free: free) }
+            Section {
+                SpaceUsed(space: space, free: free)
+            } footer: {
+                // Downloaded.leaveOutOfBackups; Files: the downloads under their names in the Documents folder Finder shows.
+                Text("Left out of iCloud and computer backups. With this \(Helper.device) connected to a Mac, they’re in Finder too: choose it in the sidebar, then Files. One deleted there comes off this \(Helper.device).")
+            }
             Section {
                 Picker("Quality", selection: $quality) {
                     Text("Ask Each Time").tag("ask")
@@ -47,7 +52,7 @@ struct DownloadSettings: View {
                     Text("After 30 Days").tag("30")
                 }
                 // On the picker, so the question points at the choice it asks about.
-                .confirmationDialog(asking.map { "Remove \($0.count) Watched Download\($0.count == 1 ? "" : "s")?" } ?? "",
+                .confirmationDialog(asking.map { "Remove \($0.count) watched download\($0.count == 1 ? "" : "s")?" } ?? "",
                                     isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                                     titleVisibility: .visible, presenting: asking) { choice in
                     Button("Remove \(choice.count)", role: .destructive) { save(choice.rule) }
@@ -62,6 +67,14 @@ struct DownloadSettings: View {
             Section {
                 Button("Remove All Downloads…", role: .destructive) { isRemovingAll = true }
                     .disabled(total == 0)
+                    .confirmationDialog("Remove all downloads from this \(Helper.device)?", isPresented: $isRemovingAll, titleVisibility: .visible) {
+                        Button("Remove All", role: .destructive) {
+                            downloads.removeAll()
+                            measure()
+                        }
+                    } message: {
+                        Text("\(Int64(total).formatted(.byteCount(style: .file))) comes off this \(Helper.device). Your place and the library stay.")
+                    }
             }
         }
         .navigationTitle("Downloads")
@@ -75,14 +88,6 @@ struct DownloadSettings: View {
             while downloads.titles.isEmpty, !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
             for title in downloads.titles { downloads.watched(title.kept.id) }
             choose(rule)
-        }
-        .confirmationDialog("Remove All Downloads?", isPresented: $isRemovingAll, titleVisibility: .visible) {
-            Button("Remove All", role: .destructive) {
-                downloads.removeAll()
-                measure()
-            }
-        } message: {
-            Text("\(Int64(total).formatted(.byteCount(style: .file))) comes off this \(Helper.device). Your place and the library stay.")
         }
     }
 
@@ -103,13 +108,15 @@ struct DownloadSettings: View {
     }
 }
 
-/// How much the downloads take, by kind, against the room left on this phone, as iOS's own storage bar draws it.
+/// How much the downloads take, by kind, against the room left on this phone, as iOS's own storage bar draws it. A kind
+/// that takes none is left out.
 private struct SpaceUsed: View {
     let space: (movies: Int, shows: Int, books: Int)
     let free: Int64
 
     var body: some View {
         let parts = [("Movies", space.movies, Color.blue), ("Shows", space.shows, Color.purple), ("Books", space.books, Color.orange)]
+            .filter { $0.1 > 0 }
         let used = parts.reduce(0) { $0 + $1.1 }
         let whole = max(Double(used) + Double(free), 1)
         VStack(alignment: .leading, spacing: 12) {
@@ -120,7 +127,7 @@ private struct SpaceUsed: View {
             }
             GeometryReader { proxy in
                 HStack(spacing: 2) {
-                    ForEach(parts.filter { $0.1 > 0 }, id: \.0) { part in
+                    ForEach(parts, id: \.0) { part in
                         // A sliver at least, so a kind that takes little still shows.
                         part.2.frame(width: max(proxy.size.width * Double(part.1) / whole, 4))
                     }
@@ -131,18 +138,18 @@ private struct SpaceUsed: View {
                 .clipShape(.rect(cornerRadius: 6))
             }
             .frame(height: 22)
-            HStack(spacing: 14) {
-                ForEach(parts, id: \.0) { part in
-                    HStack(spacing: 5) {
-                        Circle().fill(part.2).frame(width: 8, height: 8)
-                        Text("\(part.0) \(size(part.1))")
+            if !parts.isEmpty {
+                Flow(spacing: 14, lineSpacing: 4) {
+                    ForEach(parts, id: \.0) { part in
+                        HStack(spacing: 5) {
+                            Circle().fill(part.2).frame(width: 8, height: 8)
+                            Text("\(part.0) \(size(part.1))")
+                        }
                     }
                 }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)

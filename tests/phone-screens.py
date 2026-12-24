@@ -9,8 +9,10 @@ Run it on a Mac with the simulators, after ios/build.sh sim. Each device is a si
 runs, and its test pattern streams as HLS with WebVTT subtitles from 127.0.0.1:4179, as Jellyfin streams to a phone.
 The iPad has states of its own (PAD below), some held sideways, which ios/Turn's UI test does, as simctl can't.
 MEDIA_MANAGER_FIXTURE=trouble runs the stand-in as tests/fixture/stand-in.py describes, where downloads to the device
-fail: "downloads-list" on the iPad then shows Didn't Finish. Nothing real changes. Look at the pictures: this is the
-check for how the app looks.
+fail: "downloads-list" on the iPad then shows Didn't Finish, and "request-stay" a request that wasn't taken. =adding has
+the newest movie still Getting Ready ("home", "movie"), =down Radarr, Sonarr and Seerr not answering ("home", "movies",
+"settings-discover"), and =odd and =apart a server whose movies the app can't all read ("movies"). Nothing real changes.
+Look at the pictures: this is the check for how the app looks.
 
 Each device starts with no key, for the screens before it connects (UNPAIRED), then connects as a person would: Connect,
 and the request allowed through the stand-in's own `allow` ("welcome" is the screen that follows). "allow-sheet" puts
@@ -45,10 +47,13 @@ DEVICES = {'iphone': 'iPhone 18 Pro', 'iphone-max': 'iPhone 18 Pro Max', 'iphone
 SERVER = f'http://127.0.0.1:{PORT}'
 # What the stand-in remembers between calls, for the whole run.
 STAND_IN_STATE = Path(tempfile.gettempdir()) / 'media-manager-phone-screens.json'
-# Before this device connects: Find Your Server, Enter Address over it, Connect, waiting for Allow, Connect again once it
-# was denied, and why it can't connect (Tailscale off; a server that doesn't answer, as nothing listens on 4177).
+# Before this device connects: Find Your Server, the same with none near it and with Local Network off, Enter Address over
+# it, Connect, waiting for Allow, Connect again once it was denied, and why it can't connect (Tailscale off; a server that
+# doesn't answer, as nothing listens on 4177).
 UNPAIRED = {
     'find': '',     # With the line for anyone with no server yet: Prism on a Mac, or README's command.
+    'find-none': 'find:none',
+    'find-blocked': 'find:blocked',
     'enter-address': 'find:address',
     'connect': f'connect:{SERVER}',
     'waiting': f'connect:{SERVER} join:1',
@@ -67,6 +72,7 @@ SHOTS = {
     'tv': 'tab:shows',
     'show': 'tab:shows open:1',     # Slow Horses: a backdrop.
     'show-poster': 'tab:shows open:4',     # Band of Brothers: no backdrop.
+    'show-seasons': 'tab:shows open:3',     # The Simpsons: seasons to ask for, and why others aren't here yet.
     'show-episodes': 'tab:shows open:1 page:episodes',     # Each episode on its own still.
     'books': 'tab:books',
     'book': 'tab:books open:1',
@@ -97,6 +103,8 @@ SHOTS = {
     'books-discover': 'tab:books books:discover',
     'books-discover-lower': 'tab:books books:discover scroll:next',
     'books-discover-search': 'tab:books books:discover search:doyle',
+    # A book that failed, pressed: why, Try Again and Remove.
+    'book-failed': 'tab:books books:discover failed:Twelfth',
     'book-to-get': 'tab:books books:discover book:446681',
     'book-to-get-reviews': 'tab:books books:discover book:446681 reviews:goodreads',
     'book-to-get-undo': 'tab:books books:discover book:446681 get:ebook ask:1',
@@ -128,6 +136,7 @@ SHOTS = {
     'discover-ask': 'tab:requests ask:1',
     'discover-sheet': 'tab:requests choose:1',
     'discover-sheet-end': 'tab:requests choose:1 sheet:end',
+    'request-stay': 'tab:requests choose:1 send:stay',     # Asked for, and still open.
     'request-sheet-end': 'tab:requests search:dune open:2 sheet:end',
     'discover-lists': 'tab:requests scroll:charts',
     'discover-lists-letterboxd': 'tab:requests scroll:charts shelf:letterboxd',
@@ -144,9 +153,15 @@ SHOTS = {
     'chart-asked-sheet': 'tab:requests chart:rottenTomatoes row:11 send:sheet',
     'chart-asked-plus': 'tab:requests chart:rottenTomatoes row:11 send:plus',
     'search': 'tab:requests search:dune',
+    'search-owned': 'tab:requests search:the',     # The library's own first.
     'search-person': 'tab:requests search:hanks',
     'request-sheet': 'tab:requests search:dune open:2',
     'request-detail': 'tab:requests select:1',
+    # Choose a Copy from City Lights' Why It Isn't Here Yet: its copies, what turned each down, Allow Once; two rules
+    # switched on; a copy turned down asking first.
+    'request-copies': 'tab:requests select:1 bypass:open',
+    'request-copies-allow': 'tab:requests select:1 bypass:allow',
+    'request-copies-confirm': 'tab:requests select:1 bypass:confirm',
     'player': 'tab:movies play:movie at:60 subtitles:eng',
     'player-paused': 'tab:movies play:movie at:60 subtitles:eng paused:1',
     'skip-intro': 'tab:shows play:episode at:14',
@@ -166,7 +181,10 @@ SHOTS = {
     # A tap on the page: the controls over it, and the menu's Contents.
     'reader-controls': 'tab:books open:1 read:1 controls:1',
     'reader-contents': 'tab:books open:1 read:1 contents:1',
+    # The audiobook under the text: a tap on a sentence moves it there, so Close stays above and the menu beside its
+    # controls; then with the rest of the controls over the page.
     'listen-along': 'tab:books open:1 read:1 listen:1',
+    'listen-along-controls': 'tab:books open:1 read:1 listen:1 controls:1',
     # Pages: Scrolling View as before them, and three pages on.
     'reader-scrolling': 'tab:books open:1 read:1 scrolls:1',
     'reader-page-3': 'tab:books open:1 read:1 page:3',
@@ -186,6 +204,8 @@ SHOTS = {
     # The original of The Gold Rush comes slowly, sent as it is, with a smaller copy of Sherlock Jr. waiting after it.
     'downloads-list-original': 'tab:downloads download:962@0,992@1440 section:device',
     'downloaded-movie': 'tab:movies open:1',
+    # The General's page while it comes, slowly, after Metropolis.
+    'movie-coming': 'tab:movies download:19@0,961@0 notice:movie:961 after:3',
     'player-downloaded': 'tab:home play:kept at:60 subtitles:eng',
     # The room the downloads take, by kind.
     'settings-downloads': 'tab:home download:2 settings:downloads',
@@ -197,8 +217,11 @@ SHOTS = {
 # sideways, after the rest: ios/Turn, a UI test, turns the simulator, as simctl can't.
 PAD = {
     'popover': 'tab:home popover:1',
+    'sidebar': 'tab:home sidebar:1',     # iPadOS's own, which the button at the left of the tabs opens.
     'search-everything': 'tab:search search:dune',
+    'search-everything-owned': 'tab:search search:the',     # The library's own first.
     'home-landscape': 'tab:home',
+    'sidebar-landscape': 'tab:books sidebar:1',
     'popover-landscape': 'tab:home popover:1',
     'search-everything-landscape': 'tab:search search:dune',
     'movies-landscape': 'tab:movies',
@@ -222,6 +245,7 @@ PAD = {
     'reader-landscape': 'tab:books open:1 read:1',
     'reader-page-3-landscape': 'tab:books open:1 read:1 page:3',
     'reader-controls-landscape': 'tab:books open:1 read:1 controls:1',
+    'listen-along-landscape': 'tab:books open:1 read:1 listen:1',
     'downloads-finished': 'tab:downloads finished:show section:finished',
     'downloads-finished-landscape': 'tab:downloads finished:show section:finished',
     # Last, as on the phone: what they download stays.
@@ -270,8 +294,9 @@ def simulator(device):
     return udid
 
 
-def front_door():
-    """The stand-in front door, and the folder its HLS is made in served over http; returns both, to stop."""
+def front_door(home=None, log=None):
+    """The stand-in front door, and the folder its HLS is made in served over http; returns both, to stop. `home` keeps
+    the front door's state (its downloads, saves/) from one start to the next; `log` takes what it logs."""
     for port in (PORT, STREAM):
         try:
             urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=2)
@@ -283,12 +308,13 @@ def front_door():
     STAND_IN_STATE.unlink(missing_ok=True)     # So a run with other MEDIA_MANAGER_STAND_IN_ words doesn't read the last one's.
     env = dict({'MEDIA_MANAGER_FIXTURE': 'busy'} | dict(os.environ), PATH='/opt/homebrew/bin:' + os.environ.get('PATH', ''),
                MEDIA_MANAGER_FIXTURE_HLS=str(STREAM), MEDIA_MANAGER_STAND_IN_NEARBY='1',
-               MEDIA_MANAGER_FIXTURE_STATE=str(STAND_IN_STATE))
+               MEDIA_MANAGER_FIXTURE_STATE=str(STAND_IN_STATE), **({'MEDIA_MANAGER_HOME': str(home)} if home else {}))
     hls = Path(tempfile.gettempdir()) / 'media-manager-fixture-media/hls'
     hls.mkdir(parents=True, exist_ok=True)
     quiet = dict(env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     servers = [subprocess.Popen(['/opt/homebrew/bin/python3', ROOT / 'server/frontdoor.py', '--stand-in',
-                                 ROOT / 'tests/fixture/stand-in.py', '--port', str(PORT)], **quiet),
+                                 ROOT / 'tests/fixture/stand-in.py', '--port', str(PORT)],
+                                **(quiet | ({'stderr': log} if log else {}))),
                subprocess.Popen(['/opt/homebrew/bin/python3', '-m', 'http.server', str(STREAM), '--bind', '127.0.0.1',
                                  '--directory', hls], **quiet)]
     time.sleep(1)

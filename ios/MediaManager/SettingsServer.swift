@@ -11,9 +11,7 @@ struct ServerSettings: View {
             if Reach.shared.isOnline {
                 if ServerParts.shared.has("vpn") {     // qBittorrent runs only behind the VPN.
                     VPNSection()
-                    if let settings {
-                        DownloadingSection(settings: settings) { self.settings = $0 }
-                    }
+                    if let settings = Binding($settings) { DownloadingSection(settings: settings) }
                 }
                 Section {
                     NavigationLink(value: SettingsPage.services) {
@@ -34,6 +32,7 @@ struct ServerSettings: View {
                 Section { name }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(Helper.serverName)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await store.pulled { await load() } }
@@ -95,23 +94,14 @@ private struct VPNSection: View {
     @State private var confirming: Action?
     @State private var isSending = false
 
-    private var isChanging: Bool { isSending || vpn?.change?.state == .running }
+    private var isChanging: Bool { isSending || vpn?.isChanging == true }
 
     var body: some View {
         Section("VPN") {
             if let vpn {
                 status(vpn)
-                if let change = vpn.change, change.state != .done || Date.now.timeIntervalSince1970 - change.time < 600 {
-                    Label {
-                        Text(change.message)
-                    } icon: {
-                        if change.state == .running { ProgressView() } else if change.state == .failed {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                        } else {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        }
-                    }
-                    .foregroundStyle(change.state == .failed ? .red : .primary)
+                if let change = vpn.change, change.state == .failed || change.state == .done && Date.now.timeIntervalSince1970 - change.time < 600 {
+                    Outcome(change.message, isDone: change.state == .done)
                 }
                 if vpn.country.isEmpty, !vpn.location.isEmpty { LabeledContent("Location", value: vpn.location) }
                 if !vpn.country.isEmpty {     // A WireGuard tunnel is one server, with no country to pick.
@@ -121,8 +111,20 @@ private struct VPNSection: View {
                     }
                     .disabled(isChanging)
                     .onChange(of: country) { if country != vpn.country, !country.isEmpty, vpn.countries.contains(country) { confirming = .country } }
+                    // The country is kept as the question opens: closing it puts the picker back before a button acts.
+                    .confirmationDialog("Change the VPN to \(country)?", isPresented: asks(.country), titleVisibility: .visible,
+                                        presenting: confirming == .country ? country : nil) { wanted in
+                        Button("Change Country") { send(.country, country: wanted) }
+                    } message: { wanted in
+                        Text("Downloads stop for a few minutes while the VPN changes. If \(wanted) doesn’t connect, it goes back to \(vpn.country).")
+                    }
                 }
                 Button("Reconnect…") { confirming = .reconnect }.disabled(isChanging)
+                    .confirmationDialog("Reconnect the VPN?", isPresented: asks(.reconnect), titleVisibility: .visible) {
+                        Button("Reconnect") { send(.reconnect, country: vpn.country) }
+                    } message: {
+                        Text("Downloads stop for a few minutes while the VPN reconnects.")
+                    }
             } else if let failure {
                 Label(failure, systemImage: "exclamationmark.shield.fill").foregroundStyle(.secondary)
             } else {
@@ -135,38 +137,38 @@ private struct VPNSection: View {
                 try? await Task.sleep(for: .seconds(isChanging ? 5 : 20))
             }
         }
-        // The choice and the country are kept as the dialog opens: closing it puts the picker back before a button acts.
-        .confirmationDialog(confirming == .country ? "Change the VPN to \(country)?" : "Reconnect the VPN?",
-                            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { cancel() } }),
-                            titleVisibility: .visible, presenting: confirming.map { ($0, country) }) { action, wanted in
-            Button(action == .country ? "Change Country" : "Reconnect") { send(action, country: wanted) }
-        } message: { action, wanted in
-            Text(action == .country
-                 ? "Downloads stop for a few minutes while the VPN changes. If \(wanted) doesn’t connect, it goes back to \(vpn?.country ?? "the old country")."
-                 : "Downloads stop for a few minutes while the VPN reconnects.")
-        }
     }
 
-    /// Gray while the last read failed or a change runs, so an old green shield never looks current.
+    /// Grey while a change runs, whose words it then has, and unknown once a read failed, so an old green shield never
+    /// looks current.
     private func status(_ vpn: VPN) -> some View {
         let (symbol, tint): (String, Color) = !vpn.healthy ? ("xmark.shield.fill", .red)
             : vpn.protected ? ("checkmark.shield.fill", .green) : ("exclamationmark.shield.fill", .orange)
-        let shown = failure != nil || isChanging ? Color.secondary : tint
+        let isKnown = failure == nil && !isChanging
+        let shown = isKnown ? tint : Color.secondary
         return HStack(spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(shown)
-                .frame(width: 42, height: 42)
-                .background(shown.opacity(0.15), in: .circle)
+            Group {
+                if vpn.isChanging { ProgressView() } else { Image(systemName: failure == nil ? symbol : "questionmark") }
+            }
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(shown)
+            .frame(width: 42, height: 42)
+            .background(shown.opacity(0.15), in: .circle)
             VStack(alignment: .leading, spacing: 2) {
-                Text(vpn.healthy ? "Connected" : "Not connected").font(.headline)
-                Text(vpn.protected ? "Only downloads go through the VPN" : "VPN protection needs checking")
+                Text(vpn.isChanging ? vpn.place : failure != nil ? "Unknown" : vpn.healthy ? "Connected" : "Not connected").font(.headline)
+                Text(vpn.isChanging ? "Downloads wait until it’s done"
+                     : failure ?? (vpn.protected ? "Only downloads go through the VPN" : "VPN protection needs checking"))
                     .font(.subheadline)
-                    .foregroundStyle(vpn.protected || isChanging ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                    .foregroundStyle(vpn.protected || !isKnown ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.amber))
             }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
+    }
+
+    /// Whether `action` is being asked about, for its question on its own row. Closing it leaves everything as it was.
+    private func asks(_ action: Action) -> Binding<Bool> {
+        Binding(get: { confirming == action }, set: { if !$0 { cancel() } })
     }
 
     private func cancel() {
@@ -180,7 +182,8 @@ private struct VPNSection: View {
             if country.isEmpty || country == vpn?.country { country = new.country }
             (vpn, failure) = (new, nil)
         } catch {
-            failure = error.localizedDescription
+            // A read can fail while it changes, as its parts are made anew.
+            if !isChanging, !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 
@@ -204,8 +207,8 @@ private struct VPNSection: View {
 /// when one finishes (always applied by hand, as on the Mac: a change once cleaned up finished downloads), and when
 /// finished ones leave the list.
 private struct DownloadingSection: View {
-    let settings: Settings
-    let saved: (Settings) -> Void
+    /// As the server last said they are.
+    @Binding var settings: Settings
     @Environment(Store.self) private var store
     @State private var download = 0
     @State private var upload = 0
@@ -217,11 +220,16 @@ private struct DownloadingSection: View {
     @State private var hours = 24.0
     /// The clearing choice waiting for the person's yes, fixed with the count it was asked with.
     @State private var asking: (days: Int, count: Int)?
-    @State private var isSaving = false
+    /// The last change on its way to the server, which the next one waits for, and how many are on their way.
+    @State private var sending: Task<Void, Never>?
+    @State private var waiting = 0
+    /// The limits and the number at once last asked for, until the server has answered.
+    @State private var limitsAsked: [Int]?
+    @State private var countAsked: Int?
+    /// The number being typed.
+    @FocusState private var typing: TypedNumber?
 
-    private var limitsChanged: Bool {
-        (download, upload, count) != (settings.downloadLimit, settings.uploadLimit, settings.activeDownloads)
-    }
+    private var isSaving: Bool { waiting > 0 }
 
     private var finishChanged: Bool {
         sharing != settings.sharing || (sharing && ((usesRatio ? ratio : nil) != settings.ratio || (usesHours ? hours : nil) != settings.hours))
@@ -229,24 +237,32 @@ private struct DownloadingSection: View {
 
     var body: some View {
         Section {
-            LimitField(title: "Download Limit", bytes: $download)
-            LimitField(title: "Upload Limit", bytes: $upload)
+            // Set once the number pad closes: by Done, by going on to something else, or by leaving the page.
+            LimitField(title: "Download Limit", bytes: $download, field: .download, typing: $typing)
+                .onDisappear { setLimits() }
+            LimitField(title: "Upload Limit", bytes: $upload, field: .upload, typing: $typing)
+                .onDisappear { setLimits() }
+            // Set a moment after the last press, or on leaving the page.
             LabeledContent("At Once") {
                 HStack(spacing: 12) {
                     Text(count, format: .number).monospacedDigit()
                     Stepper("At Once", value: $count, in: 1...20).labelsHidden()
                 }
             }
-            if limitsChanged { Button("Apply") { saveLimits() }.disabled(isSaving) }
+            .task(id: count) {
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled { setCount() }
+            }
+            .onDisappear { setCount() }
             Picker("When One Finishes", selection: $sharing) {
                 Text("Stop").tag(false)
                 Text("Keep Sharing").tag(true)
             }
             if sharing {
                 Toggle("Stop at a Ratio", isOn: $usesRatio).tint(.green)
-                if usesRatio { NumberField(title: "Ratio", value: $ratio, digits: 2) }
+                if usesRatio { NumberField(title: "Ratio", value: $ratio, digits: 2, field: .ratio, typing: $typing) }
                 Toggle("Stop After a Time", isOn: $usesHours).tint(.green)
-                if usesHours { NumberField(title: "Hours", value: $hours, digits: 0) }
+                if usesHours { NumberField(title: "Hours", value: $hours, digits: 0, field: .hours, typing: $typing) }
                 if usesRatio && usesHours { Text("Stops at whichever comes first.").font(.subheadline).foregroundStyle(.secondary) }
             }
             if !settings.finishRuleIsSafe {
@@ -278,24 +294,31 @@ private struct DownloadingSection: View {
                  + (settings.clearFinishedDays == nil ? " Clearing finished downloads needs an update of \(Helper.serverName)." : ""))
         }
         .onChange(of: settings, initial: true) { old, new in
-            (download, upload, count) = (new.downloadLimit, new.uploadLimit, new.activeDownloads)
+            // A number the person has changed stays, as it is being typed or is on its way.
+            if old == new || download == old.downloadLimit { download = new.downloadLimit }
+            if old == new || upload == old.uploadLimit { upload = new.uploadLimit }
+            if old == new || count == old.activeDownloads { count = new.activeDownloads }
             if old == new || (old.sharing, old.ratio, old.hours) != (new.sharing, new.ratio, new.hours) {
                 sharing = new.sharing
                 (usesRatio, ratio) = (new.ratio != nil, new.ratio ?? 1)
                 (usesHours, hours) = (new.hours != nil, new.hours ?? 24)
             }
         }
+        .onChange(of: typing) { setLimits() }
+        // A field can hand over its number only once the number pad has closed.
+        .onChange(of: [download, upload]) { if typing == nil { setLimits() } }
         .task {
-            // "clear:30" picks After 30 Days, for tests/phone-screens.py: the question, with how many it clears now.
-            guard let days = Preview.number("clear") else { return }
+            // For tests/phone-screens.py: "clear:30" picks After 30 Days, which asks with how many it clears now, and
+            // "limit:5" types that in Download Limit, with the number pad up.
+            guard Preview.number("clear") != nil || Preview.number("limit") != nil else { return }
             try? await Task.sleep(for: .seconds(3))
-            choose(days)
+            if let days = Preview.number("clear") { choose(days) }
+            if let limit = Preview.number("limit") { (typing, download) = (.download, limit * 1_000_000) }
         }
     }
 
     private func warning(_ text: String) -> some View {
-        Label(text, systemImage: "exclamationmark.triangle.fill")
-            .symbolRenderingMode(.multicolor)
+        Outcome(text)
             .font(.subheadline)
     }
 
@@ -304,41 +327,75 @@ private struct DownloadingSection: View {
         if count > 0 { asking = (days, count) } else { saveClearing(days) }
     }
 
-    private func saveLimits() {
-        save {
-            var latest = settings
-            if (download, upload) != (settings.downloadLimit, settings.uploadLimit) {
-                latest = try await Helper.call("setLimits", ["download": download, "upload": upload])
-            }
-            if count != settings.activeDownloads { latest = try await Helper.call("setActive", ["count": count]) }
-            // What qBittorrent kept, which can be a rounded limit.
-            (download, upload, count) = (latest.downloadLimit, latest.uploadLimit, latest.activeDownloads)
-            return latest
+    private func setLimits() {
+        let wanted = [download, upload]
+        guard wanted != limitsAsked ?? [settings.downloadLimit, settings.uploadLimit] else { return }
+        limitsAsked = wanted
+        save("setLimits", ["download": download, "upload": upload]) {
+            if limitsAsked == wanted { limitsAsked = nil }
+            // What qBittorrent kept, which can be a rounded limit, or what it was if this didn't go through. Not over
+            // another number typed meanwhile.
+            if [download, upload] == wanted { (download, upload) = (settings.downloadLimit, settings.uploadLimit) }
+        }
+    }
+
+    private func setCount() {
+        let wanted = count
+        guard wanted != countAsked ?? settings.activeDownloads else { return }
+        countAsked = wanted
+        save("setActive", ["count": wanted]) {
+            if countAsked == wanted { countAsked = nil }
+            if count == wanted { count = settings.activeDownloads }
         }
     }
 
     private func saveFinish() {
-        save {
-            try await Helper.call("setFinish", ["sharing": sharing,
-                                                "ratio": sharing && usesRatio ? min(max(ratio, 0.1), 10) : NSNull(),
-                                                "hours": sharing && usesHours ? min(max(hours.rounded(), 1), 720) : NSNull()])
-        }
+        save("setFinish", ["sharing": sharing,
+                           "ratio": sharing && usesRatio ? min(max(ratio, 0.1), 10) : NSNull(),
+                           "hours": sharing && usesHours ? min(max(hours.rounded(), 1), 720) : NSNull()])
     }
 
     private func saveClearing(_ days: Int) {
-        save {
-            let latest: Settings = try await Helper.call("setClearFinished", ["days": days])
-            await store.loadDownloads()     // The list without the ones it took off.
-            return latest
-        }
+        save("setClearFinished", ["days": days]) { await store.loadDownloads() }     // The list without the ones it took off.
     }
 
-    private func save(_ change: @escaping () async throws -> Settings) {
-        isSaving = true
-        Task {
-            do { saved(try await change()) } catch { store.alert = changeProblem(error) }
-            isSaving = false
+    /// Changes go one after another. One made while another is on its way waits for it, so it is neither lost nor
+    /// overtaken, also when the page has been left. `done` runs whether or not the server took it.
+    private func save(_ action: String, _ fields: [String: Any], done: @escaping () async -> Void = {}) {
+        let before = sending
+        waiting += 1
+        sending = Task {
+            await before?.value
+            do { settings = try await Helper.call(action, fields) } catch { store.alert = changeProblem(error) }
+            await done()
+            waiting -= 1
         }
+    }
+}
+
+private enum TypedNumber: Hashable { case download, upload, ratio, hours }
+
+private extension View {
+    /// The number pad, which has no key of its own to close it, with Done above it. On an iPad that pad is a popover over
+    /// the full keyboard, and the first press outside it only closes it, also one on Done: there it is the keyboard's
+    /// page of numbers.
+    func numberPad(_ field: TypedNumber, _ typing: FocusState<TypedNumber?>.Binding) -> some View {
+        keyboardType(UIDevice.current.userInterfaceIdiom == .pad ? .numbersAndPunctuation : .decimalPad)
+            .autocorrectionDisabled()     // Else the iPad's keyboard offers words over a number.
+            .multilineTextAlignment(.trailing)
+            .focused(typing, equals: field)
+            // What is typed takes the number's place. A press beside it put the cursor in front, and a 5 made 51 of a 1.
+            .onChange(of: typing.wrappedValue == field) { _, isTyping in
+                if isTyping { UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil) }
+            }
+            .toolbar {
+                if typing.wrappedValue == field {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { typing.wrappedValue = nil }.fontWeight(.semibold)
+                    }
+                }
+            }
     }
 }
 
@@ -347,12 +404,12 @@ private struct NumberField: View {
     let title: String
     @Binding var value: Double
     let digits: Int
+    let field: TypedNumber
+    let typing: FocusState<TypedNumber?>.Binding
 
     var body: some View {
         LabeledContent(title) {
-            TextField(title, value: $value, format: .number.precision(.fractionLength(0...digits)))
-                .keyboardType(.decimalPad)
-                .multilineTextAlignment(.trailing)
+            TextField(title, value: $value, format: .number.precision(.fractionLength(0...digits))).numberPad(field, typing)
         }
     }
 }
@@ -361,6 +418,8 @@ private struct NumberField: View {
 private struct LimitField: View {
     let title: String
     @Binding var bytes: Int
+    let field: TypedNumber
+    let typing: FocusState<TypedNumber?>.Binding
 
     var body: some View {
         LabeledContent(title) {
@@ -368,9 +427,8 @@ private struct LimitField: View {
                 TextField(title, value: Binding(
                     get: { bytes > 0 ? Double(bytes) / 1_000_000 : nil },
                     set: { bytes = Int(min(max($0 ?? 0, 0), 1000) * 1_000_000) }
-                ), format: .number.precision(.fractionLength(0...2)), prompt: Text("No Limit"))
-                .keyboardType(.decimalPad)
-                .multilineTextAlignment(.trailing)
+                ), format: .number.precision(.fractionLength(0...2)), prompt: Text("Unlimited"))
+                .numberPad(field, typing)
                 if bytes > 0 { Text("MB/s").foregroundStyle(.secondary) }
             }
         }
@@ -380,12 +438,13 @@ private struct LimitField: View {
 /// Each part of the stack and whether it runs, with Restart where it can, and indexers Prowlarr has turned off.
 private struct ServicesSection: View {
     @Environment(Store.self) private var store
+    @Environment(\.dynamicTypeSize) private var size
     @State private var confirming: ServiceStatus.Service?
     /// The part a restart was asked for, until it is back.
     @State private var restarting: String?
 
     var body: some View {
-        Section("Services") {
+        Section {
             if let status = store.services {
                 ForEach(status.services) { row($0) }
             } else {
@@ -423,19 +482,25 @@ private struct ServicesSection: View {
             : service.problem != nil ? ("Running", .orange)
             : ("Running", .green)
         let reason = isRestarting ? nil : service.problem.flatMap { ["Stopped", "Not running"].contains($0) ? nil : $0 }
+        // Under the name on an iPhone at the largest sizes: beside each other, both broke in the middle of a word.
+        let under = size.isAccessibilitySize && UIDevice.current.userInterfaceIdiom == .phone
+        let line = under ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
         return HStack(spacing: 12) {
-            Image(systemName: part.symbol).foregroundStyle(.secondary).frame(width: 24)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(part.name)
-                Text(reason ?? part.product).font(.caption).foregroundStyle(reason == nil ? .secondary : tint)
-            }
-            Spacer(minLength: 8)
-            if isRestarting || state == "Starting" {
-                ProgressView()
-            } else {
-                HStack(spacing: 6) {
-                    Text(state).font(.subheadline).foregroundStyle(.secondary)
-                    Circle().fill(tint).frame(width: 8, height: 8)
+            // With a font of its own: the form's comes already sized, and outgrows the room.
+            Image(systemName: part.symbol).font(.body).keepsToItsRoom().foregroundStyle(.secondary).frame(width: 24)
+            line {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(part.name)
+                    Text(reason ?? part.product).font(.caption).foregroundStyle(reason == nil ? .secondary : tint == .orange ? .amber : tint)
+                }
+                Spacer(minLength: 8)
+                if isRestarting || state == "Starting" {
+                    ProgressView()
+                } else {
+                    HStack(spacing: 6) {
+                        Text(state).font(.subheadline).foregroundStyle(.secondary)
+                        Circle().fill(tint).frame(width: 8, height: 8)
+                    }
                 }
             }
         }
@@ -452,9 +517,7 @@ private struct ServicesSection: View {
                 Button("Restart \(part.name)…", systemImage: "arrow.clockwise") { confirming = service }.disabled(restarting != nil)
             }
         }
-        .confirmationDialog("Restart \(part.name)?", isPresented: Binding(get: { confirming?.id == service.id },
-                                                                         set: { if !$0 { confirming = nil } }),
-                            titleVisibility: .visible) {
+        .confirmationDialog("Restart \(part.name)?", isPresented: $confirming.holds(service), titleVisibility: .visible) {
             Button("Restart") { restart(service) }
         } message: {
             if !part.whileRestarting.isEmpty { Text(part.whileRestarting) }

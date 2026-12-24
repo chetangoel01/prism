@@ -2,8 +2,18 @@ import SwiftUI
 
 /// The Downloads tab.
 struct DownloadsScreen: View {
+    @State private var path = NavigationPath()
+    @Environment(Store.self) private var store
+
     var body: some View {
-        NavigationStack { DownloadsList().libraryDestinations() }
+        NavigationStack(path: $path) { DownloadsList(path: $path).libraryDestinations() }
+            .opensTitles(on: $path)
+            // The one a tapped notification is about.
+            .onChange(of: store.following, initial: true) {
+                guard case .download(let hash) = store.following else { return }
+                store.followed()
+                path = NavigationPath([DownloadRoute(hash: hash)])
+            }
     }
 }
 
@@ -14,20 +24,14 @@ struct DownloadsScreen: View {
 /// its own page, with every control and what is known about it; a finished one opens its movie or
 /// show, when the library has it.
 struct DownloadsList: View {
+    @Binding var path: NavigationPath
     @Environment(Store.self) private var store
     @State private var phone = Downloaded.shared
-    /// A download's page opened from a menu, or by "details:<n>", for tests/phone-screens.py:
-    /// the nth download on the server.
-    @State private var opened: String?
 
     var body: some View {
         ScrollViewReader { scroller in
             List {
-                if Reach.shared.isOnline {
-                    server
-                } else {
-                    OfflineNote().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)     // The server's part.
-                }
+                server
                 thisDevice.id("device")
                 history.id("history")
             }
@@ -39,15 +43,13 @@ struct DownloadsList: View {
                 scroller.scrollTo(section, anchor: section == "history" ? .top : .center)
             }
         }
-        .navigationDestination(for: DownloadRoute.self) { DownloadPage(hash: $0.hash) }
-        .navigationDestination(item: $opened) { DownloadPage(hash: $0) }
         .onChange(of: store.downloads == nil, initial: true) {
-            // In the Mac's and the iPad's order, so the number picks the same download on each: what failed, then the
-            // queue, then what isn't in it.
-            guard opened == nil, let n = Preview.number("details"), let all = store.downloads?.downloads else { return }
+            // tests/phone-screens.py: "details:<n>" opens the nth download on the server. In the Mac's and the iPad's
+            // order, so the number picks the same download on each: what failed, then the queue, then what isn't in it.
+            guard path.isEmpty, let n = Preview.number("details"), let all = store.downloads?.downloads else { return }
             let shown = all.filter { $0.group == .problem } + all.filter { $0.group == .active || $0.group == .paused }
                 .sorted { ($0.queuePosition == 0 ? Int.max : $0.queuePosition, $0.hash) < ($1.queuePosition == 0 ? Int.max : $1.queuePosition, $1.hash) }
-            if shown.indices.contains(n - 1) { opened = shown[n - 1].hash }
+            if shown.indices.contains(n - 1) { path.append(DownloadRoute(hash: shown[n - 1].hash)) }
         }
         .navigationTitle("Downloads")
         .serverItem()
@@ -74,12 +76,10 @@ struct DownloadsList: View {
         let looking = store.downloads?.looking ?? []
         let finding = (store.downloads?.stoppedLooking ?? []) + looking.filter(\.isWorking), later = looking.filter { !$0.isWorking }
         Section {
-            if store.downloads == nil {
-                if let failure = store.downloadsFailure {
-                    Text(failure).foregroundStyle(.secondary)
-                } else {
-                    ProgressView().frame(maxWidth: .infinity)
-                }
+            if let words = store.withoutDocker ?? (store.downloads == nil ? store.downloadsFailure : nil) {
+                Text(words).foregroundStyle(.secondary)
+            } else if store.downloads == nil {
+                ProgressView().frame(maxWidth: .infinity)
             } else if problems.isEmpty, going.isEmpty, finding.isEmpty, later.isEmpty {
                 Text(!ServerParts.shared.has("vpn") ? ServerParts.shared.cannotDownload : ServerParts.shared.has("books")
                      ? "Requested movies, shows and books download here." : "Requested movies and shows download here.").foregroundStyle(.secondary)
@@ -91,26 +91,7 @@ struct DownloadsList: View {
                 NavigationLink(value: DownloadRoute(hash: download.hash)) {
                     DownloadRow(download: download, picture: store.pictures[download.hash])
                 }
-                .swipeActions(edge: .leading) {
-                    if download.isUnfinished {
-                        if download.paused {
-                            Button("Resume", systemImage: "play.fill") { change("resume", download) }.tint(.green)
-                        } else {
-                            Button("Pause", systemImage: "pause.fill") { change("pause", download) }.tint(.orange)
-                        }
-                    }
-                }
-                .swipeActions(edge: .trailing) { remove(download) }
-                .contextMenu {
-                    if download.isUnfinished {
-                        if download.paused {
-                            Button("Resume", systemImage: "play.fill") { change("resume", download) }
-                        } else {
-                            Button("Pause", systemImage: "pause.fill") { change("pause", download) }
-                        }
-                    }
-                    remove(download)
-                }
+                .modifier(DownloadActions(download: download))
             }
             ForEach(later) { title in
                 opening(title.picture) { FindingRow(finding: title) }
@@ -123,15 +104,6 @@ struct DownloadsList: View {
                     .filter { !$0.isEmpty }.joined(separator: " · "))
             }
         }
-    }
-
-    private func change(_ action: String, _ download: Download) {
-        Task { await store.change(action, ["hashes": [download.hash]]) }
-    }
-
-    /// Takes it off qBittorrent's list; its files stay.
-    private func remove(_ download: Download) -> some View {
-        Button("Remove from Downloads", systemImage: "xmark", role: .destructive) { change("remove", download) }
     }
 
     // MARK: This phone
@@ -197,47 +169,47 @@ struct DownloadsList: View {
     }
 
     @ViewBuilder private var history: some View {
-        let finished = Reach.shared.isOnline ? (store.downloads?.downloads ?? []).filter { $0.group == .finished }.map(Past.server) : []
+        let finished = (store.downloads?.downloads ?? []).filter { $0.group == .finished }.map(Past.server)
         let past = (finished + phone.titles.map(Past.kept) + phone.missed.map(Past.missed)).sorted { $0.date > $1.date }
-        Section {
-            if past.isEmpty {
-                Text("Nothing yet").foregroundStyle(.secondary)
-            }
-            ForEach(past) { item in
-                switch item {
-                case .server(let download):
-                    // Its movie or show, when the library has it; else its own page, as a book's.
-                    opening(store.pictures[download.hash], else: DownloadRoute(hash: download.hash)) {
-                        DownloadRow(download: download, picture: store.pictures[download.hash], showsWhen: true)
-                    }
-                    .swipeActions { remove(download) }
-                    .contextMenu {
-                        Button("Download Details", systemImage: "info.circle") { opened = download.hash }
-                        remove(download)
-                    }
-                case .kept(let title):
-                    opening(title.picture) {
-                        TitleRow(picture: title.picture, title: title.kept.title, subtitle: title.kept.subtitle,
-                                 symbol: symbol(title.playable), detail: "On this \(UIDevice.current.model) · \(fileSize(title.bytes))")
-                    }
-                    .contextMenu {
-                        Button("Play", systemImage: "play.fill") { Task { await Player.shared.play(title.playable, fromStart: false) } }
-                        Button("Remove Download", systemImage: "trash", role: .destructive) { phone.remove(title) }
-                    }
-                case .missed(let missed):
-                    opening(missed.waiting.picture) {
-                        TitleRow(picture: missed.waiting.picture, title: missed.waiting.title, subtitle: missed.waiting.subtitle,
-                                 symbol: symbol(missed.waiting.playable),
-                                 detail: missed.words == "Stopped" ? "Stopped" : "Didn’t download. " + missed.words,
-                                 isProblem: missed.words != "Stopped")
-                    }
+        // "Nothing yet" only once the server has said so.
+        if store.downloads != nil || !past.isEmpty {
+            Section {
+                if past.isEmpty {
+                    Text("Nothing yet").foregroundStyle(.secondary)
+                }
+                ForEach(past) { row($0) }
+            } header: {
+                Text("History")
+            } footer: {
+                if let days = store.settings?.clearFinishedDays, days > 0, !finished.isEmpty {
+                    Text("Finished downloads on \(Helper.serverName) leave this list \(days) days after they finish.")
                 }
             }
-        } header: {
-            Text("History")
-        } footer: {
-            if let days = store.settings?.clearFinishedDays, days > 0, !finished.isEmpty {
-                Text("Finished downloads on \(Helper.serverName) leave this list \(days) days after they finish.")
+        }
+    }
+
+    @ViewBuilder private func row(_ item: Past) -> some View {
+        switch item {
+        case .server(let download):
+            // Its movie or show, when the library has it; else its own page, as a book's.
+            opening(store.pictures[download.hash], else: DownloadRoute(hash: download.hash)) {
+                DownloadRow(download: download, picture: store.pictures[download.hash], showsWhen: true)
+            }
+            .modifier(DownloadActions(download: download) { path.append(DownloadRoute(hash: download.hash)) })
+        case .kept(let title):
+            opening(title.picture) {
+                TitleRow(picture: title.picture, title: title.kept.title, subtitle: title.kept.subtitle,
+                         symbol: symbol(title.playable), detail: "On this \(UIDevice.current.model) · \(fileSize(title.bytes))")
+            }
+            .modifier(RemovingMenu(name: title.name, swipes: true) { phone.remove(title) } items: {
+                Button("Play", systemImage: "play.fill") { Task { await Player.shared.play(title.playable, fromStart: false) } }
+            })
+        case .missed(let missed):
+            opening(missed.waiting.picture) {
+                TitleRow(picture: missed.waiting.picture, title: missed.waiting.title, subtitle: missed.waiting.subtitle,
+                         symbol: symbol(missed.waiting.playable),
+                         detail: missed.words == "Stopped" ? "Stopped" : "Didn’t download. " + missed.words,
+                         isProblem: missed.words != "Stopped")
             }
         }
     }
@@ -257,6 +229,68 @@ struct DownloadsList: View {
     }
 }
 
+/// What a download's row does besides opening, on the iPhone and the iPad: Pause or Resume and Remove as it is swiped,
+/// and the rest in its menu. Remove asks on the row itself, unless the download has finished; Delete always does.
+struct DownloadActions: ViewModifier {
+    let download: Download
+    /// For a row whose tap opens something else: the download's own page.
+    var showDetails: (() -> Void)?
+    @Environment(Store.self) private var store
+    @State private var isRemoving = false
+    @State private var deleting: Deletable?
+
+    func body(content: Content) -> some View {
+        content
+            .swipeActions(edge: .leading) {
+                if download.isUnfinished {
+                    if download.paused {
+                        Button("Resume", systemImage: "play.fill") { send("resume") }.tint(.green)
+                    } else {
+                        Button("Pause", systemImage: "pause.fill") { send("pause") }.tint(.orange)
+                    }
+                }
+            }
+            .swipeActions(edge: .trailing) { Button("Remove", systemImage: "xmark", action: remove).tint(.red) }
+            .contextMenu { menu }
+            .confirmationDialog(download.removalQuestion, isPresented: $isRemoving, titleVisibility: .visible) {
+                Button("Remove from Downloads", role: .destructive) { send("remove") }
+            } message: {
+                Text(download.removalMessage)
+            }
+            .deletes($deleting)
+    }
+
+    @ViewBuilder private var menu: some View {
+        // Resume leaves a finished download alone, as Resume All does: it would start sharing it again.
+        if !download.paused {
+            Button("Pause", systemImage: "pause.fill") { send("pause") }
+        } else if !download.isComplete {
+            Button("Resume", systemImage: "play.fill") { send("resume") }
+        }
+        if download.queuePosition > 0 {
+            Divider()
+            Button("Move to Top of Queue", systemImage: "arrow.up.to.line") { send("move", ["to": "top"]) }
+            Button("Move to Bottom of Queue", systemImage: "arrow.down.to.line") { send("move", ["to": "bottom"]) }
+        }
+        if let showDetails {
+            Divider()
+            Button("Show Details", systemImage: "info.circle", action: showDetails)
+        }
+        Divider()
+        Button(download.removeTitle, systemImage: "minus.circle", action: remove)
+        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .download(hash: download.hash) }
+    }
+
+    /// Off qBittorrent's list; its files stay.
+    private func remove() {
+        if download.asksToRemove { isRemoving = true } else { send("remove") }
+    }
+
+    private func send(_ action: String, _ more: [String: Any] = [:]) {
+        Task { await store.change(action, more.merging(["hashes": [download.hash]]) { $1 }) }
+    }
+}
+
 /// A download to the server: its poster, title, how far it is, how fast it goes and the
 /// time left, or what it waits for.
 struct DownloadRow: View {
@@ -272,7 +306,7 @@ struct DownloadRow: View {
     }
 
     private var detail: String {
-        if download.group == .problem { return download.messages.first ?? download.detail }
+        if download.group == .problem { return download.problemWords }
         if download.isComplete {
             let when = showsWhen && download.group == .finished ? download.finishedAt.formatted(.dateTime.month(.abbreviated).day()) : ""
             return [fileSize(download.size), download.detail, when].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -320,12 +354,12 @@ private struct TitleRow: View {
                     Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 if let progress {
-                    Progress(fraction: progress, tint: isPaused ? .secondary : .accentColor)
+                    Progress(fraction: progress, tint: isPaused ? .secondary : .accentColor, name: "Downloaded")
                 }
-                Text(detail).font(.caption).foregroundStyle(isProblem ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                Facts(detail).font(.caption).foregroundStyle(isProblem ? AnyShapeStyle(Color.amber) : AnyShapeStyle(.secondary))
                     .lineLimit(2).monospacedDigit()
                 if let note, !note.isEmpty {
-                    Text(note).font(.caption2).foregroundStyle(.secondary).lineLimit(2).monospacedDigit()
+                    Facts(note).font(.caption2).foregroundStyle(.secondary).lineLimit(2).monospacedDigit()
                 }
             }
             if isWorking {

@@ -5,10 +5,14 @@ import SwiftUI
 // episodes, More Like This, and the file's details at the foot. A title to ask for has the same page, with Request
 // (RequestPage.swift).
 
-/// A title's own page on the window's stack: a movie or a show in the library, by its Radarr or Sonarr ID, or one to
-/// ask for, as Discover lists it.
+/// A title's own page on the window's stack.
 enum TitleLink: Hashable {
-    case movie(Int), show(Int), request(SearchResults.Title)
+    /// In the library, by its Radarr or Sonarr ID.
+    case movie(Int), show(Int)
+    /// As Discover lists it: its library page once the library has any of it, else its page to ask for it.
+    case title(SearchResults.Title)
+    /// Its page to ask for it, whatever the library has: a show's other seasons, or the one given.
+    case request(SearchResults.Title, season: Int? = nil)
 }
 
 /// The library as last read, shared by Home, Movies, TV Shows and the title pages, so each shows it at once.
@@ -17,11 +21,10 @@ enum TitleLink: Hashable {
     private(set) var library: Library?
     /// Why the last read failed. A list read before stays.
     private(set) var failure: String?
-    /// When Radarr and Sonarr last answered, for a list kept while one does not.
-    private(set) var answered: [String: Date] = [:]
 
     /// What the last read was for (a refresh, something that stopped playing) and when it answered.
     @ObservationIgnored private var lastRead: (reason: [Int], at: Date)?
+    @ObservationIgnored private var awaiting: Task<Void, Never>?
 
     /// As last read, kept on this Mac, so it shows at once and offline.
     init() { library = Remembered.value("library") }
@@ -41,61 +44,87 @@ enum TitleLink: Hashable {
                 withTransaction(transaction) { library = next }
             }
             lastRead = (reason, .now)
-            for source in ["radarr", "sonarr"] where !new.errors.contains(source) { answered[source] = .now }
             failure = nil
         } catch where !(error is CancellationError) {
             failure = error.localizedDescription
         } catch {}
+        awaitReady()
+    }
+
+    /// While a movie is getting ready, the library is read again every quarter of a minute, with a window on show, so its
+    /// Play comes by itself.
+    private func awaitReady() {
+        awaiting?.cancel()
+        guard library?.movies?.contains(where: { $0.ready == false }) == true else { return }
+        awaiting = Task {
+            repeat { try? await Task.sleep(for: .seconds(15)) } while !Task.isCancelled && !(Store.isOnShow && Reach.shared.isOnline)
+            if !Task.isCancelled { await load() }
+        }
     }
 }
 
-/// The episode up next, or the first one when the show hasn't been started. Offline, of those on this Mac: the next
-/// one, else the first not watched, else the first.
+/// The episode up next, or the first one when the show hasn't been started.
 func nextEpisode(of show: Library.Show) async throws -> Episodes.Episode? {
     let list: Episodes = try await Helper.call("episodes", ["tvdb": show.tvdbId], timeout: 40)
-    let episodes = list.episodes.filter(Downloaded.shared.isShown)
-    if !Reach.shared.isOnline { return episodes.first { $0.id == list.next } ?? episodes.first { !$0.played } ?? episodes.first }
-    return episodes.first { $0.id == list.next } ?? episodes.first { $0.season > 0 } ?? episodes.first
+    return list.episodes.first { $0.id == list.next } ?? list.episodes.first { $0.season > 0 } ?? list.episodes.first
 }
 
 /// The page for a title as the library has it now, so it follows a new read, such as where the person got to. A title
-/// deleted from its page leaves the stack. One Discover lists as in the library opens its library page.
+/// deleted from its page leaves the stack.
 struct TitlePage: View {
     let page: TitleLink
     @Environment(Store.self) private var store
 
     var body: some View {
         let library = LibraryStore.shared.library
-        let asked = page.request
-        let owned = asked.flatMap { $0.status == 5 ? $0 : nil }
-        let movie = page.movie.flatMap { id in library?.movies?.first { $0.id == id } }
-            ?? owned.flatMap { title in title.type == "movie" ? library?.movies?.first { $0.tmdbId == title.id } : nil }
-        let show = page.show.flatMap { id in library?.shows?.first { $0.id == id } }
-            ?? owned.flatMap { title in title.type == "tv" ? library?.shows?.first { $0.tmdbId == title.id } : nil }
+        let movie = library?.movies?.first(where: page.isMovie), show = library?.shows?.first(where: page.isShow)
         Group {
             if let movie {
                 MoviePage(movie: movie)
             } else if let show {
                 ShowPage(show: show).id(show.id)
-            } else if let asked {
-                RequestPage(title: asked).id(asked)
+            } else if let (title, season) = page.asking {
+                RequestPage(title: title, season: season).id(title)
             } else if library == nil {
                 Placeholder(isLoading: LibraryStore.shared.failure == nil, failure: LibraryStore.shared.failure)
             } else {
-                ContentUnavailableView("No Longer in Your Library", systemImage: page.movie == nil ? "tv" : "film")
+                ContentUnavailableView("No Longer in Your Library", systemImage: page.isMovieLink ? "film" : "tv")
             }
         }
         .task(id: [store.reloads, Player.shared.reported]) { await LibraryStore.shared.load() }
-        .onChange(of: asked == nil && library != nil && movie == nil && show == nil) { _, gone in
+        .onChange(of: page.asking == nil && library != nil && movie == nil && show == nil) { _, gone in
             if gone, !store.pages.isEmpty { store.pages.removeLast() }
         }
     }
 }
 
 private extension TitleLink {
-    var movie: Int? { if case .movie(let id) = self { id } else { nil } }
-    var show: Int? { if case .show(let id) = self { id } else { nil } }
-    var request: SearchResults.Title? { if case .request(let title) = self { title } else { nil } }
+    func isMovie(_ movie: Library.Movie) -> Bool {
+        switch self {
+        case .movie(let id): movie.id == id
+        case .title(let title): title.type == "movie" && movie.tmdbId == title.id
+        case .show, .request: false
+        }
+    }
+
+    func isShow(_ show: Library.Show) -> Bool {
+        switch self {
+        case .show(let id): show.id == id
+        case .title(let title): title.type == "tv" && show.tmdbId == title.id
+        case .movie, .request: false
+        }
+    }
+
+    var isMovieLink: Bool { if case .movie = self { true } else { false } }
+
+    /// What it asks for when the library has none of it.
+    var asking: (title: SearchResults.Title, season: Int?)? {
+        switch self {
+        case .title(let title): (title, nil)
+        case .request(let title, let season): (title, season)
+        case .movie, .show: nil
+        }
+    }
 }
 
 // MARK: Movie
@@ -109,7 +138,9 @@ private struct MoviePage: View {
     @State private var deleting: Deletable?
 
     private var playable: Playable { .movie(movie.tmdbId, picture: movie.picture) }
-    private var resumeAt: Double? { MediaManager.resumeAt(movie.viewing, playable) }
+    private var resumeAt: Double? { movie.viewing.flatMap(resumePoint) }
+    /// On Continue Watching, as Home lists it.
+    private var isUpNext: Bool { resumeAt != nil && !Watched.shared.hides(movie) }
 
     var body: some View {
         let about = abouts["movie", movie.tmdbId]
@@ -119,12 +150,11 @@ private struct MoviePage: View {
                          width: 360, height: 140)
                 FactsLine(parts: [movie.year > 0 ? String(movie.year) : "", movie.genres.first ?? "", runtime(movie.runtime),
                                   movie.certification, movie.qualityNote,
-                                  Downloaded.shared.state(of: playable) == .kept ? "On This Mac" : ""])
+                                  Downloaded.shared.title(for: playable) != nil ? "On This Mac" : ""])
                 if let ratings = about?.shownRatings, ratings.hasScores { PlainRatings(ratings: ratings).padding(.top, 10) }
                 if !movie.overview.isEmpty { Overview(text: movie.overview).padding(.top, 14) }
-                // Offline, only a movie on this Mac plays; the rest of the page stays as last read.
-                if Downloaded.shared.isShown(movie) {
-                    HStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    if movie.canPlay {
                         Button { play(fromStart: false) } label: {
                             PlayLabel(title: resumeAt == nil ? "Play" : "Resume",
                                       left: resumeAt.map { timeLeft(Double(movie.runtime * 60) - $0) } ?? "")
@@ -132,22 +162,27 @@ private struct MoviePage: View {
                         }
                         .buttonStyle(PrimaryButton())
                         .disabled(Player.shared.isBusy(besides: playable))
-                        MoreMenu {
-                            if resumeAt != nil { Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(fromStart: true) } }
-                            if let trailer = about?.trailerURL { Button("Trailer", systemImage: "play.rectangle") { openURL(trailer) } }
-                            Divider()
-                            DownloadItems(playable: playable, title: movie.title, subtitle: movie.year > 0 ? String(movie.year) : "",
-                                          choices: movie.choices)
-                            if Reach.shared.isOnline {
-                                Divider()
-                                Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .movie(tmdb: movie.tmdbId) }
-                            }
-                        }
+                    } else {
+                        GettingReady()
                     }
-                    .padding(.top, 26)
-                } else {
-                    NotOnThisMac().padding(.top, 26)
+                    ComingButton(playable: playable)
+                    MoreMenu {
+                        if resumeAt != nil, movie.canPlay {
+                            Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(fromStart: true) }
+                        }
+                        if let trailer = about?.trailerURL { Button("Trailer", systemImage: "play.rectangle") { openURL(trailer) } }
+                        Divider()
+                        WatchedItems(playable: playable, viewing: movie.viewing,
+                                     leave: isUpNext ? { Watched.shared.leave(movie: movie.tmdbId) } : nil)
+                        DownloadItems(playable: playable, title: movie.title, subtitle: movie.year > 0 ? String(movie.year) : "",
+                                      choices: movie.choices)
+                        Divider()
+                        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .movie(tmdb: movie.tmdbId) }
+                    }
                 }
+                .animation(Motion.layout, value: Downloaded.shared.wanted(playable) != nil)
+                .padding(.top, 26)
+                if !movie.canPlay { ReadySoon() }
             }
             MoreLikeThis(titles: about?.more ?? [])
             Information(rows: information)
@@ -178,7 +213,7 @@ private struct MoviePage: View {
             ("Video", movie.video.map { joined([$0.resolution, $0.range, $0.codec]) } ?? ""),
             ("Audio", movie.audio.map { joined([$0.codec, $0.channels]) } ?? ""),
             ((movie.audio?.languages.count ?? 0) == 1 ? "Language" : "Languages", languageNames(movie.audio?.languages ?? [])),
-            ("Subtitles", languageNames(movie.subtitles)),
+            ("Subtitles", subtitleNames(movie.subtitles)),
             ("Size", movie.size > 0 ? fileSize(movie.size) : ""),
             ("Added", movie.added.map { Date(timeIntervalSince1970: $0).formatted(.dateTime.month().day().year()) } ?? ""),
         ]
@@ -212,6 +247,9 @@ private struct ShowPage: View {
     /// The season whose episodes are on show; until the person picks one, the next episode's.
     @State private var picked: Int? = Preview.number("season")
     @State private var deleting: Deletable?
+    @State private var choosing: CopyChoice?
+    @State private var requests = RequestStore.shared
+    @Environment(Store.self) private var store
 
     init(show: Library.Show) {
         self.show = show
@@ -219,11 +257,8 @@ private struct ShowPage: View {
         _reply = State(initialValue: Screens.shared.peek("episodes", ["tvdb": show.tvdbId]))
     }
 
-    /// Offline, only those on this Mac, and the next of them: else the first not watched, else the first.
-    private var episodes: [Episodes.Episode] { (reply?.all.episodes ?? []).filter(Downloaded.shared.isShown) }
-    private var next: Episodes.Episode? {
-        episodes.first { $0.id == reply?.all.next } ?? (Reach.shared.isOnline ? nil : episodes.first { !$0.played } ?? episodes.first)
-    }
+    private var episodes: [Episodes.Episode] { reply?.all.episodes ?? [] }
+    private var next: Episodes.Episode? { episodes.first { $0.id == reply?.all.next } }
     /// In the order Jellyfin lists them: the specials last.
     private var seasons: [Int] { episodes.reduce(into: []) { if !$0.contains($1.season) { $0.append($1.season) } } }
     private var season: Int? { picked.flatMap { seasons.contains($0) ? $0 : nil } ?? next?.season ?? seasons.first }
@@ -249,31 +284,32 @@ private struct ShowPage: View {
                         }
                         .buttonStyle(PrimaryButton())
                         .disabled(Player.shared.isBusy(besides: .episode(next.id)))
-                    } else if reply == nil, show.owned > 0, Reach.shared.isOnline {
+                    } else if reply == nil, show.owned > 0 {
                         Button {} label: { PlayLabel(title: "Play") }.buttonStyle(PrimaryButton()).disabled(true)
-                    } else if !Reach.shared.isOnline, episodes.isEmpty {
-                        NotOnThisMac()
                     }
-                    if Reach.shared.isOnline || !episodes.isEmpty {
-                        MoreMenu {
-                            if let next, resumeAt(next) != nil {
-                                Button("Play S\(next.season) E\(next.number) from Beginning", systemImage: "arrow.counterclockwise") {
-                                    play(next, fromStart: true)
-                                }
-                            }
-                            if let trailer = about?.trailerURL { Button("Trailer", systemImage: "play.rectangle") { openURL(trailer) } }
-                            Divider()
-                            if let season { seasonDownloads(season) }
-                            if Reach.shared.isOnline {
-                                Divider()
-                                Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .show(tvdb: show.tvdbId) }
+                    MoreMenu {
+                        if let next, resumeAt(next) != nil {
+                            Button("Play S\(next.season) E\(next.number) from Beginning", systemImage: "arrow.counterclockwise") {
+                                play(next, fromStart: true)
                             }
                         }
+                        if let trailer = about?.trailerURL { Button("Trailer", systemImage: "play.rectangle") { openURL(trailer) } }
+                        Divider()
+                        if let next {
+                            WatchedItems(playable: .episode(next.id), viewing: Viewing(position: next.position, played: next.played),
+                                         name: "S\(next.season) E\(next.number)", leave: isUpNext ? { Watched.shared.leave(show: show.tvdbId) } : nil)
+                        }
+                        if let season { seasonDownloads(season) }
+                        Divider()
+                        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .show(tvdb: show.tvdbId) }
                     }
                 }
                 .padding(.top, 26)
             }
             if let season { episodeRow(season) }
+            if let jobs = requests.request(for: show)?.looking, !jobs.isEmpty {
+                WhyNotHere(name: "Why the Rest Isn’t Here Yet", jobs: jobs) { choosing = $0 }
+            }
             MoreLikeThis(titles: about?.more ?? [])
             Information(rows: [
                 ("Status", show.status.capitalized),
@@ -285,7 +321,11 @@ private struct ShowPage: View {
         }
         .navigationTitle(show.title)
         .deletes($deleting)
+        .sheet(item: $choosing) { choice in
+            if let tmdb = show.tmdbId { CopiesSheet(type: "tv", tmdb: tmdb, name: show.title, season: choice.season) }
+        }
         .task(id: show.tmdbId) { if let id = show.tmdbId { await abouts.load("tv", id) } }
+        .task(id: store.reloads) { await requests.load(for: [store.reloads], unlessReadIn: 30) }
         // Again once an episode stops, for where the person got to.
         .task(id: Player.shared.reported) {
             if let fresh: ShowEpisodes = try? await Helper.call("episodes", ["tvdb": show.tvdbId], timeout: 40) { reply = fresh }
@@ -294,38 +334,53 @@ private struct ShowPage: View {
 
     private func name(_ season: Int) -> String { season == 0 ? "Specials" : "Season \(season)" }
 
-    private func resumeAt(_ episode: Episodes.Episode) -> Double? {
-        MediaManager.resumeAt(Viewing(position: episode.position, played: episode.played), .episode(episode.id))
+    /// On Continue Watching, as Home lists it: started, with an episode left to watch.
+    private var isUpNext: Bool {
+        guard let reply, let next, !next.played, reply.all.left != true else { return false }
+        return reply.all.episodes.contains { $0.played || $0.position > 0 } && !Watched.shared.hides(show, played: reply.all.last ?? 0)
     }
 
-    /// The season's episodes in a row under a menu of the seasons, or under its name when there is only one.
+    private func resumeAt(_ episode: Episodes.Episode) -> Double? {
+        resumePoint(Viewing(position: episode.position, played: episode.played))
+    }
+
+    /// The season's episodes in a row under a menu of the seasons, or under its name when there is only one; a link beside
+    /// it asks for those that aren't here. It opens at the next episode, with the end of the one before it in view.
     private func episodeRow(_ season: Int) -> some View {
-        Shelf {
-            if seasons.count > 1 {
-                Menu {
-                    Picker("Season", selection: Binding(get: { season }, set: { picked = $0 })) {
-                        ForEach(seasons, id: \.self) { Text(name($0)).tag($0) }
+        let list = episodes.filter { $0.season == season }
+        let before = list.firstIndex { $0.id == next?.id } ?? 0
+        return Shelf(start: CGFloat(before) * (EpisodeCard.width + Look.gap)) {
+            HStack(alignment: .firstTextBaseline) {
+                if seasons.count > 1 {
+                    Menu {
+                        Picker("Season", selection: Binding(get: { season }, set: { picked = $0 })) {
+                            ForEach(seasons, id: \.self) { Text(name($0)).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(name(season)).font(.system(size: 17, weight: .bold))
+                            Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                        }
+                        .contentShape(.rect)
                     }
-                    .pickerStyle(.inline)
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(name(season)).font(.system(size: 17, weight: .bold))
-                        Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                    }
-                    .contentShape(.rect)
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                } else {
+                    SectionHeader(name(season))
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-            } else {
-                SectionHeader(name(season))
+                Spacer()
+                MoreSeasonsButton(show: show, season: season) { store.pages.append(TitleLink.request($0, season: $1)) }
+                    .buttonStyle(QuietLink())
             }
         } content: {
-            ForEach(episodes.filter { $0.season == season }) { episode in
+            ForEach(list) { episode in
                 EpisodeCard(episode: episode, show: show, language: language, choices: reply?.choices[episode.id] ?? [])
             }
         }
+        .id(season)     // Another season's row starts anew.
     }
 
     /// Download the season's episodes not yet on this Mac, each in the size Settings picks (else the one that suits
@@ -335,7 +390,7 @@ private struct ShowPage: View {
         let list = episodes.filter { $0.season == season }.map { ($0, Playable.episode($0.id, picture: show.picture)) }
         let missing = list.filter { downloads.state(of: $0.1) == .none && !(reply?.choices[$0.0.id] ?? []).isEmpty }
         let kept = list.compactMap { downloads.title(for: $0.1) }
-        if !missing.isEmpty, Reach.shared.isOnline {
+        if !missing.isEmpty {
             Button("Download \(name(season))", systemImage: "arrow.down.circle") {
                 for (episode, playable) in missing {
                     let choices = reply?.choices[episode.id] ?? []
@@ -345,7 +400,9 @@ private struct ShowPage: View {
             }
         }
         if !kept.isEmpty {
-            Button("Remove \(name(season)) Download", systemImage: "minus.circle") { kept.forEach(downloads.remove) }
+            Button("Remove \(name(season)) Download…", systemImage: "minus.circle") {
+                downloads.removing = Removal(id: "season:\(season)", name: "\(show.title) · \(name(season))") { kept.forEach(downloads.remove) }
+            }
         }
     }
 
@@ -354,34 +411,75 @@ private struct ShowPage: View {
     }
 }
 
-/// An episode in its season's row: its still with how far the person got across the foot, then which one it is and what
-/// is left, its name and what happens. A click plays it.
+/// An episode in its season's row, as the server has it.
 private struct EpisodeCard: View {
     let episode: Episodes.Episode
     let show: Library.Show
     let language: String
     let choices: [DownloadChoice]
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
 
     static let width: CGFloat = 268
 
     private var playable: Playable { .episode(episode.id, picture: show.picture) }
-    private var resumeAt: Double? { MediaManager.resumeAt(Viewing(position: episode.position, played: episode.played), playable) }
+    private var resumeAt: Double? { resumePoint(Viewing(position: episode.position, played: episode.played)) }
+
+    var body: some View {
+        EpisodeTile(playable: playable, still: episode.still ?? show.backdrop.map { "wide:" + $0 } ?? show.picture,
+                    facts: ["\(episode.season == 0 ? "Special" : "Episode") \(episode.number)",
+                            resumeAt.map { timeLeft(Double(episode.runtime) - $0) } ?? runtime(episode.runtime / 60)],
+                    title: episode.title, overview: episode.overview,
+                    progress: episode.runtime > 0 ? resumeAt.map { $0 / Double(episode.runtime) } : nil,
+                    isWatched: episode.played, isKept: Downloaded.shared.title(for: playable) != nil,
+                    coming: Downloaded.shared.comingWords(for: playable)) {
+            Button("Play", systemImage: "play.fill") { play(fromStart: false) }
+            if resumeAt != nil { Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(fromStart: true) } }
+            Divider()
+            WatchedItems(playable: playable, viewing: Viewing(position: episode.position, played: episode.played))
+            DownloadItems(playable: playable, title: episode.title, subtitle: "\(show.title) · S\(episode.season) E\(episode.number)",
+                          language: language, choices: choices)
+        }
+    }
+
+    private func play(fromStart: Bool) {
+        Task { await Player.shared.play(playable, fromStart: fromStart, opening: openWindow) }
+    }
+}
+
+/// An episode in a row: its still with how far the person got across the foot, then which one it is and what is left, its
+/// name and what happens. A click plays it, from where the person got to.
+struct EpisodeTile<Items: View>: View {
+    private let playable: Playable
+    private let still, fallback: String?
+    private let facts: [String]
+    private let title: String
+    private let overview: String?
+    private let progress: Double?
+    private let isWatched, isKept: Bool
+    private let coming: String?
+    private let items: Items
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    /// `fallback`: a picture to show until the still comes, or in its place where none does. `isKept` marks one that is on
+    /// this Mac among others that aren't, and `coming` how far one on its way here has got. `items` is its right-click menu.
+    init(playable: Playable, still: String?, fallback: String? = nil, facts: [String], title: String, overview: String?,
+         progress: Double?, isWatched: Bool = false, isKept: Bool = false, coming: String? = nil, @ViewBuilder items: () -> Items) {
+        (self.playable, self.still, self.fallback, self.facts, self.title) = (playable, still, fallback, facts, title)
+        (self.overview, self.progress, self.isWatched, self.isKept) = (overview, progress, isWatched, isKept)
+        (self.coming, self.items) = (coming, items())
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let isKept = Downloaded.shared.state(of: playable) == .kept
-        Button { play(fromStart: false) } label: {
+        Button { Task { await Player.shared.play(playable, fromStart: false, opening: openWindow) } } label: {
             VStack(alignment: .leading, spacing: 0) {
-                WideImage(id: episode.still ?? show.backdrop.map { "wide:" + $0 } ?? show.picture)
+                WideImage(id: still, fallback: fallback)
                     .aspectRatio(16.0 / 9, contentMode: .fit)
                     .overlay(alignment: .bottom) {
-                        // Watched: the whole bar, dimmed. Part way: how far.
-                        if episode.played || (resumeAt != nil && episode.runtime > 0) {
-                            ThinBar(value: episode.played ? 1 : max((resumeAt ?? 0) / Double(episode.runtime), 0.02))
-                                .opacity(episode.played ? 0.5 : 1)
+                        if let progress {
+                            ThinBar(value: max(progress, 0.02))
                                 .environment(\.colorScheme, .dark)
                                 .padding(.horizontal, 12)
                                 .padding(.bottom, 10)
@@ -390,6 +488,7 @@ private struct EpisodeCard: View {
                                 }
                         }
                     }
+                    .overlay(alignment: .topTrailing) { if isWatched { WatchedTick().padding(8) } }
                     .overlay {
                         if isHovered || Player.shared.isWaiting(for: playable) {
                             Image(systemName: "play.fill")
@@ -407,41 +506,32 @@ private struct EpisodeCard: View {
                     .shadow(color: .black.opacity(isHovered ? 0.32 : 0.14), radius: isHovered ? 16 : 4, y: isHovered ? 9 : 2)
                     .scaleEffect(isHovered && !reduceMotion ? 1.04 : 1)
                 HStack(spacing: 5) {
-                    Text(["\(episode.season == 0 ? "Special" : "Episode") \(episode.number)",
-                          resumeAt.map { timeLeft(Double(episode.runtime) - $0) } ?? runtime(episode.runtime / 60)]
-                        .filter { !$0.isEmpty }.joined(separator: " · "))
-                        .monospacedDigit()
+                    Text(facts.filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).monospacedDigit()
                     if isKept { Image(systemName: "laptopcomputer").accessibilityLabel("On This Mac").help("On This Mac") }
+                    if let coming {
+                        Image(systemName: "arrow.down.circle").accessibilityLabel("To this Mac").help("Coming to this Mac")
+                        Text(coming).monospacedDigit()
+                    }
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .padding(.top, 10)
-                Text(episode.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).padding(.top, 2)
-                if let overview = episode.overview, !overview.isEmpty {
+                Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(1).padding(.top, 2)
+                if let overview, !overview.isEmpty {
                     Text(overview).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).padding(.top, 3)
                 }
             }
-            .frame(width: Self.width, alignment: .leading)
+            .frame(width: EpisodeCard.width, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(Pressable())
         .disabled(Player.shared.isBusy(besides: playable))
         .onHover { isHovered = $0 }
         .animation(Motion.hover, value: isHovered)
-        .help(episode.title)
+        .help(title)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Plays")
-        .contextMenu {
-            Button("Play", systemImage: "play.fill") { play(fromStart: false) }
-            if resumeAt != nil { Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(fromStart: true) } }
-            Divider()
-            DownloadItems(playable: playable, title: episode.title, subtitle: "\(show.title) · S\(episode.season) E\(episode.number)",
-                          language: language, choices: choices)
-        }
-    }
-
-    private func play(fromStart: Bool) {
-        Task { await Player.shared.play(playable, fromStart: fromStart, opening: openWindow) }
+        .contextMenu { items }
     }
 }
 
@@ -454,7 +544,6 @@ struct TitleScroll<Content: View>: View {
     var below: CGFloat = 210
     @ViewBuilder var content: (CGFloat) -> Content
     @State private var height: CGFloat = 800
-    @State private var isScrolled = false
     @State private var position = ScrollPosition(edge: .top)
 
     // Written out here and below: private state makes the one Swift writes private to this file.
@@ -473,9 +562,7 @@ struct TitleScroll<Content: View>: View {
         .scrollIndicators(.never)     // As Discover: no stripe over the picture where scroll bars always show.
         .ignoresSafeArea(.container, edges: .top)
         // The toolbar's own edge comes back as soon as the page moves, as the hero's words go under it.
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 40 } action: { isScrolled = $1 }
-        .scrollEdgeEffectHidden(!isScrolled, for: .top)
-        .toolbarBackgroundVisibility(isScrolled ? .automatic : .hidden, for: .windowToolbar)
+        .pictureUnderToolbar(until: 40)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .task {
             // tests/screens.py: "scroll:end" shows the foot of the page.
@@ -491,34 +578,32 @@ struct FactsLine: View {
     let parts: [String]
 
     var body: some View {
-        Text(parts.filter { !$0.isEmpty }.joined(separator: " · "))
+        Facts(parts)
             .font(.system(size: 14))
             .foregroundStyle(.white.opacity(0.75))
             .monospacedDigit()
+            .readableOnPicture()
             .padding(.top, 16)
     }
 }
 
-/// The overview in three lines; a click shows the rest. White over a picture; a book's page, over its blurred cover,
+/// The overview in three lines, with More for the rest. White over a picture; a book's page, over its blurred cover,
 /// gives the page's own colour.
 struct Overview: View {
     let text: String
-    var color = Color.white.opacity(0.92)
+    var color: Color?
     var width: CGFloat = 480
-    @State private var isOpen = false
-
-    init(text: String, color: Color = .white.opacity(0.92), width: CGFloat = 480) { (self.text, self.color, self.width) = (text, color, width) }
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 15))
-            .foregroundStyle(color)
-            .lineLimit(isOpen ? nil : 3)
-            .frame(maxWidth: width, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .contentShape(.rect)
-            .onTapGesture { isOpen.toggle() }
-            .accessibilityAddTraits(.isButton)
+        Group {
+            if let color {
+                FoldedText(text: text, lines: 3).foregroundStyle(color)
+            } else {
+                FoldedText(text: text, lines: 3).foregroundStyle(.white.opacity(0.92)).readableOnPicture()
+            }
+        }
+        .font(.system(size: 15))
+        .frame(maxWidth: width, alignment: .leading)
     }
 }
 
@@ -560,16 +645,14 @@ struct MoreLikeThis: View {
 
     init(titles: [SearchResults.Title]) { self.titles = titles }
 
-    /// Nothing offline: each leads to a page to ask for it.
     var body: some View {
-        if !titles.isEmpty, Reach.shared.isOnline {
+        if !titles.isEmpty {
             Shelf(title: "More Like This", lazy: true) {
                 ForEach(titles) { title in
-                    let page = page(for: title)
-                    Button { store.pages.append(page ?? .request(title)) } label: {
+                    Button { store.pages.append(TitleLink.title(title)) } label: {
                         PosterCard(picture: title.picture, symbol: title.symbol, title: title.title, subtitle: title.year,
                                    reservesLines: true) {
-                            if page != nil || title.status == 5 {
+                            if isOwned(title) || title.status == 5 {
                                 Badge(symbol: "checkmark")
                             } else if title.status == 2 || title.status == 3 {
                                 Badge(symbol: "clock")
@@ -584,15 +667,15 @@ struct MoreLikeThis: View {
                 // tests/screens.py: "more:1" opens the first title, as a click on it does.
                 guard let n = Preview.number("more"), titles.indices.contains(n - 1) else { return }
                 try? await Task.sleep(for: .seconds(2))
-                store.pages.append(page(for: titles[n - 1]) ?? .request(titles[n - 1]))
+                store.pages.append(TitleLink.title(titles[n - 1]))
             }
         }
     }
 
-    private func page(for title: SearchResults.Title) -> TitleLink? {
+    private func isOwned(_ title: SearchResults.Title) -> Bool {
         let library = LibraryStore.shared.library
-        return title.type == "movie" ? library?.movies?.first { $0.tmdbId == title.id }.map { .movie($0.id) }
-                                     : library?.shows?.first { $0.tmdbId == title.id }.map { .show($0.id) }
+        return title.type == "movie" ? library?.movies?.contains { $0.tmdbId == title.id } == true
+                                     : library?.shows?.contains { $0.tmdbId == title.id } == true
     }
 }
 
@@ -607,11 +690,13 @@ struct Information: View {
                 SectionHeader("Information")
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 28, verticalSpacing: 7) {
                     ForEach(shown, id: \.0) { row in
-                        // A long list, such as 25 subtitle languages, shows three; all of them are in the tooltip.
+                        // A long list shows three, and all of them in its tooltip. Of 25 subtitle languages the person's own
+                        // says enough.
                         let parts = row.1.components(separatedBy: ", ")
+                        let named = row.0 == "Subtitles" && parts[0] == Preferences.languageName(Preferences.shared.values.subtitleLanguage) ? 1 : 3
                         GridRow {
                             Text(row.0).foregroundStyle(.secondary)
-                            Text(parts.count > 4 ? parts.prefix(3).joined(separator: ", ") + " and \(parts.count - 3) more" : row.1)
+                            Text(parts.count > 4 ? parts.prefix(named).joined(separator: ", ") + " and \(parts.count - named) more" : row.1)
                                 .help(parts.count > 4 ? row.1 : "")
                                 .textSelection(.enabled)
                         }
@@ -622,11 +707,4 @@ struct Information: View {
             .padding(.horizontal, Look.page)
         }
     }
-}
-
-/// "chi" as Chinese. Radarr's codes are three letters; an unknown one stays as it is.
-private func languageNames(_ codes: [String]) -> String {
-    codes.filter { $0 != "und" }
-        .map { Locale.current.localizedString(forLanguageCode: $0) ?? $0.uppercased() }
-        .joined(separator: ", ")
 }

@@ -1,10 +1,10 @@
 import Foundation
 
 /// How the person likes things played, read and shown, kept on the server (the helper's `preferences`), so the iPhone,
-/// the iPad and the Macs use the same: Settings marks them All devices. A copy is kept on this Mac, so they hold
-/// offline and show at once. A change is sent at once; offline it waits, and goes when the server answers again, the
-/// last one to arrive winning key by key. A show's remembered audio and subtitles go show by show, so two devices
-/// remembering different shows keep both. As the phone's Preferences.
+/// the iPad, the Macs and the Apple TV use the same: Settings marks them All Devices. A copy is kept on the device, so
+/// they hold offline and show at once. A change is sent at once; offline it waits, and goes when the server answers
+/// again, the last one to arrive winning key by key. A show's remembered audio and subtitles go show by show, so two
+/// devices remembering different shows keep both.
 @Observable final class Preferences {
     static let shared = Preferences()
 
@@ -84,10 +84,15 @@ import Foundation
     nonisolated static let speeds = [0.75, 1, 1.25, 1.5, 1.75, 2]
 
     private static let tag = /[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})?/
+    #if os(macOS)
     /// In a test run (the stand-in for the server, or a picture's words, which tests/screens.py also gives a run on the
     /// real server), nothing is kept or migrated: the test app shares the installed app's defaults, and a picture
     /// mustn't send them up.
     private static let isKept = ["MEDIA_MANAGER_SSH", "MEDIA_MANAGER_STATE"].allSatisfy { ProcessInfo.processInfo.environment[$0] == nil }
+    #else
+    /// Always: test runs are in a simulator, with defaults of its own.
+    private static let isKept = true
+    #endif
 
     nonisolated static func languageName(_ code: String) -> String {
         code == "original" ? "Original" : Locale.current.localizedString(forLanguageCode: code) ?? code
@@ -209,7 +214,7 @@ import Foundation
         kept.set(try? JSONEncoder().encode(pendingTracks), forKey: "preferences.pendingTracks")
     }
 
-    /// Once, at the first reply: what this Mac kept for itself before they were the server's goes up, where the server
+    /// Once, at the first reply: what the device kept for itself before they were the server's goes up, where the server
     /// has nothing of its own: a value still at its default, or a show it remembers nothing for.
     private func migrate(to read: Values) {
         let (legacy, defaults, server) = (Legacy.values(), Self.fields(Values()), Self.fields(read))
@@ -252,7 +257,7 @@ import Foundation
     }
 }
 
-/// What this Mac kept for itself before the preferences were the server's: the reader's look, a book's speed, and each
+/// What the device kept for itself before the preferences were the server's: the reader's look, a book's speed, and each
 /// show's audio and subtitles, under "tracks.<show>". They seed the preferences until the server has answered once.
 private nonisolated enum Legacy {
     static let keys = ["readerTheme", "readerTypeface", "readerZoom", "readerScrolls", "bookSpeed"]

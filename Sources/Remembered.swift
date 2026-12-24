@@ -1,11 +1,12 @@
 import Foundation
 
-/// The last good reply to the calls the screens open with, kept on this Mac: the server's parts, the library, the
+/// The last good reply to the calls the screens open with, kept on the device: the server's parts, the library, the
 /// books, each show's episodes, each title's ratings and cast (`about`), each ebook's read-along times and each book's
 /// description and chapters (`bookAbout`). The screens show them at once, before the server has answered, and offline
 /// Helper.call answers with them. The downloads list and the services aren't kept: an old one would mislead. Pictures,
-/// book covers too, are kept by PictureShelf. As the iPhone's Remembered.
+/// book covers too, are kept by PictureShelf.
 nonisolated enum Remembered {
+    #if os(macOS)
     /// Beside the stand-in's state under tests, so a preview never reads or changes what the app keeps.
     private static let root: URL = {
         let environment = ProcessInfo.processInfo.environment
@@ -18,6 +19,15 @@ nonisolated enum Remembered {
     private static let folder = root.appending(path: "Remembered")
     /// Where book covers were kept until Dec 8, 2026, now PictureShelf's.
     private static let covers = root.appending(path: "Covers")
+    #else
+    #if os(tvOS)
+    /// tvOS lets an app keep files only among its caches, which the system can clear: the replies are read again then.
+    private static let folder = URL.cachesDirectory.appending(path: "Remembered")
+    #else
+    private static let folder = URL.applicationSupportDirectory.appending(path: "Remembered")
+    #endif
+    private static let covers = URL.cachesDirectory.appending(path: "Covers")
+    #endif
 
     /// The file a call's reply is kept in, or nil for a call whose reply isn't kept.
     private static func file(_ action: String, _ fields: [String: Any]) -> URL? {
@@ -30,6 +40,9 @@ nonisolated enum Remembered {
         default: nil
         }
     }
+
+    /// Everything kept, when this device's key goes: the server it connects to next may be another.
+    static func forgetAll() { try? FileManager.default.removeItem(at: folder) }
 
     /// The covers kept before PictureShelf, which nothing reads now.
     static func forgetCovers() { try? FileManager.default.removeItem(at: covers) }

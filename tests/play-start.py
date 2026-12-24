@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""How a play starts on the server (play_video), checked on server/helper.py against a made-up Jellyfin, changing
-nothing real:
+"""How a play starts on the server (play_video), and which size a download comes in, checked on server/helper.py against
+a made-up Jellyfin, changing nothing real:
 
     tests/play-start.py
 
@@ -16,6 +16,8 @@ What is checked:
 - A movie is found by the ID Jellyfin last had for it, without listing every movie; a gone or replaced ID falls back
   to the list, which keeps the new one. The administrator is asked for once per play.
 - Each play leaves a line in play-times.log with its steps; a failed one too; the log is kept short.
+- A download comes at the height asked for, else at the nearest below it, else as the original, which is what an original
+  no larger than that is.
 """
 import http.server
 import importlib.util
@@ -201,12 +203,52 @@ def run(h):
     except h.Refused:
         pass
     failed = json.loads(h.PLAY_TIMES.read_text().splitlines()[-1])
-    check('a failed play leaves one too', failed.get('failed') == 'Refused' and failed['id'] == '999', str(failed))
+    check('a refused play leaves one too, with what the device was told', failed.get('failed') == 'Refused' and failed['id'] == '999'
+          and 'hasn’t added' in failed.get('said', ''), str(failed))
     h.PLAY_TIMES.write_text(('{"old": true}\n' * 20_000))
     h.play('movie', 603, 'Test', True, 0, -1, -1)
     kept = h.PLAY_TIMES.read_text().splitlines()
     check('the log is kept to the last few hundred plays', len(kept) == 400 and json.loads(kept[-1]).get('what') == 'movie',
           f'{len(kept)} lines')
+    sizes(h)
+
+
+def sizes(h):
+    """A download asked for at a height, of files of each size."""
+    def file(wide, high, **more):
+        return {'Id': ID, 'Container': 'mkv', 'Size': 9_000_000_000, **more, 'MediaStreams': [
+            {'Type': 'Video', 'Index': 0, 'Width': wide, 'Height': high, 'BitRate': 12_000_000, 'VideoRangeType': 'SDR'},
+            {'Type': 'Audio', 'Index': 1, 'Codec': 'aac', 'Channels': 2, 'BitRate': 256_000, 'IsDefault': True}]}
+
+    class Original(Exception):
+        """The original was asked of Jellyfin, which is as far as this goes."""
+
+    def original(*args, **kwargs):
+        raise Original
+
+    def comes(own, height):
+        item = {'Id': ID, 'Type': 'Episode', 'RunTimeTicks': 6_000 * h.TICKS, 'MediaSources': [own]}
+        h.video = lambda *args: ('user', ('Test', 'test-id'), 'made-up', item, own)
+        h.remake = lambda *args: args[8:10]     # The height, and the (width, height, bitrate, bytes) it is made at.
+        h.jellyfin = original
+        try:
+            height, made = h.download('episode', ID, 'Test', '', [], height)
+        except Original:
+            return 'original'
+        return height if made[1] <= height else made
+
+    uhd, hd = file(3840, 2160), file(1920, 1080)
+    check('A download comes at the height asked for', [comes(uhd, h) for h in (1440, 1080, 720)] == [1440, 1080, 720],
+          str([comes(uhd, h) for h in (1440, 1080, 720)]))
+    check('…as the original when that is asked for', comes(uhd, 0) == 'original')
+    check('…as the original when that is no larger than what was asked for', [comes(hd, h) for h in (1440, 1080)] == ['original'] * 2,
+          str([comes(hd, h) for h in (1440, 1080)]))
+    # 1080p of a picture 2,048 wide would save too little to be made.
+    check('…at the nearest below when it isn’t made at that height', comes(file(2048, 858), 1080) == 720, str(comes(file(2048, 858), 1080)))
+    check('…as the original when nothing smaller is made of it', comes(file(3840, 2160, Container='mp4'), 1080) == 'original')
+    offered = h.choices({'Id': ID, 'RunTimeTicks': 6_000 * h.TICKS, 'MediaSources': [uhd]}), h.choices({'Id': ID, 'MediaSources': [hd]})
+    check('The menu says how high the original’s own picture is', [o[0].get('own') for o in offered] == [2160, 1080]
+          and [o[0]['label'] for o in offered] == ['Original · 4K · SDR', 'Original · 1080p · SDR'], str(offered))
 
 
 def main():

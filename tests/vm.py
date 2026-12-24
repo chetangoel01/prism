@@ -1494,7 +1494,7 @@ def saved_password():
 
 
 def keychain():
-    return vm("security find-generic-password -a admin -s 'Media Manager' -w", check=False).strip()
+    return vm('security find-generic-password -a admin -s Prism -w', check=False).strip()
 
 
 def dead_config():
@@ -1831,7 +1831,7 @@ def setup(config_path=None):
 
         # The password gone from the Keychain: the services still have it, so setup puts the same one back and shows it.
         # Without automatic login too, which setup then asks for. Put back before the restart.
-        vm("security delete-generic-password -a admin -s 'Media Manager' >/dev/null")
+        vm('security delete-generic-password -a admin -s Prism >/dev/null')
         vm(f'sudo defaults delete {LOGIN_WINDOW} autoLoginUser')
         status, shown = run_setup('keychain')
         vm(f'sudo defaults write {LOGIN_WINDOW} autoLoginUser admin')
@@ -1938,6 +1938,7 @@ def prism(config_path=None):
            input=json.dumps({'media': f'{HOME}/Media', 'name': 'Media Server', 'vpn': vpn}))
         # The click lands three seconds after the window opens; a VM slower than that gets another launch.
         results = ROOT / 'results' / 'setup-from-the-app'
+        results.parent.mkdir(exist_ok=True)     # A fresh clone has none.
         for _ in range(3):
             vm(f"open -n /Applications/Prism.app --env 'MEDIA_MANAGER_STATE={SET_UP}'")
             if until(lambda: events() != [], 60):

@@ -345,6 +345,13 @@ def run(h, fd, port):
     made = h.away_plan(own, 2, 12_000_000)
     check('a sound Apple\'s player can\'t play becomes E-AC-3 5.1', made['soundOptions'] == ['-codec:a:0', 'eac3', '-ac', '6', '-b:a', '640k']
           and made['sound'] == 2)
+    # Jellyfin lists a subtitle file beside the movie first, and numbers the file's own tracks from 1.
+    own = item()['MediaSources'][0]
+    own['MediaStreams'] = [{'Type': 'Subtitle', 'Index': 0, 'Codec': 'subrip', 'IsExternal': True, 'IsTextSubtitleStream': True},
+                           *({**s, 'Index': s['Index'] + 1} for s in own['MediaStreams'])]
+    made = h.away_plan(own, 3, 12_000_000)
+    check('with a subtitle file beside it, the encoder maps the file\'s own picture and sound',
+          (made['picture'], made['sound']) == (0, 2), str((made['picture'], made['sound'])))
     check('a capped play says what streams', reply_words(play(12_000_000)) == '4K HDR · 11 Mbps')
     check('a fixed cap is the cap it streams under', play(12_000_000)['cap'] == 12_000_000 and 'network' not in play(12_000_000))
 

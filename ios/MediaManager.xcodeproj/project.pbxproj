@@ -13,6 +13,14 @@
 		4D4D00000000000000000019 /* FrontDoor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D0000000000000000001A /* FrontDoor.swift */; };
 		4D4D0000000000000000001B /* PictureShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D0000000000000000001C /* PictureShelf.swift */; };
 		4D4D0000000000000000001D /* Screens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D0000000000000000001E /* Screens.swift */; };
+		4D4D0000000000000000001F /* Watched.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D00000000000000000021 /* Watched.swift */; };
+		4D4D00000000000000000022 /* AppMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D00000000000000000023 /* AppMark.swift */; };
+		4D4D00000000000000000024 /* Pictures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D00000000000000000025 /* Pictures.swift */; };
+		4D4D00000000000000000026 /* Reach.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D00000000000000000027 /* Reach.swift */; };
+		4D4D00000000000000000028 /* AutomaticQuality.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D00000000000000000029 /* AutomaticQuality.swift */; };
+		4D4D0000000000000000002A /* LibraryOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D0000000000000000002B /* LibraryOrder.swift */; };
+		4D4D0000000000000000002C /* Preferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D0000000000000000002D /* Preferences.swift */; };
+		4D4D0000000000000000002E /* Remembered.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D4D0000000000000000002F /* Remembered.swift */; };
 		4D4D00000000000000000012 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 4D4D00000000000000000013 /* AppIcon.icon */; };
 /* End PBXBuildFile section */
 
@@ -24,6 +32,14 @@
 		4D4D0000000000000000001A /* FrontDoor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FrontDoor.swift; path = ../Sources/FrontDoor.swift; sourceTree = SOURCE_ROOT; };
 		4D4D0000000000000000001C /* PictureShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PictureShelf.swift; path = ../Sources/PictureShelf.swift; sourceTree = SOURCE_ROOT; };
 		4D4D0000000000000000001E /* Screens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Screens.swift; path = ../Sources/Screens.swift; sourceTree = SOURCE_ROOT; };
+		4D4D00000000000000000021 /* Watched.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Watched.swift; path = ../Sources/Watched.swift; sourceTree = SOURCE_ROOT; };
+		4D4D00000000000000000023 /* AppMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppMark.swift; path = ../Sources/AppMark.swift; sourceTree = SOURCE_ROOT; };
+		4D4D00000000000000000025 /* Pictures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Pictures.swift; path = ../Sources/Pictures.swift; sourceTree = SOURCE_ROOT; };
+		4D4D00000000000000000027 /* Reach.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Reach.swift; path = ../Sources/Reach.swift; sourceTree = SOURCE_ROOT; };
+		4D4D00000000000000000029 /* AutomaticQuality.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AutomaticQuality.swift; path = ../Sources/AutomaticQuality.swift; sourceTree = SOURCE_ROOT; };
+		4D4D0000000000000000002B /* LibraryOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LibraryOrder.swift; path = ../Sources/LibraryOrder.swift; sourceTree = SOURCE_ROOT; };
+		4D4D0000000000000000002D /* Preferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Preferences.swift; path = ../Sources/Preferences.swift; sourceTree = SOURCE_ROOT; };
+		4D4D0000000000000000002F /* Remembered.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Remembered.swift; path = ../Sources/Remembered.swift; sourceTree = SOURCE_ROOT; };
 		4D4D00000000000000000013 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIcon.icon; path = ../AppIcon.icon; sourceTree = SOURCE_ROOT; };
 		4D4D00000000000000000014 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		4D4D00000000000000000090 /* Turn.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = Turn.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -74,6 +90,14 @@
 				4D4D0000000000000000001A /* FrontDoor.swift */,
 				4D4D0000000000000000001C /* PictureShelf.swift */,
 				4D4D0000000000000000001E /* Screens.swift */,
+				4D4D00000000000000000021 /* Watched.swift */,
+				4D4D00000000000000000023 /* AppMark.swift */,
+				4D4D00000000000000000025 /* Pictures.swift */,
+				4D4D00000000000000000027 /* Reach.swift */,
+				4D4D00000000000000000029 /* AutomaticQuality.swift */,
+				4D4D0000000000000000002B /* LibraryOrder.swift */,
+				4D4D0000000000000000002D /* Preferences.swift */,
+				4D4D0000000000000000002F /* Remembered.swift */,
 				4D4D00000000000000000013 /* AppIcon.icon */,
 			);
 			name = "Shared with the Mac app";
@@ -194,6 +218,14 @@
 				4D4D00000000000000000019 /* FrontDoor.swift in Sources */,
 				4D4D0000000000000000001B /* PictureShelf.swift in Sources */,
 				4D4D0000000000000000001D /* Screens.swift in Sources */,
+				4D4D0000000000000000001F /* Watched.swift in Sources */,
+				4D4D00000000000000000022 /* AppMark.swift in Sources */,
+				4D4D00000000000000000024 /* Pictures.swift in Sources */,
+				4D4D00000000000000000026 /* Reach.swift in Sources */,
+				4D4D00000000000000000028 /* AutomaticQuality.swift in Sources */,
+				4D4D0000000000000000002A /* LibraryOrder.swift in Sources */,
+				4D4D0000000000000000002C /* Preferences.swift in Sources */,
+				4D4D0000000000000000002E /* Remembered.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

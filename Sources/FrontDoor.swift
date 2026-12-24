@@ -72,7 +72,8 @@ nonisolated extension Helper {
             let origin = Self.origin(space.host, space.port)
             let pinned = Helper.pairing.flatMap { Self.origin($0.server) == origin ? $0.pin : nil }
             let expected = pinned ?? seen.withLock { kept in
-                if kept.pins[origin] == nil || kept.renewing.remove(origin) != nil { kept.pins[origin] = pin }
+                let renewing = kept.renewing.remove(origin) != nil     // Only the first certificate after Disconnect.
+                if renewing || kept.pins[origin] == nil { kept.pins[origin] = pin }
                 return kept.pins[origin]
             }
             let isPinned = expected == pin

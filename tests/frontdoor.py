@@ -552,15 +552,17 @@ picture = 'https://image.tmdb.org/t/p/w500/abc.jpg'
 elsewhere = 'http://127.0.0.1:5432/some/thing/x?api_key=SECRET'
 everything = 'http://127.0.0.1:8096/Items?api_key=SECRET'
 climbing = 'http://127.0.0.1:8096/videos/0a1b2c3d4e5f60718293a4b5c6d7e8f9/../Items?api_key=SECRET'
-changed = {u: f.lan_url(u, '192.168.1.5') for u in (title, piece, other, away, picture, elsewhere, everything, climbing)}
+videos = 'http://127.0.0.1:8096/videos/abc?api_key=SECRET'
+changed = {u: f.lan_url(u, '192.168.1.5') for u in (title, piece, other, away, picture, elsewhere, everything, climbing, videos)}
 f.CONFIG.update(login='someone@github', streamHost='100.64.0.9')
 info = {'ok': True, 'data': {'serverInfo': {'data': {'name': 'Media Server', 'owner': 'someone@github', 'address': '100.64.0.9',
-                                                     'parts': ['books']}}}}
+                                                     'parts': ['books']}},
+                             'links': ['http://100.64.0.9:5432/x', 'kept'], 'note': 'Shared by someone@github'}}
 told = f.lan_strings(info, '192.168.1.5', f.lan_untold())
 playlist = f.lan_playlist('#EXTM3U\\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?api_key=SECRET&x=1"\\nmain.m3u8?ApiKey=SECRET\\n',
                           '192.168.1.5')
 print(json.dumps({'nearby': nearby, 'changed': changed, 'playlist': playlist, 'told': told,
-                  'urls': [title, piece, other, away, picture, elsewhere, everything, climbing]}))
+                  'urls': [title, piece, other, away, picture, elsewhere, everything, climbing, videos]}))
 """
 
 
@@ -578,7 +580,7 @@ def home_network_rules():
     check('The home network is private addresses and this Mac, not the tailnet or the internet',
           [k for k, v in nearby.items() if v] == ['192.168.1.20', '10.0.0.5', '172.20.1.2', '127.0.0.1', 'fe80::1',
                                                   '::ffff:192.168.1.20'], nearby or done.stderr[-300:])
-    title, piece, other, away, picture, elsewhere, everything, climbing = found.get('urls') or [''] * 8
+    title, piece, other, away, picture, elsewhere, everything, climbing, videos = found.get('urls') or [''] * 9
     changed = found.get('changed', {})
 
     def key(url):
@@ -594,11 +596,11 @@ def home_network_rules():
           changed.get(away) == 'http://192.168.1.5:7001/away/' + 'a' * 32 + '/master.m3u8'
           and changed.get(picture) == picture, changed)
     check("Only the players' ports: another of this Mac's services gets no key", changed.get(elsewhere) == elsewhere, changed)
-    check("No key reaches all of Jellyfin, or climbs out of its folder", changed.get(everything) == ''
-          and changed.get(climbing) == '', changed)
+    check("No key reaches all of Jellyfin, or more than a title's folder, or climbs out of it", changed.get(everything) == ''
+          and changed.get(climbing) == '' and changed.get(videos) == '', changed)
     check("Who owns the server and its tailnet address aren't told, in any reply",
-          found.get('told') == {'ok': True, 'data': {'serverInfo': {'data': {'name': 'Media Server', 'parts': ['books']}}}},
-          found.get('told'))
+          found.get('told') == {'ok': True, 'data': {'serverInfo': {'data': {'name': 'Media Server', 'parts': ['books']}},
+                                                     'links': ['kept']}}, found.get('told'))
     check("A playlist's own addresses lose Jellyfin's sign-in", found.get('playlist') ==
           '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?x=1"\nmain.m3u8\n', found.get('playlist'))
 

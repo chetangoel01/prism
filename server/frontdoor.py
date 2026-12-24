@@ -1381,9 +1381,11 @@ def lan_url(url, host):
     token = tuple((k, v) for k, v in query if k.lower() in TOKENS)
     if not token and parts.port in {OPTIONS.port, OPTIONS.forwarded_port}:
         return url     # This door's own, which a TV has no use for.
-    # Its folder as Jellyfin names a title's (/videos/<id>/), its subtitles and pieces within it. Never all of it.
+    # Its folder as Jellyfin names a title's (/videos/<id>/), its subtitles and pieces within it: with Jellyfin's sign-in,
+    # only a title's. Never all of it.
     folder = '/' + ''.join(f'{part}/' for part in parts.path.split('/')[1:-1][:2])
-    if folder == '/' or not within(parts.path, folder):
+    if (folder == '/' or not within(parts.path, folder)
+            or token and not re.fullmatch(r'/videos/([0-9a-f]{32}|[0-9a-f-]{36})/', folder, re.IGNORECASE)):
         return ''
     key = lan_play(f'http://{parts.netloc}', token, folder)
     rest = urllib.parse.urlencode([(k, v) for k, v in query if k.lower() not in TOKENS])
@@ -1405,12 +1407,18 @@ def lan_untold():
 
 
 def lan_strings(value, host, untold=frozenset()):
-    """A reply with each of its addresses changed by lan_url, and anything untold (above) left out."""
+    """A reply with each of its addresses changed by lan_url, and any words with something untold (above) in them left
+    out, as a list's item or a dictionary's entry."""
     if isinstance(value, dict):
-        return {k: lan_strings(v, host, untold) for k, v in value.items() if not (isinstance(v, str) and v in untold)}
+        kept = ((k, lan_strings(v, host, untold)) for k, v in value.items())
+        return {k: v for k, v in kept if v is not UNTOLD}
     if isinstance(value, list):
-        return [lan_strings(v, host, untold) for v in value]
-    return lan_url(value, host)
+        return [v for v in (lan_strings(v, host, untold) for v in value) if v is not UNTOLD]
+    changed = lan_url(value, host)
+    return UNTOLD if isinstance(changed, str) and any(word in changed for word in untold) else changed
+
+
+UNTOLD = object()     # What lan_strings leaves out.
 
 
 def lan_playlist(text, host, folder_url=None):

@@ -139,6 +139,25 @@ the device in a background session, one at a time, waiting for Wi-Fi unless Down
 play behind a Now Playing screen and go on with the phone locked; ebooks open in the same reader as the Mac's, with
 Listen Along. Downloads are left out of backups.
 
+### The TV apps
+
+Each TV has an app of its own, made the way that TV's own apps are: `tv/` for Apple TV (SwiftUI, with Apple's player),
+`googletv/` for Google TV and Android TV (Compose for TV, with Media3) and `webos/` for LG TVs (a web app with a small
+service of its own, which plays with hls.js). They watch, and only watch: Home with Continue Watching, Movies, TV Shows,
+Search and Settings, title pages with Resume, Start Over and Mark as Watched, and a player with subtitles, audio
+languages, Skip Intro and Next Episode. Everything is reached with the remote's arrows, OK and Back, and pressing and
+holding OK on a poster shows more.
+
+A TV reaches the server over the home network, not Tailscale: the front door's door for TVs (`frontdoor.py
+--lan-port`) answers only addresses on the same network, over HTTPS with the server's own certificate, which the TV
+trusts the first time it sees it and holds it to after. The TV finds the server by itself with Bonjour, or takes its
+address typed in, and asks to connect; it's let in once someone allows it on an iPhone, iPad or Mac, as for any other
+device.
+
+`tv/try.sh`, `googletv/try.sh` and `webos/try.sh` open the app in that TV's simulator, connected to a sample server,
+and `tests/tv-simulators.sh` makes "Prism on Apple TV", "Prism on Google TV" and "Prism on LG TV" in ~/Applications,
+which do the same from the code on GitHub.
+
 ### The helper
 
 The apps send the helper one JSON request and get one JSON reply. The helper talks to qBittorrent, Seerr, Radarr,
@@ -806,6 +825,13 @@ These run where the simulators are, after `ios/build.sh sim`.
 - `tests/phone-downloads.py` checks downloads on the iPhone end to end: it downloads two movies, closes the app while
   one comes, stops the front door while another comes, plays one with the server gone, checks where it got to
   reaches Jellyfin once the server is back, and that a list of downloads that can't be read costs no download.
+
+### The TV apps on the stand-in
+
+Each photographs its app in every state into `results/`, connected through the stand-in's door for TVs, and walks
+through it with the remote's buttons: `tests/tv-screens.py` (Apple TV, after `tv/build.sh sim`), `tests/googletv-screens.py`
+(Google TV, after `googletv/build.sh`) and `tests/lgtv-screens.py` (LG, with LG's webOS TV simulator). Give one part of
+a name, such as `tests/lgtv-screens.py player`, or `remote` for only the walk.
 
 ### A server in a virtual machine
 

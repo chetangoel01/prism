@@ -11,8 +11,8 @@ android {
     }
 
     defaultConfig {
-        // The app's ID on the TV: a prefix of your own in local.properties (prism.applicationIdPrefix), as Signing.xcconfig's
-        // BUNDLE_ID_PREFIX for the Apple apps.
+        // The app's ID on the TV: the Apple apps' BUNDLE_ID_PREFIX (Signing.xcconfig, then local/Signing.xcconfig), which
+        // build.sh writes into local.properties as prism.applicationIdPrefix.
         val prefix = rootProject.file("local.properties").takeIf { it.exists() }?.readLines()
             ?.firstNotNullOfOrNull { line -> line.substringAfter("prism.applicationIdPrefix=", "").trim().ifEmpty { null } }
         applicationId = "${prefix ?: "com.example"}.MediaManager.googletv"

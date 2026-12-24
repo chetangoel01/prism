@@ -296,7 +296,7 @@ def joined(way, argument):
     if way == '--hello':     # The library's newest posters and backdrops, as TMDB paths.
         library = captured('library')
         titles = sorted(library['movies'] + library['shows'], key=lambda t: -(t.get('added') or 0))
-        return {'name': NAME, 'owner': OWNER, 'version': 1, 'parts': PARTS, 'kinds': ['iphone', 'ipad', 'mac', 'appletv', 'googletv'],
+        return {'name': NAME, 'owner': OWNER, 'version': 1, 'parts': PARTS, 'kinds': ['iphone', 'ipad', 'mac', 'appletv', 'googletv', 'lgtv'],
                 'posters': [t['picture'][5:] for t in titles if (t.get('picture') or '').startswith('tmdb:')][:24],
                 'backdrops': [t['backdrop'][5:] for t in titles if (t.get('backdrop') or '').startswith('tmdb:')][:12]}
     if way == '--join-cancel':

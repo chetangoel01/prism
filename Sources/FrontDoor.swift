@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 import os
+import Security
 
 /// A Tailscale login as the screens say it: "person", not "person@github".
 nonisolated func person(_ login: String) -> String { login.hasSuffix("@github") ? String(login.dropLast(7)) : login }
@@ -15,6 +17,72 @@ nonisolated extension Helper {
         let server: URL
         let key, id, name: String
         var serverName, owner: String?
+        /// On the home network, the server's certificate as this TV pinned it (`Pins`).
+        var pin: String? = nil
+    }
+
+    /// A server's door for TVs on the home network (frontdoor.py --lan-port): HTTPS with the server's own certificate,
+    /// which no authority signed. A TV trusts the certificate it sees the first time it reaches the server, keeps it with
+    /// its pairing, and refuses any other after, as ssh trusts a host's key; the number matched on another device is what
+    /// lets the TV in. Every other server's certificate is checked as usual.
+    nonisolated final class Pins: NSObject, URLSessionDelegate, Sendable {
+        static let shared = Pins()
+        /// The certificate each server showed before this device connected to it, by origin; the pairing keeps it after.
+        /// `renewing`: the servers this device disconnected from, whose next certificate is taken as it is then.
+        private nonisolated struct Seen: Sendable { var pins: [String: String] = [:], renewing: Set<String> = [] }
+        private let seen = OSAllocatedUnfairLock<Seen>(initialState: Seen())
+        /// The origins that showed another certificate than the pinned one, for what the app says.
+        private let refused = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+
+        /// HTTPS to an address, never a name, as no authority vouches for the certificate.
+        static func applies(_ url: URL) -> Bool { url.scheme == "https" && isAddress(url.host() ?? "") }
+
+        static func isAddress(_ host: String) -> Bool {
+            host.contains(":") || host.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }.count == 4
+        }
+
+        private static func origin(_ host: String, _ port: Int) -> String { "\(host.trimmingCharacters(in: ["[", "]"])):\(port)" }
+        private static func origin(_ url: URL) -> String { origin(url.host() ?? "", url.port ?? 443) }
+
+        /// The certificate this device saw at that server, for its pairing.
+        func seen(_ server: URL) -> String? { seen.withLock { $0.pins[Self.origin(server)] } }
+
+        /// Disconnected: the next certificate the server shows is taken as it is then, as when it was new (it may have been
+        /// set up again). Until then the pinned one stays, as a connection kept open from before shows none to check.
+        func forget(_ server: URL, pin: String?) {
+            let origin = Self.origin(server)
+            seen.withLock { kept in
+                if let pin { kept.pins[origin] = pin }
+                kept.renewing.insert(origin)
+            }
+        }
+
+        /// Whether that server last showed a certificate other than the one pinned.
+        func wasRefused(_ server: URL) -> Bool { refused.withLock { $0.contains(Self.origin(server)) } }
+
+        func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
+            -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+            let space = challenge.protectionSpace
+            guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust,
+                  Self.isAddress(space.host) else { return (.performDefaultHandling, nil) }
+            guard let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else {
+                return (.cancelAuthenticationChallenge, nil)
+            }
+            let pin = SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
+            let origin = Self.origin(space.host, space.port)
+            let pinned = Helper.pairing.flatMap { Self.origin($0.server) == origin ? $0.pin : nil }
+            let expected = pinned ?? seen.withLock { kept in
+                let renewing = kept.renewing.remove(origin) != nil     // Only the first certificate after Disconnect.
+                if renewing || kept.pins[origin] == nil { kept.pins[origin] = pin }
+                return kept.pins[origin]
+            }
+            let isPinned = expected == pin
+            refused.withLock { kept in
+                if isPinned { kept.remove(origin) } else { kept.insert(origin) }
+                return
+            }
+            return isPinned ? (.useCredential, URLCredential(trust: trust)) : (.cancelAuthenticationChallenge, nil)
+        }
     }
 
     struct Reply<Value: Decodable>: Decodable {
@@ -37,7 +105,7 @@ nonisolated extension Helper {
         configuration.urlCache = nil
         configuration.waitsForConnectivity = false
         configuration.httpMaximumConnectionsPerHost = connections
-        return URLSession(configuration: configuration)
+        return URLSession(configuration: configuration, delegate: Pins.shared, delegateQueue: nil)
     }
 
     /// What a page on show asks for. The server going away meanwhile, the page waits under the offline screen and fills in
@@ -209,6 +277,10 @@ nonisolated extension Helper {
     static func unanswered(_ error: any Error, _ request: URLRequest) -> any Error {
         // A screen that went away cancels its calls: that is not the server failing to answer.
         if Task.isCancelled { return CancellationError() }
+        if let url = request.url, Pins.applies(url), Pins.shared.wasRefused(url) {
+            return Failure.refused("This isn’t the server this \(device) connected to. If \(serverName) was set up again, "
+                + "choose Disconnect in Settings, then connect again.")
+        }
         // Tailscale's DNS turned off leaves a ts.net name unknown, with the tunnel itself up.
         if let code = (error as? URLError)?.code, code == .cannotFindHost || code == .dnsLookupFailed {
             let host = request.url?.host() ?? serverName
@@ -262,7 +334,9 @@ nonisolated extension Helper {
     /// Who the server is and its newest posters and backdrops, for Connect. `version` is nil from a server older than
     /// joining (Dec 2026), which can't connect a device by Connect.
     struct Hello: Decodable, Sendable {
-        let name, owner: String
+        let name: String
+        /// Whose Tailscale the server is on. The door for TVs on the home network leaves it out.
+        let owner: String?
         let version: Int?
         /// The kinds of device that may ask to connect; servers before the Apple TV app don't say.
         let kinds: [String]?
@@ -305,7 +379,7 @@ nonisolated extension Helper {
     /// The server's name and owner, kept with the pairing, as it may be renamed on a Mac. Nothing, from a helper before
     /// Dec 8, 2026, which has no `serverInfo`.
     @MainActor static func refreshServer() async {
-        struct Info: Decodable { let name, owner: String }
+        struct Info: Decodable { let name: String; let owner: String? }
         // Written only into the pairing it was asked for: one made meanwhile, for another server, keeps its own name.
         guard let asked = pairing, let info: Info = try? await call("serverInfo"), var kept = pairing,
               kept.server == asked.server, kept.key == asked.key,

@@ -62,6 +62,7 @@ object Connection {
     /** This TV forgets the server: Connect shows again, with the server it was connected to. */
     fun forget() {
         Player.close()
+        pairing?.let { Pins.forget(it.server) }
         Pairing.keep(context, null)
         pairing = null
         Store.clear()
@@ -76,15 +77,20 @@ object Connection {
         forget()
     }
 
-    /** "192.0.2.10:4172" as http://192.0.2.10:4172, or "server.example.ts.net" as https. As the iPhone's. */
+    /**
+     * A typed address as the front door's: one on the home network ("192.168.1.20") as its door for TVs,
+     * https://192.168.1.20:4173; one on the tailnet ("100.64.0.1") as http://100.64.0.1:4172, and a name
+     * ("server.example.ts.net") as https, as the iPhone's.
+     */
     fun address(text: String): String? {
         val trimmed = text.trim().trimEnd('/')
         if (trimmed.isEmpty() || trimmed.contains(' ')) return null
         val whole = if (trimmed.contains("://")) trimmed else {
             val host = trimmed.substringBefore(':')
-            val isAddress = host.split('.').let { parts -> parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 } }
+            val hasPort = trimmed.contains(':')
             when {
-                isAddress || host == "localhost" -> "http://" + if (trimmed.contains(':')) trimmed else "$trimmed:4172"
+                Pins.isHomeNetwork(host) -> "https://$trimmed" + if (hasPort) "" else ":${Pins.PORT}"
+                Pins.isAddress(host) || host == "localhost" -> "http://$trimmed" + if (hasPort) "" else ":4172"
                 else -> "https://$trimmed"
             }
         }

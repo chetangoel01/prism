@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import java.util.concurrent.TimeUnit
 
 /** Why the server gave no answer, in words the screens show. */
@@ -28,7 +29,9 @@ sealed class Failure(message: String) : Exception(message) {
 
 /** Where the front door is and this TV's key, kept in the app's own storage. As the iPhone's pairing. */
 data class Pairing(val server: String, val key: String, val id: String, val name: String,
-                   val serverName: String? = null, val owner: String? = null) {
+                   val serverName: String? = null, val owner: String? = null,
+                   /** On the home network, the server's certificate as this TV pinned it (Pins). */
+                   val pin: String? = null) {
     companion object {
         private const val FILE = "pairing"
 
@@ -37,7 +40,7 @@ data class Pairing(val server: String, val key: String, val id: String, val name
             val server = kept.getString("server", null) ?: return null
             val key = kept.getString("key", null) ?: return null
             return Pairing(server, key, kept.getString("id", "") ?: "", kept.getString("name", "") ?: "",
-                kept.getString("serverName", null), kept.getString("owner", null))
+                kept.getString("serverName", null), kept.getString("owner", null), kept.getString("pin", null))
         }
 
         fun keep(context: Context, pairing: Pairing?) {
@@ -46,6 +49,7 @@ data class Pairing(val server: String, val key: String, val id: String, val name
                 if (pairing != null) {
                     putString("server", pairing.server); putString("key", pairing.key); putString("id", pairing.id)
                     putString("name", pairing.name); putString("serverName", pairing.serverName); putString("owner", pairing.owner)
+                    putString("pin", pairing.pin)
                 }
             }.apply()
         }
@@ -99,9 +103,16 @@ object FrontDoor {
 
     private suspend fun send(request: Request, timeoutSeconds: Long, oldServerOn404: Boolean = false): Any? =
         withContext(Dispatchers.IO) {
-            val call = client.newBuilder().callTimeout(timeoutSeconds, TimeUnit.SECONDS).build().newCall(request)
+            val base = if (Pins.applies(request.url)) Pins.client(client, request.url) else client
+            val call = base.newBuilder().callTimeout(timeoutSeconds, TimeUnit.SECONDS).build().newCall(request)
             val (status, text) = try {
                 call.execute().use { it.code to (it.body.string()) }
+            } catch (error: SSLException) {
+                if (generateSequence<Throwable>(error) { it.cause }.any { it is Pins.NotPinned }) {
+                    throw Failure.Refused("This isn’t the server this TV connected to. If ${Connection.serverName} was set up " +
+                        "again, choose Disconnect in Settings, then connect again.")
+                }
+                throw Failure.NoAnswer()
             } catch (error: UnknownHostException) {
                 throw Failure.Refused("This TV can’t look up ${request.url.host}. In the Tailscale app, turn on Tailscale’s DNS settings.")
             } catch (error: IOException) {

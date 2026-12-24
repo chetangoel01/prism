@@ -7,8 +7,9 @@
 
 Run it on a Mac with the Android SDK, after googletv/build.sh. The emulator is "Prism_Google_TV", Google's own Google TV
 system image at 1080p, made the first time, and runs without a window. As tests/tv-screens.py: the stand-in front door
-answers on 127.0.0.1:4178 while this runs and its test pattern streams from 127.0.0.1:4179; `adb reverse` makes those
-the emulator's own 127.0.0.1. The TV starts with no key, for Connect, then asks to connect and is allowed through the
+answers on 127.0.0.1:4178 while this runs and its test pattern streams from 127.0.0.1:4179, and the TV connects to its
+door for TVs on the home network, HTTPS on 127.0.0.1:4186 with streams on 4187; `adb reverse` makes those the
+emulator's own 127.0.0.1. The TV starts with no key, for Connect, then asks to connect and is allowed through the
 stand-in's own `allow`, as an iPhone would allow it. Nothing real changes. Look at the pictures: this is the check for
 how the app looks.
 """
@@ -36,7 +37,7 @@ JAVA = '/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home'
 spec = importlib.util.spec_from_file_location('phone_screens', ROOT / 'tests/phone-screens.py')
 phone = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(phone)
-SERVER = phone.SERVER
+SERVER = f'https://127.0.0.1:{phone.HOME_NETWORK}'     # Its door for TVs on the home network.
 
 # Before the TV connects: the address to type, the server found, and the number to allow it by.
 UNPAIRED = {
@@ -114,7 +115,7 @@ def emulator():
         time.sleep(2)
     else:
         raise SystemExit('The emulator did not finish starting.')
-    for port in (phone.PORT, phone.STREAM):
+    for port in (phone.PORT, phone.STREAM, phone.HOME_NETWORK, phone.HOME_NETWORK + 1):
         adb('reverse', f'tcp:{port}', f'tcp:{port}')
     return started
 
@@ -164,7 +165,7 @@ def main():
         sys.exit('Build the app first: googletv/build.sh')
     wanted = sys.argv[1:]
     app = package()
-    servers = phone.front_door()
+    servers = phone.front_door(home_network=True)
     started = False
     try:
         started = emulator()

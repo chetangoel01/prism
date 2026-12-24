@@ -6,7 +6,8 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="true" />
 
-    <!-- The server is reached by its tailnet address over plain HTTP, which WireGuard already encrypts, as the iPhone. -->
+    <!-- The tailnet's door is plain HTTP, which WireGuard already encrypts, as the iPhone's. On the home network the door is
+         HTTPS with a pinned certificate (HomeNetwork.kt), and the player reads streams over plain HTTP, each under its own key. -->
     <application
         android:name=".PrismApp"
         android:label="Prism"

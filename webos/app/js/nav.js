@@ -343,7 +343,10 @@ var Keys = {
         var at = Keys.okAt;
         Keys.okTimer = setTimeout(function () {
             if (Keys.clicked >= at) return;
-            if (el === Nav.current && App.layer().contains(el)) Keys.press(el);
+            // The same thing, though a redraw (Downloads' every three seconds) may have put a new one in its place.
+            var now = Nav.current;
+            var key = el.getAttribute('data-key');
+            if (now && (now === el || (key && now.getAttribute('data-key') === key)) && App.layer().contains(now)) Keys.press(now);
         }, 250);
     },
 };

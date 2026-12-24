@@ -446,6 +446,8 @@ img.picture.loaded { opacity: 1; }
 .player-action { position: absolute; right: 96px; bottom: 300px; display: none; }
 .player-action.shown { display: inline-flex; }
 .player:not(.controls) .player-action { bottom: 96px; }
+/* Over the picture, whatever its colors: a dark glass, until it has the highlight. */
+.player-action:not(.focused) { background: rgba(20, 20, 24, 0.72); }
 
 .hidden { display: none !important; }
 .trailing.warning, .list-line.warning { color: #FFB340; }
@@ -537,6 +539,8 @@ img.picture.loaded { opacity: 1; }
 .download-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .download-bar { margin-top: 14px; height: 8px; border-radius: 4px; overflow: hidden; background: rgba(255, 255, 255, 0.16); }
 .download-done { height: 100%; border-radius: 4px; background: #FFFFFF; }
+/* "0%" as wide as "86%", so every bar ends at the same place. */
+.download-row .trailing { min-width: 96px; justify-content: flex-end; }
 .download-done.paused { background: #8E8E96; }
 .list-row.focused .download-bar { background: rgba(0, 0, 0, 0.14); }
 .list-row.focused .download-done { background: #111114; }

@@ -86,7 +86,7 @@ WALK = [
     ('05-hold-closed', ['back'], 2),
     ('06-player', ['ok'], 10),
     ('07-player-controls', ['down'], 2),
-    ('08-player-forward-button', ['right'], 2),
+    ('08-player-right', ['right'], 2),     # On the timeline, ten seconds on; on Skip Intro, to the controls.
     ('09-controls-hidden', ['back'], 2),
     ('10-back-home', ['back'], 3),
     ('11-recently-added', ['down'], 2),

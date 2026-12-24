@@ -319,8 +319,7 @@ def front_door(home=None, log=None, home_network=False):
                                  ROOT / 'tests/fixture/stand-in.py', '--port', str(PORT)]
                                 + (['--lan-port', str(HOME_NETWORK)] if home_network else []),
                                 **(quiet | ({'stderr': log} if log else {}))),
-               subprocess.Popen(['/opt/homebrew/bin/python3', '-m', 'http.server', str(STREAM), '--bind', '127.0.0.1',
-                                 '--directory', hls], **quiet)]
+               subprocess.Popen(['/opt/homebrew/bin/python3', ROOT / 'tests/fixture/files.py', str(STREAM), hls], **quiet)]
     time.sleep(1)
     return servers
 

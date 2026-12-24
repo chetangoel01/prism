@@ -60,7 +60,7 @@ def serve():
     log = open(HOME / 'server.log', 'a')
     return [subprocess.Popen([PYTHON, ROOT / 'server/frontdoor.py', '--stand-in', ROOT / 'tests/fixture/stand-in.py',
                               '--port', str(PORT), '--lan-port', str(HOME_NETWORK)], env=env, stdout=log, stderr=log),
-            subprocess.Popen([PYTHON, '-m', 'http.server', str(STREAM), '--bind', '127.0.0.1', '--directory', hls],
+            subprocess.Popen([PYTHON, ROOT / 'tests/fixture/files.py', str(STREAM), hls],
                              env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
 
 

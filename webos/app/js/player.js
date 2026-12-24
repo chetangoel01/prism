@@ -7,6 +7,11 @@
  * best with fragmented MP4; a TV without them plays it itself. The remote, as LG's and Google's players have it: any key
  * brings up the controls, Left and Right skip back and on 10 seconds, OK pauses and plays, Back hides the controls and
  * then closes the player; the remote's own play, pause, stop, rewind and fast-forward keys work throughout.
+ *
+ * An audiobook plays in the same element, under Now Playing (books.js) rather than the controls, at the person's speed,
+ * with its chapters and a sleep timer. Back leaves it playing under the tabs, and it goes on when the app is out of sight,
+ * under the TV's screen saver: LG shows its screen saver over anything but a video playing full screen, so the book
+ * plays in the full-screen video element. The server hears where the person is, and how long they listened.
  */
 var Player = {
     COUNTDOWN: 15,
@@ -28,11 +33,46 @@ var Player = {
     previewAt: null,
     /** Where the stream starts, until the picture is there (`position`), and the native player's wait for it. */
     startAt: null,
+    /** A place moved to before the picture or sound was there, taken once it is. */
+    pendingSeek: null,
     onMetadata: null,
     fromStart: false,
     parts: {},
+    /** What is loaded: "movie", "episode" or "book", its ID, and a book's cover as the library has it. */
+    what: null,
+    id: null,
+    picture: null,
+    /** Where a book's chapter asked it to start. */
+    wantedAt: null,
+    /** A book's Now Playing over the tabs; Back leaves it playing under them. */
+    nowShowing: false,
+    speed: 1,
+    /** A sleep timer: minutes, or 'chapterEnd' for the end of the chapter playing when it was set; null when off. */
+    sleep: null,
+    sleepLeft: 0,
+    sleepChapter: 0,
+    /** Seconds heard since the server last heard where the person is, which Audiobookshelf counts as listening time. */
+    listened: 0,
+    ticked: 0,
 
     isOpen: function () { return Player.starting || !!Player.playback; },
+
+    isBook: function () { return Player.isOpen() && Player.what === 'book'; },
+
+    /** The book loaded, by its Audiobookshelf item, whether Now Playing shows or not. */
+    bookItem: function () { return Player.isBook() ? Player.id : null; },
+
+    /** The player or Now Playing over everything, which the remote speaks to. */
+    onScreen: function () { return Player.isOpen() && (Player.what !== 'book' || Player.nowShowing); },
+
+    isPaused: function () { return !Player.playback || Player.video.paused; },
+
+    /** How long what plays is. */
+    length: function () {
+        var video = Player.video;
+        if (video && isFinite(video.duration) && video.duration > 0) return video.duration;
+        return Player.playback ? Player.playback.duration : 0;
+    },
 
     start: function () {
         var video = h('video', { attrs: { preload: 'auto' } });
@@ -64,21 +104,32 @@ var Player = {
                 h('div.timeline-line', { attrs: { 'data-line': '' } }, p.elapsed, p.timeline, p.remaining),
                 h('div.player-buttons', { attrs: { 'data-row': '', 'data-key': 'player-buttons' } },
                     h('div.player-side', {}, p.subtitles, p.audio), p.back, p.toggle, p.forward, h('div.player-side', {}, p.stream))));
-        Player.el = h('div.player', { attrs: { id: 'player' } }, video, p.starting, p.overlay, p.action);
-        Player.el._enter = function () { return Player.parts.toggle; };
+        Player.el = h('div.player', { attrs: { id: 'player' } }, video, p.starting, p.overlay, p.action, NowPlaying.build());
+        Player.el._enter = function () { return Player.what === 'book' ? NowPlaying.parts.toggle : Player.parts.toggle; };
         document.body.appendChild(Player.el);
         // The Magic Remote's pointer moving over the picture brings up the controls.
         Player.el.addEventListener('mousemove', function (event) {
-            if ((event.movementX || event.movementY) && Player.playback) Player.showControls(Player.video.paused);
+            if ((event.movementX || event.movementY) && Player.playback && Player.what !== 'book') Player.showControls(Player.video.paused);
         });
 
         video.addEventListener('pause', function () {
             if (Player.playback && !video.ended && Player.seeking === null && !video.seeking) Player.report(false);
-            Player.showControls(true);
+            if (Player.what !== 'book') Player.showControls(true);
             Player.draw();
+            if (Player.what === 'book') App.changed();
         });
-        video.addEventListener('play', function () { Player.draw(); Player.showControls(); });
-        video.addEventListener('playing', function () { Player.startAt = null; });
+        video.addEventListener('play', function () {
+            Player.draw();
+            if (Player.what !== 'book') Player.showControls();
+            else App.changed();
+        });
+        video.addEventListener('playing', function () {
+            Player.startAt = null;
+            if (Player.pendingSeek !== null) {
+                video.currentTime = Player.pendingSeek;
+                Player.pendingSeek = null;
+            }
+        });
         video.addEventListener('ended', Player.ended);
         video.addEventListener('timeupdate', Player.draw);
         video.addEventListener('progress', Player.draw);
@@ -88,9 +139,11 @@ var Player = {
         });
     },
 
-    play: function (what, id, fromStart) {
+    /** Plays a title or a book: where the person left it, from its start, or from `at` seconds (a book's chapter).
+     *  `picture` is a book's cover, as the library has it. */
+    play: function (what, id, fromStart, at, picture) {
         var mine = ++Player.generation;
-        var wasOpen = Player.isOpen();
+        var wasOpen = Player.onScreen();
         Player.report(true);
         Player.stopStream();
         Player.starting = true;
@@ -98,6 +151,12 @@ var Player = {
         Player.skippable = null;
         Player.upNext = null;
         Player.fromStart = !!fromStart;
+        Player.what = what;
+        Player.id = id;
+        Player.picture = picture || null;
+        Player.wantedAt = typeof at === 'number' && isFinite(at) ? at : null;
+        Player.nowShowing = what === 'book';
+        Player.setSleep(null);
         Player.opened(wasOpen);
         FrontDoor.call('play', {
             what: what, id: what === 'movie' ? Number(id) || 0 : id, device: (Connection.pairing && Connection.pairing.name) || Connection.name,
@@ -120,22 +179,62 @@ var Player = {
     opened: function (wasOpen) {
         // The next episode opens over the one before: the highlight still goes back to what started the first.
         if (!wasOpen) Player.parts.opener = Nav.current;
+        var book = Player.what === 'book';
         Player.el.classList.add('open');
+        Player.el.classList.toggle('book', book);
+        if (book) Player.hideControls();
         Player.draw();
         Nav.current = null;
-        Nav.focus(Player.parts.toggle, { noScroll: true });
+        Nav.focus(book ? NowPlaying.parts.toggle : Player.parts.toggle, { noScroll: true });
+    },
+
+    /** A book's Now Playing again, over the tabs. */
+    showNowPlaying: function () {
+        if (!Player.isBook() || Player.nowShowing) return;
+        Player.nowShowing = true;
+        Player.opened(false);
+    },
+
+    /** Back from Now Playing: the book goes on under the tabs, and the highlight back where it was. */
+    hideNowPlaying: function () {
+        Player.nowShowing = false;
+        Player.el.classList.remove('open');
+        App.backTo(Player.parts.opener);
+        App.changed();
     },
 
     begin: function (playback) {
-        var at = Player.previewAt !== null ? Player.previewAt : Player.fromStart ? 0 : playback.position;
+        var at = Player.previewAt !== null ? Player.previewAt : Player.wantedAt !== null ? Player.wantedAt
+            : Player.fromStart ? 0 : playback.position;
         Player.previewAt = null;
+        Player.wantedAt = null;
         // Where it starts, until the picture is there: a Back before then keeps the place it was left at.
         Player.startAt = at > 0 ? at : null;
         Player.playback = playback;
         Player.starting = false;
         var address = playback.master || playback.url;
         var video = Player.video;
-        if (window.Hls && Hls.isSupported()) {
+        // A book's speed, as the person's other devices play books; anything else at 1×.
+        Player.speed = playback.isBook ? Preferences.bookSpeed : 1;
+        video.defaultPlaybackRate = Player.speed;
+        video.playbackRate = Player.speed;
+        video.volume = 1;
+        Player.listened = 0;
+        Player.ticked = Date.now();
+        var isStream = /\.m3u8(\?|$)/i.test(address) || !playback.isBook;
+        if (!isStream) {
+            // A book's file as it is, which the TV plays itself.
+            video.src = address;
+            Player.onMetadata = function () {
+                video.removeEventListener('loadedmetadata', Player.onMetadata);
+                Player.onMetadata = null;
+                var from = Player.pendingSeek !== null ? Player.pendingSeek : at;
+                Player.pendingSeek = null;
+                if (from > 0) video.currentTime = from;
+                video.playbackRate = Player.speed;
+            };
+            video.addEventListener('loadedmetadata', Player.onMetadata);
+        } else if (window.Hls && Hls.isSupported()) {
             var recovered = 0;
             var lastError = 0;
             var hls = new Hls({ startPosition: at, backBufferLength: 60, maxBufferLength: 40, subtitleDisplay: true,
@@ -183,8 +282,9 @@ var Player = {
         if (started && started.catch) started.catch(function () {});
         Player.reported = Date.now();
         Player.watch(playback);
-        Player.showControls();
+        if (!playback.isBook) Player.showControls();
         Player.draw();
+        App.changed();
     },
 
     /** Skip Intro and Up Next follow the picture; the server hears the place every minute. */
@@ -195,6 +295,19 @@ var Player = {
             var video = Player.video;
             var time = video.currentTime;
             var length = isFinite(video.duration) && video.duration > 0 ? video.duration : playback.duration;
+            var now = Date.now();
+            var heard = video.paused ? 0 : Math.min((now - Player.ticked) / 1000, 1);
+            Player.ticked = now;
+            if (playback.isBook) {
+                Player.listened += heard;
+                Player.sleepFollows(playback, time, length, heard);
+                if (now - Player.reported > 60000 && !video.paused) {
+                    Player.reported = now;
+                    Player.report(false);
+                }
+                Player.draw();
+                return;
+            }
             var segment = playback.segments.filter(function (s) { return s.kind !== 'credits' && time >= s.start && time < s.end - 1; })[0] || null;
             if (segment && Preferences.skipIntros && !Player.skippable) {
                 video.currentTime = segment.end;
@@ -252,9 +365,102 @@ var Player = {
         else Player.close();
     },
 
+    /** A sleep timer runs down while the book plays, fading over its last ten seconds, then pauses it. */
+    sleepFollows: function (playback, time, length, heard) {
+        var video = Player.video;
+        if (Player.sleep === null) return;
+        if (Player.sleep === 'chapterEnd') {
+            var end = chapterEnd(playback, Player.sleepChapter, length);
+            video.volume = Math.max(0, Math.min(1, (end - time) / 10 / Player.speed));
+            Player.sleepLeft = chapterAt(playback, time) > Player.sleepChapter || time >= end - 0.3 ? 0 : end - time;
+        } else {
+            Player.sleepLeft -= heard;
+            video.volume = Math.max(0, Math.min(1, Player.sleepLeft / 10));
+        }
+        if (Player.sleepLeft <= 0) {
+            video.pause();
+            Player.setSleep(null);
+        }
+    },
+
+    /** Sets the sleep timer, or turns it off, its sound back up. */
+    setSleep: function (sleep) {
+        Player.sleep = sleep;
+        if (sleep === 'chapterEnd') {
+            Player.sleepChapter = chapterAt(Player.playback, Player.position());
+            Player.sleepLeft = 1;
+        } else {
+            Player.sleepLeft = sleep ? sleep * 60 : 0;
+        }
+        if (Player.video) Player.video.volume = 1;
+        Player.draw();
+    },
+
+    /** A book's speed, which the person's other devices then play books at too. */
+    changeSpeed: function (speed) {
+        Player.speed = speed;
+        Player.video.defaultPlaybackRate = speed;
+        Player.video.playbackRate = speed;
+        Preferences.bookSpeed = speed;
+        FrontDoor.call('setPreferences', { changes: { bookSpeed: speed } }).catch(function () {});
+        Player.draw();
+    },
+
+    togglePlay: function () {
+        if (Player.isPaused()) Player.resume();
+        else Player.video.pause();
+    },
+
+    resume: function () {
+        if (!Player.playback) return;
+        var started = Player.video.play();
+        if (started && started.catch) started.catch(function () {});
+    },
+
+    seekTo: function (seconds) {
+        if (!Player.playback) return;
+        var end = Player.length();
+        var to = Math.max(0, Math.min(seconds, Math.max(end - 1, 0)));
+        if (Player.startAt !== null || Player.onMetadata || Player.video.readyState < 1) {
+            // Still starting: it starts from there instead.
+            Player.pendingSeek = to;
+            Player.startAt = to;
+        } else {
+            Player.video.currentTime = to;
+        }
+        // End of Chapter is then the end of the chapter the person moved to.
+        if (Player.sleep === 'chapterEnd') Player.sleepChapter = chapterAt(Player.playback, to);
+        Player.draw();
+    },
+
+    /** Back or on by the person's skips; presses run together, as on the player's timeline. */
+    skipBy: function (seconds) {
+        if (Player.what === 'book') Player.seekTo(Player.position() + seconds);
+        else Player.seekBy(seconds);
+    },
+
+    /** To the start of the chapter playing, or, near its start already, of the one before. */
+    previousChapter: function () {
+        var playback = Player.playback;
+        if (!playback || playback.chapters.length < 2) return;
+        var now = Player.position();
+        var index = chapterAt(playback, now);
+        var start = playback.chapters[index].start;
+        Player.seekTo(now - start > 3 || index === 0 ? start : playback.chapters[index - 1].start);
+    },
+
+    nextChapter: function () {
+        var playback = Player.playback;
+        if (!playback || playback.chapters.length < 2) return;
+        var next = playback.chapters[chapterAt(playback, Player.position()) + 1];
+        if (next) Player.seekTo(next.start);
+    },
+
     /** Closes the player, which ends what plays; the server hears where the person stopped. */
     close: function () {
         if (!Player.isOpen()) return;
+        var wasShown = Player.onScreen();
+        var wasBook = Player.what === 'book';
         Player.generation++;
         Player.report(true);
         Player.stopStream();
@@ -262,12 +468,22 @@ var Player = {
         Player.starting = false;
         Player.skippable = null;
         Player.upNext = null;
+        Player.what = null;
+        Player.id = null;
+        Player.nowShowing = false;
+        Player.setSleep(null);
         Player.hideControls();
         clearTimeout(Player.hideTimer);
         Player.el.classList.remove('open');
+        Player.el.classList.remove('book');
         Player.draw();
-        App.backTo(Player.parts.opener);
-        if (Connection.pairing) Store.loadLibrary().then(Store.loadContinueWatching);
+        if (wasShown) App.backTo(Player.parts.opener);
+        App.changed();
+        // Where the person got to, read again.
+        if (Connection.pairing) {
+            if (wasBook) Books.load();
+            else Store.loadLibrary().then(Store.loadContinueWatching);
+        }
     },
 
     failed: function (message) {
@@ -280,6 +496,7 @@ var Player = {
         clearTimeout(Player.seekTimer);
         Player.seeking = null;
         Player.startAt = null;
+        Player.pendingSeek = null;
         if (Player.hls) {
             Player.hls.destroy();
             Player.hls = null;
@@ -299,7 +516,7 @@ var Player = {
     fields: function (playback, position, paused, done) {
         return {
             what: playback.what, id: playback.id, session: playback.session, source: playback.source,
-            position: Math.max(0, Math.min(position, 1000000)), listened: 0, paused: paused, done: done,
+            position: Math.max(0, Math.min(position, 1000000)), listened: Math.min(Player.listened, 100000), paused: paused, done: done,
             device: (Connection.pairing && Connection.pairing.name) || Connection.name,
         };
     },
@@ -308,11 +525,15 @@ var Player = {
         var playback = Player.playback;
         if (!playback || !Player.video) return;
         var position = Player.position();
-        FrontDoor.call('played', Player.fields(playback, position, Player.video.paused, done), done ? 10 : 25).catch(function () {});
+        var fields = Player.fields(playback, position, Player.video.paused, done);
+        Player.listened = 0;
+        FrontDoor.call('played', fields, done ? 10 : 25).catch(function () {});
     },
 
     abandoned: function (playback) {
-        FrontDoor.call('played', Player.fields(playback, playback.position, true, true), 10).catch(function () {});
+        var fields = Player.fields(playback, playback.position, true, true);
+        fields.listened = 0;
+        FrontDoor.call('played', fields, 10).catch(function () {});
     },
 
     /** Where the picture is, or is going: a seek still gathering presses, or the start, until the picture gets there. */
@@ -353,7 +574,7 @@ var Player = {
     },
 
     showControls: function (stay) {
-        if (!Player.isOpen()) return;
+        if (!Player.isOpen() || Player.what === 'book') return;
         Player.shown = true;
         Player.el.classList.add('controls');
         clearTimeout(Player.hideTimer);
@@ -372,13 +593,27 @@ var Player = {
     },
 
     back: function () {
+        if (Player.what === 'book') return Player.hideNowPlaying();
         if (Player.shown && Player.playback && !Player.video.paused) return Player.hideControls();
         Player.close();
+    },
+
+    /** The remote's media keys while a book is loaded, from anywhere in the app: play, pause, back and on by the person's
+     *  skips. True when the key was one of them. */
+    bookKey: function (key) {
+        if (key === 'play') { if (Player.isPaused()) Player.resume(); return true; }
+        if (key === 'pause') { if (!Player.isPaused()) Player.video.pause(); return true; }
+        if (key === 'playPause') { Player.togglePlay(); return true; }
+        if (key === 'stop') { Player.close(); return true; }
+        if (key === 'rewind') { Player.skipBy(-Preferences.skipBack); return true; }
+        if (key === 'forward') { Player.skipBy(Preferences.skipForward); return true; }
+        return false;
     },
 
     /** The remote while the player is open: true when the player took the key. */
     key: function (key) {
         var video = Player.video;
+        if (Player.what === 'book') return Player.bookKey(key);
         if (key === 'play') { if (video.paused) Player.toggle(); return true; }
         if (key === 'pause') { if (!video.paused) Player.toggle(); else Player.showControls(true); return true; }
         if (key === 'playPause') { Player.toggle(); return true; }
@@ -440,6 +675,10 @@ var Player = {
         if (!Player.el) return;
         var playback = Player.playback;
         var video = Player.video;
+        if (Player.what === 'book') {
+            p.starting.classList.remove('shown');
+            return NowPlaying.draw();
+        }
         p.starting.classList.toggle('shown', Player.starting || (!!playback && video.readyState < 2 && !video.paused));
         if (!playback) return;
         p.title.textContent = playback.title;

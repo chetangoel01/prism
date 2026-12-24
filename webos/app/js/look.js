@@ -36,9 +36,14 @@ function picture(address, cls, alt) {
     return img;
 }
 
-/** "tmdb:/abc.jpg" as an address; "wide:" first for a backdrop's size, and "small:" for a poster on Connect's wall. */
+/**
+ * "tmdb:/abc.jpg" as an address; "wide:" first for a backdrop's size, and "small:" for a poster on Connect's wall. A
+ * book's cover from Open Library or Hardcover comes from their sites, as on the iPhone; Audiobookshelf's own
+ * ("library:<id>") from the server, once read (Books.cover).
+ */
 function pictureUrl(id) {
     if (!id) return null;
+    if (id.indexOf('library:') === 0) return Books.cover(id.slice(8));
     var wide = id.indexOf('wide:') === 0;
     var small = id.indexOf('small:') === 0;
     var rest = id.replace(/^wide:/, '').replace(/^small:/, '');
@@ -46,10 +51,13 @@ function pictureUrl(id) {
     if (colon <= 0) return null;
     var name = rest.slice(colon + 1);
     var isPath = /^(\/[A-Za-z0-9_\-]+)+\.(jpg|png)$/.test(name);
-    if (!isPath) return null;
     switch (rest.slice(0, colon)) {
-        case 'tmdb': return 'https://image.tmdb.org/t/p/' + (wide ? 'w1280' : small ? 'w185' : 'w500') + name;
-        case 'tvdb': return 'https://artworks.thetvdb.com' + name;
+        case 'tmdb': return isPath ? 'https://image.tmdb.org/t/p/' + (wide ? 'w1280' : small ? 'w185' : 'w500') + name : null;
+        case 'tvdb': return isPath ? 'https://artworks.thetvdb.com' + name : null;
+        case 'openlibrary': return /^\d{1,12}$/.test(name) ? 'https://covers.openlibrary.org/b/id/' + name + '-L.jpg?default=false' : null;
+        case 'hardcover':
+            return /^\/(edition|editions|external_data|book_mappings|books?)\/\d{1,12}\/[\w.%\-]{1,200}\.(jpg|jpeg|png|webp)$/.test(name)
+                ? 'https://assets.hardcover.app' + name : null;
         default: return null;
     }
 }

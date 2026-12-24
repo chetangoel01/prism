@@ -14,6 +14,13 @@ var ICONS = {
     forward10: '<path d="M12.01 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/><text x="12" y="16" font-size="7" text-anchor="middle" fill="currentColor">10</text>',
     subtitles: '<path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM4 12h4v2H4v-2zm10 6H4v-2h10v2zm6 0h-4v-2h4v2zm0-4H10v-2h10v2z"/>',
     audio: '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>',
+    back: '<path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/>',
+    forward: '<path d="M12.01 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/>',
+    previous: '<path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/>',
+    next: '<path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>',
+    plus: '<path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>',
+    list: '<path d="M4 10.5c-.83 0-1.5.67-1.5 1.5s.67 1.5 1.5 1.5 1.5-.67 1.5-1.5-.67-1.5-1.5-1.5zm0-6c-.83 0-1.5.67-1.5 1.5S3.17 7.5 4 7.5 5.5 6.83 5.5 6 4.83 4.5 4 4.5zm0 12c-.83 0-1.5.68-1.5 1.5s.68 1.5 1.5 1.5 1.5-.68 1.5-1.5-.67-1.5-1.5-1.5zM7 19h14v-2H7v2zm0-6h14v-2H7v2zm0-8v2h14V5H7z"/>',
+    sleep: '<path d="M12.34 2.02C6.59 1.82 2 6.42 2 12c0 5.52 4.48 10 10 10 3.71 0 6.93-2.02 8.66-5.02-7.51-.25-12.09-8.43-8.32-14.96z"/>',
 };
 
 function icon(name) {
@@ -437,11 +444,13 @@ function codeScreen(state) {
 
 /**
  * Along the top, as on Google TV: Home, Movies, TV Shows, Search and Settings. Each tab keeps its place while another
- * shows. Moving along the tabs shows each; Down goes into what's under it. Back from a tab's content goes up to the
+ * shows. Audiobooks shows once the server has audiobooks, as it had them last time until they are read, so the tabs
+ * don't move under the highlight. Moving along the tabs shows each; Down goes into what's under it. Back from a tab's content goes up to the
  * tabs (and its content back to its top), from another tab to Home, and from Home it leaves the app, as LG asks.
  */
 var Tabs = {
-    names: [['home', 'Home'], ['movies', 'Movies'], ['shows', 'TV Shows'], ['search', 'Search'], ['settings', 'Settings']],
+    names: [['home', 'Home'], ['movies', 'Movies'], ['shows', 'TV Shows'], ['books', 'Audiobooks'], ['discover', 'Discover'],
+            ['downloads', 'Downloads'], ['search', 'Search'], ['settings', 'Settings']],
     selected: 0,
     el: null,
     bar: null,
@@ -484,6 +493,7 @@ var Tabs = {
         Tabs.el.appendChild(Tabs.bar);
         App.main._enter = function () { return Tabs.tab(Tabs.selected); };
         Tabs.show();
+        Tabs.showBooks();
         return Tabs.el;
     },
 
@@ -499,6 +509,8 @@ var Tabs = {
             Tabs.tab(index).classList.toggle('selected', index === Tabs.selected);
         });
         var name = Tabs.names[Tabs.selected][0];
+        if (name === 'discover') Discover.entered();
+        if (name === 'books') Books.entered();
         if (!Tabs.views[name]) {
             Tabs.views[name] = Tabs.make(name);
             Tabs.zones[name].appendChild(Tabs.views[name]);
@@ -506,8 +518,16 @@ var Tabs = {
         Tabs.updateAway();
     },
 
+    /** The Audiobooks tab, when the server has audiobooks or it is the one showing. */
+    showBooks: function () {
+        if (!Tabs.bar) return;
+        var books = Tabs.names.map(function (n) { return n[0]; }).indexOf('books');
+        Tabs.tab(books).classList.toggle('hidden', !Books.has() && Tabs.selected !== books);
+    },
+
     make: function (name) {
         var view = name === 'home' ? homeView() : name === 'movies' ? libraryView(false) : name === 'shows' ? libraryView(true)
+            : name === 'books' ? booksView() : name === 'discover' ? discoverView() : name === 'downloads' ? downloadsView()
             : name === 'search' ? searchView() : settingsView();
         Array.prototype.forEach.call(view.querySelectorAll('[data-scroll="y"]'), function (scroller) {
             scroller.addEventListener('scroll', Tabs.updateAway);
@@ -523,6 +543,7 @@ var Tabs = {
             Tabs.views[name] = fresh;
             App.swap(old, fresh);
         });
+        Tabs.showBooks();
         Tabs.updateAway();
     },
 
@@ -661,7 +682,81 @@ function libraryView(shows) {
         h('div.grid', {}, titles.map(function (item) { return titleCard(shows ? 'shows' : 'movies', item); })));
 }
 
-/** Search the library by title, as you type with the TV's keyboard. */
+/**
+ * Search, as you type with the TV's keyboard: the library's movies and shows, its audiobooks, then, from Seerr, movies
+ * and shows to request and people, read once typing stops. What it found stays while another tab shows.
+ */
+var Search = {
+    words: '',
+    results: [],
+    people: [],
+    failure: null,
+    searched: '',
+    timer: null,
+    pairing: null,
+    /** Shows what was found in the Search tab drawn last. */
+    show: null,
+
+    /** What was typed: the library at once, Seerr once typing has stopped for a moment. */
+    typed: function (text) {
+        Tabs.searchText = text;
+        var words = text.trim().toLowerCase();
+        if (words === Search.words && Search.pairing === Connection.pairing) return;
+        clearTimeout(Search.timer);
+        Search.words = words;
+        Search.pairing = Connection.pairing;
+        // What Seerr found for the words before stays until it answers for these.
+        if (words.length < 2) {
+            Search.results = [];
+            Search.people = [];
+            Search.searched = '';
+            Search.failure = null;
+        } else {
+            Search.timer = setTimeout(function () { Search.ask(words); }, 700);
+        }
+    },
+
+    ask: function (words) {
+        var library = Store.library;
+        var pairing = Connection.pairing;
+        FrontDoor.call('search', { query: words }, 30).then(function (reply) {
+            if (words !== Search.words || pairing !== Connection.pairing) return;
+            var owned = {};
+            (library ? library.movies : []).forEach(function (m) { owned['movie:' + m.tmdbId] = true; });
+            (library ? library.shows : []).forEach(function (s) { if (s.tmdbId) owned['tv:' + s.tmdbId] = true; });
+            var seen = {};
+            Search.results = foundList(reply && reply.results).filter(function (t) {
+                if (owned[t.key] || seen[t.key]) return false;
+                seen[t.key] = true;
+                return true;
+            });
+            var people = {};
+            Search.people = ((reply && reply.people) || []).filter(function (o) {
+                var id = Number(o && o.id) || 0;
+                if (id <= 0 || people[id]) return false;
+                people[id] = true;
+                return true;
+            }).map(function (o) {
+                return { id: Number(o.id), name: String(o.name || ''), part: String(o.knownFor || ''), picture: o.picture || null };
+            });
+            Search.failure = null;
+        }, function (error) {
+            if (words !== Search.words) return;
+            Search.failure = error.message;
+            Search.results = [];
+            Search.people = [];
+        }).then(function () {
+            if (words !== Search.words) return;
+            Search.searched = words;
+            // Shown at once while the TV's keyboard is up, which holds off drawing the screens again; otherwise drawn
+            // again as everything is, keeping the highlight where it is.
+            var typing = document.activeElement && document.activeElement.tagName === 'INPUT';
+            if (typing && Search.show) Search.show();
+            App.changed();
+        });
+    },
+};
+
 function searchView() {
     var library = Store.library;
     if (!library) return waitingView(Store.failure);
@@ -672,17 +767,45 @@ function searchView() {
         if (!words) return;
         var found = library.movies.filter(function (m) { return m.title.toLowerCase().indexOf(words) >= 0; })
             .concat(library.shows.filter(function (s) { return s.title.toLowerCase().indexOf(words) >= 0; }));
-        if (!found.length) {
-            results.appendChild(h('p.quiet.nothing', { text: 'Nothing called “' + Tabs.searchText.trim() + '” in ' + Connection.serverName() + '.' }));
+        var books = (Books.library || []).filter(function (b) {
+            return b.title.toLowerCase().indexOf(words) >= 0 || b.author.toLowerCase().indexOf(words) >= 0;
+        });
+        var titles = Search.results;
+        var people = Search.people;
+        if (!found.length && !books.length && !titles.length && !people.length) {
+            // Nothing yet: said once Seerr has answered too, or at once when the words are too few to ask it.
+            if (Search.searched === words || words.length < 2) {
+                results.appendChild(h('p.quiet.nothing', { text: Search.failure || 'Nothing found for “' + Tabs.searchText.trim() + '”.' }));
+            }
             return;
         }
-        results.appendChild(h('div.grid', {}, found.map(function (item) { return titleCard('found', item); })));
+        if (found.length) {
+            results.appendChild(shelf('In ' + Connection.serverName(), 'found-library', found.map(function (item) { return titleCard('found', item); })));
+        }
+        if (books.length) {
+            results.appendChild(shelf('Audiobooks', 'found-books', books.map(function (book) {
+                return bookCard('found-book-' + book.id, book, book.author, null, function () { App.open({ kind: 'book', book: book }); });
+            })));
+        }
+        if (titles.length) {
+            results.appendChild(shelf('To Request', 'found-request', titles.map(function (title) { return foundCard('found-request', title); })));
+        }
+        if (people.length) {
+            results.appendChild(shelf('People', 'found-people', people.map(function (person) {
+                return personCard('found-person-' + person.id, person.picture, person.name, person.part, function () {
+                    App.open({ kind: 'person', id: person.id, name: person.name });
+                });
+            })));
+        }
     }
+    Search.typed(Tabs.searchText);
+    Search.show = show;
     show();
     // The field stays at the top, under the tabs; the results scroll under it.
     return h('div.search-page', {},
-        h('div.search-top', {}, field('search', Tabs.searchText, 'Movies and shows in ' + Connection.serverName(),
-            function (text) { Tabs.searchText = text; show(); }, null, { cls: 'search' })),
+        h('div.search-top', {}, field('search', Tabs.searchText,
+            Books.has() ? 'Movies, shows, people and audiobooks' : 'Movies, shows and people',
+            function (text) { Search.typed(text); show(); }, null, { cls: 'search' })),
         h('div.scroller.search-scroll', { attrs: { 'data-scroll': 'y', 'data-key': 'search-scroll', 'data-under': '40' } }, results));
 }
 
@@ -726,6 +849,8 @@ function settingsView() {
 var Pages = {
     build: function (page) {
         var el = page.kind === 'movie' ? moviePage(page) : page.kind === 'show' ? showPage(page)
+            : page.kind === 'title' ? titlePage(page) : page.kind === 'person' ? personPage(page)
+            : page.kind === 'list' ? listPage(page) : page.kind === 'book' ? bookPage(page)
             : page.kind === 'quality' ? qualityPage() : disconnectPage(page);
         var root = h('div.page', {}, el);
         root.setAttribute('data-page', page.kind);
@@ -886,13 +1011,15 @@ function disconnectPage(page) {
             }, { danger: true, cls: page.leaving ? 'dim' : null })));
 }
 
-/** What holding OK on a card offers: a title, then its choices, and Cancel; Back closes it too. */
-function choices(title, list) {
+/** What holding OK on a card offers: a title, then its choices (one that can't be undone in red), and Cancel; Back closes
+ *  it too. A message under the title says what a choice does, where it needs saying. */
+function choices(title, list, message) {
     var failure = null;
     var busy = false;
     function draw() {
         return h('div.dialog', {}, h('div.panel.choices', {},
             h('h3', { text: title }),
+            message ? h('p.quiet.choices-message', { text: message }) : null,
             h('div.choice-list', {}, list.map(function (choice, index) {
                 return button('choice-' + index, choice[0], function () {
                     if (busy) return;
@@ -904,7 +1031,7 @@ function choices(title, list) {
                         if (!failure) App.closeDialog();
                         else App.changed();
                     });
-                }, { first: index === 0 });
+                }, { first: index === 0, danger: !!choice[2] });
             }), button('choice-cancel', 'Cancel', function () { App.closeDialog(); })),
             failure ? h('p.warning', { text: failure }) : null));
     }

@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -178,9 +179,21 @@ private fun AddressScreen(chosen: (String) -> Unit) {
     }
     }
     // The first server found, if one answers within a moment; otherwise the address, with the keyboard.
+    // A server that answers later still takes the focus while nothing is typed, which puts the keyboard away.
     LaunchedEffect(Unit) {
-        withTimeoutOrNull(2000) { snapshotFlow { Nearby.servers.size }.first { it > 0 } }
-        if (Nearby.servers.isEmpty() || runCatching { firstFound.requestFocus() }.isFailure) focus.requestFocus()
+        // The server's button is there a frame or two after the list changes, not at once.
+        suspend fun focusFound(): Boolean {
+            repeat(10) {
+                withFrameNanos { }
+                if (runCatching { firstFound.requestFocus() }.getOrDefault(false)) return true
+            }
+            return false
+        }
+        val found = withTimeoutOrNull(2000) { snapshotFlow { Nearby.servers.size }.first { it > 0 } } != null
+        if (found && focusFound()) return@LaunchedEffect
+        focus.requestFocus()
+        snapshotFlow { Nearby.servers.size }.first { it > 0 }
+        if (text.isEmpty()) focusFound()
     }
 }
 

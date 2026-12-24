@@ -406,7 +406,8 @@ private struct Online: View {
         let shape = size.isAccessibilitySize ? AnyShape(.rect(cornerRadius: 20, style: .continuous)) : AnyShape(.capsule)
         HStack(spacing: 6) {
             Circle().fill(.green).frame(width: 8, height: 8)
-            let tailnet = hello.owner.isEmpty ? " · on your tailnet" : " · on your tailnet as \(person(hello.owner))"
+            let owner = hello.owner ?? ""
+            let tailnet = owner.isEmpty ? " · on your tailnet" : " · on your tailnet as \(person(owner))"
             Text("\(Text(hello.name).fontWeight(.medium))\(Text(tailnet).foregroundStyle(.secondary))")
         }
         .font(.subheadline)

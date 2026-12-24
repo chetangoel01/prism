@@ -64,5 +64,9 @@ done
 
 app=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["applicationId"])' "$(dirname "$APK")/output-metadata.json")
 "$ADB" -s "$SERIAL" install -r "$APK" >/dev/null
+# A copy under another ID (an earlier signing prefix) would be a second Prism on the TV's home screen.
+for other in $("$ADB" -s "$SERIAL" shell pm list packages | tr -d '\r' | sed -n 's/^package://p' | grep '\.MediaManager\.googletv$' || true); do
+    [ "$other" = "$app" ] || "$ADB" -s "$SERIAL" uninstall "$other" >/dev/null || true
+done
 "$ADB" -s "$SERIAL" shell am start -n "$app/prism.tv.MainActivity" --es state "'connect:https://127.0.0.1:4182'" >/dev/null
 echo "Prism is open on the $AVD emulator."

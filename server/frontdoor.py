@@ -81,7 +81,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = 6     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 7     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
 TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
                                                            '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
@@ -1571,6 +1571,10 @@ class LanStream(Door):
     def may_stream(self):
         return True     # The address is the key: an unknown one is refused for not being found.
 
+    def asked(self):
+        """As the tailnet's, with a stream of Jellyfin's key kept out of the log too."""
+        return re.sub('/play/[^/]+', '/play/…', super().asked())
+
     def send_file(self, path, kind, head, quiet=False):
         if kind != 'application/vnd.apple.mpegurl':
             return super().send_file(path, kind, head, quiet)
@@ -1622,6 +1626,7 @@ class LanStream(Door):
         except (OSError, ValueError):
             return self.refuse(502, f'{server_name()} isn’t streaming that now.')
         with answer:
+            note(f'{self.asked()} {answer.status}')
             kind = answer.headers.get('Content-Type') or 'application/octet-stream'
             if 'mpegurl' in kind.lower() or wanted.endswith('.m3u8'):
                 text = answer.read().decode('utf-8', 'replace')

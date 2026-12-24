@@ -37,5 +37,8 @@ jobs:
         run: |
           sudo mkdir -p /opt/homebrew/bin /run/sshd
           sudo ln -s "$(command -v python3)" /opt/homebrew/bin/python3
-          [ -x /usr/sbin/sshd ] || { sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server; }
+          missing=""
+          [ -x /usr/sbin/sshd ] || missing="openssh-server"
+          command -v ffmpeg > /dev/null || missing="$missing ffmpeg"     # The stand-in's test media, as Homebrew's on a Mac.
+          [ -z "$missing" ] || { sudo apt-get update -qq && sudo apt-get install -y -qq $missing; }
       - run: tests/server.sh

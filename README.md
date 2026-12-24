@@ -316,6 +316,44 @@ that holds the resume point before it replies, so the encoder starts once, there
 2 seconds of picture. Each play's steps, in milliseconds, go to `play-times.log` in the helper's state folder, with what
 the device was told when a play was refused. It keeps the last few hundred plays.
 
+### Faster away from home (optional)
+
+Away from home, a device reaches the server directly when its network and the server's allow it. When neither will take
+a connection from outside, as on some hotel, office and cell networks, with a home router that has UPnP and NAT-PMP off,
+Tailscale sends the traffic through one of its own shared relays, which are slow: measured back to back from one home
+connection, 1.1 MB/s that way against 2.1 MB/s through a relay of your own. Prism works either way and needs neither of
+these:
+
+- **Turn on UPnP or NAT-PMP on the server's router.** Devices then reach the server directly from most networks, and
+  the server's upload is the limit.
+- **Or run a Tailscale [peer relay](https://tailscale.com/docs/features/peer-relay)** on a computer with a public
+  address, such as a small cloud server. Traffic that can't go directly then goes through it instead, still encrypted
+  end to end. The server's upload is still the limit. First add the relay's tag and a grant to the tailnet policy
+  (Access controls in Tailscale's admin console). Naming the server is enough, since one end with the grant can use
+  the relay for both:
+
+  ```json
+  "tagOwners": { "tag:relay": ["autogroup:admin"] },
+  "grants": [
+    {
+      "src": ["<the server's tailnet address>"],
+      "dst": ["tag:relay"],
+      "app": { "tailscale.com/cap/relay": [] }
+    }
+  ]
+  ```
+
+  If the policy still has Tailscale's default rule that lets every device reach every other (`"src": ["*"]`), change
+  that `src` to `["autogroup:member"]`, so the relay, a tagged device facing the internet, can't open connections to
+  your devices. Then, on the relay, let UDP port 40000 in through its firewall and run:
+
+  ```sh
+  sudo tailscale up --advertise-tags=tag:relay
+  sudo tailscale set --relay-server-port=40000
+  ```
+
+  `tailscale status` on the server shows `peer-relay` for a device that uses it.
+
 ### Offline
 
 When the server can't be reached (no network, Tailscale off, the server asleep), the apps open straight into what is on

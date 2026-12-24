@@ -167,7 +167,7 @@ nonisolated struct DownloadList: Codable {
 /// A device asking to connect to the server, from the helper's `joining`: it shows the same number while it waits.
 nonisolated struct JoinRequest: Codable, Identifiable, Hashable {
     let id, number, name, model: String
-    /// "iphone", "ipad", "mac", "appletv" or "googletv".
+    /// "iphone", "ipad", "mac", "appletv", "googletv" or "lgtv".
     let kind: String
     /// When it asked, in seconds since 1970. A request lasts five minutes.
     let asked: Double
@@ -176,7 +176,7 @@ nonisolated struct JoinRequest: Codable, Identifiable, Hashable {
         switch kind {
         case "mac": "laptopcomputer"
         case "ipad", "appletv": kind
-        case "googletv": "tv"
+        case "googletv", "lgtv": "tv"
         default: "iphone"
         }
     }
@@ -187,7 +187,7 @@ nonisolated struct JoinRequest: Codable, Identifiable, Hashable {
 nonisolated struct Devices: Codable {
     struct Device: Codable, Identifiable {
         let id, name, model: String
-        /// "server", "mac", "iphone", "ipad", "appletv" or "googletv".
+        /// "server", "mac", "iphone", "ipad", "appletv", "googletv" or "lgtv".
         let kind: String
         let added, seen: Double?
 
@@ -197,7 +197,7 @@ nonisolated struct Devices: Codable {
             case "mac": model.hasPrefix("MacBook") ? "laptopcomputer" : "desktopcomputer"
             case "ipad": "ipad"
             case "appletv": "appletv"
-            case "googletv": "tv"
+            case "googletv", "lgtv": "tv"
             default: "iphone"
             }
         }

@@ -1255,7 +1255,7 @@ class Server(http.server.ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-# The home network (--lan-port), for a TV that doesn't use Tailscale: an Apple TV or a Google TV on the same network as
+# The home network (--lan-port), for a TV that doesn't use Tailscale: an Apple TV, a Google TV or an LG TV on the same network as
 # the server. It answers only an address on a private network (LanServer.verify_request), never one on the internet or
 # the tailnet, and only a TV: /hello, /join and /pair for a TV kind, and /call with a TV's key for what the TV apps do
 # (TV_ACTIONS: their screens, playing, their own settings; a TV removes only itself). It speaks HTTPS with this server's
@@ -1265,7 +1265,7 @@ class Server(http.server.ThreadingHTTPServer):
 # this door (/play/<key>/), each under a key of its own, so Jellyfin's sign-in, which a stream's address carries,
 # never goes over the network. Every address in a reply to a TV is changed to these. Bonjour says where the door is,
 # as _prism-tv._tcp with the server's address on the network.
-TV_KINDS = ('appletv', 'googletv')
+TV_KINDS = ('appletv', 'googletv', 'lgtv')
 TV_ACTIONS = frozenset({
     'ping', 'screen', 'library', 'episodes', 'episodeStill', 'movieLogo', 'search', 'title', 'genres', 'abouts', 'serverInfo',
     'play', 'played', 'link', 'thumbnails', 'subtitles', 'markWatched', 'leaveWatching', 'preferences', 'setPreferences',
@@ -1615,6 +1615,21 @@ class LanStream(Door):
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+
+    def end_headers(self):
+        # An LG TV's player reads a stream from its app's own page, which isn't this address, so each reply says any
+        # page may read it: the address is the stream's key, told only to the TV that played it.
+        self.send_header('Access-Control-Allow-Origin', '*')
+        super().end_headers()
+
+    def do_OPTIONS(self):
+        """What a page asks before it reads part of a stream (Range): yes, to read."""
+        self.send_response(204)
+        self.send_header('Access-Control-Allow-Methods', 'GET, HEAD')
+        self.send_header('Access-Control-Allow-Headers', 'Range, If-Range')
+        self.send_header('Access-Control-Max-Age', '600')
+        self.send_header('Content-Length', '0')
         self.end_headers()
 
     def do_HEAD(self):

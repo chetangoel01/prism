@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Photographs the LG TV app in each state, on the stand-in for the server, into results/lgtv-screens/.
+
+    tests/lgtv-screens.py           every state
+    tests/lgtv-screens.py movie     states whose names contain "movie"
+    tests/lgtv-screens.py remote    only the walk-through with the remote's buttons
+
+Run it on a Mac with LG's webOS TV simulator (webos/try.sh says where it goes). It builds the app for testing
+(webos/build.sh --test) and opens it in a simulator of its own, in the background, with settings and storage of its
+own, so a simulator webos/try.sh opened keeps its Prism and its connection. The app's service runs in it as on a TV.
+This reads and drives the page through the simulator's DevTools port, as the remote would: its keys go to the page as
+the TV sends them. As tests/googletv-screens.py: the stand-in front door answers on 127.0.0.1:4178 while this runs and
+its test pattern streams from 127.0.0.1:4179, and the TV connects to its door for TVs on the home network, HTTPS on
+127.0.0.1:4186 with streams on 4187. The TV starts with nothing kept, for Connect, then asks to connect and is allowed
+through the stand-in's own `allow`, as an iPhone would allow it. Nothing real changes. Look at the pictures: this is
+the check for how the app looks.
+"""
+import base64
+import glob
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILD = ROOT / 'webos/build'
+OUT = Path(os.environ.get('MEDIA_MANAGER_SHOTS', ROOT / 'results/lgtv-screens'))
+DEVTOOLS = 9350     # The simulator's DevTools port while this runs.
+
+spec = importlib.util.spec_from_file_location('phone_screens', ROOT / 'tests/phone-screens.py')
+phone = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(phone)
+SERVER = f'https://127.0.0.1:{phone.HOME_NETWORK}'     # Its door for TVs on the home network.
+
+# Before the TV connects: the address to type, the server found, and the number to allow it by.
+UNPAIRED = {
+    'address': '',
+    'connect': f'connect:{SERVER}',
+    'waiting': f'connect:{SERVER} join:1',
+}
+# Once connected: name -> (preview words, seconds to wait). See webos/app/js/server.js's Preview.
+SHOTS = {
+    'home': ('tab:home', 6),
+    'movies': ('tab:movies', 5),
+    'shows': ('tab:shows', 5),
+    'search': ('tab:search search:the', 5),
+    'settings': ('tab:settings', 4),
+    'movie': ('open:movie', 5),
+    'show': ('open:show', 6),
+    'player-movie': ('play:movie at:60', 12),
+    'player-episode': ('play:episode', 12),
+    # The stand-in's episodes have an intro from 10 to 40 seconds and credits from 560: Skip Intro, then Next Episode.
+    'player-intro': ('play:episode at:12', 12),
+    'player-credits': ('play:episode at:562', 12),
+}
+# The remote's keys, as an LG remote sends them. "hold" presses and holds OK.
+KEYS = {'left': (37, 'ArrowLeft'), 'up': (38, 'ArrowUp'), 'right': (39, 'ArrowRight'), 'down': (40, 'ArrowDown'),
+        'ok': (13, 'Enter'), 'back': (461, 'GoBack')}
+# The remote's walk: (picture, keys pressed before it, seconds to wait after them).
+WALK = [
+    ('01-launch', [], 6),
+    ('02-down', ['down'], 2),
+    ('03-continue-watching', ['down'], 2),
+    ('04-hold-for-more', ['hold'], 2),
+    ('05-hold-closed', ['back'], 2),
+    ('06-player', ['ok'], 10),
+    ('07-player-controls', ['down'], 2),
+    ('08-player-forward-button', ['right'], 2),
+    ('09-controls-hidden', ['back'], 2),
+    ('10-back-home', ['back'], 3),
+    ('11-recently-added', ['down'], 2),
+    ('12-back-to-tabs', ['back'], 3),
+    ('13-movies-tab', ['right'], 4),
+    ('14-movies-down', ['down', 'right'], 2),
+    ('15-movies-scrolled', ['down', 'down'], 2),
+    ('16-movie-page', ['ok'], 4),
+    ('17-movie-information', ['down', 'down'], 2),
+    ('18-movies-back', ['back'], 3),
+    ('19-shows-tab', ['back', 'right'], 4),
+    ('20-show-page', ['down', 'ok'], 5),
+    ('21-show-episodes', ['down', 'down'], 2),
+    ('22-settings-tab', ['back', 'back', 'right', 'right'], 3),
+    ('23-quality', ['down', 'ok'], 3),
+    ('24-quality-back', ['back'], 2),
+]
+
+
+class Page:
+    """Prism's page in the simulator, over the DevTools protocol: a WebSocket, spoken here so nothing else is needed."""
+
+    def __init__(self, port):
+        for _ in range(60):
+            try:
+                targets = json.load(urllib.request.urlopen(f'http://127.0.0.1:{port}/json', timeout=2))
+                target = next(t for t in targets if t.get('type') == 'page' and '/webos/build/app/' in t.get('url', ''))
+                break
+            except (OSError, ValueError, StopIteration):
+                time.sleep(0.5)
+        else:
+            raise SystemExit('The simulator did not open Prism.')
+        self.app = target['url'].split('?')[0]
+        address = urllib.parse.urlparse(target['webSocketDebuggerUrl'])
+        self.socket = socket.create_connection((address.hostname, address.port), timeout=60)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.socket.sendall((f'GET {address.path} HTTP/1.1\r\nHost: {address.netloc}\r\nUpgrade: websocket\r\n'
+                             f'Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n').encode())
+        self.buffer = b''
+        while b'\r\n\r\n' not in self.buffer:
+            self.buffer += self.chunk()
+        head, self.buffer = self.buffer.split(b'\r\n\r\n', 1)
+        if b' 101 ' not in head.split(b'\r\n')[0]:
+            raise SystemExit('The simulator refused its DevTools connection.')
+        self.id = 0
+
+    def chunk(self):
+        data = self.socket.recv(1 << 16)
+        if not data:
+            raise SystemExit('The simulator closed its DevTools connection.')
+        return data
+
+    def take(self, count):
+        while len(self.buffer) < count:
+            self.buffer += self.chunk()
+        data, self.buffer = self.buffer[:count], self.buffer[count:]
+        return data
+
+    def message(self):
+        data = b''
+        while True:
+            first, second = self.take(2)
+            length = second & 0x7F
+            if length == 126:
+                length = int.from_bytes(self.take(2), 'big')
+            elif length == 127:
+                length = int.from_bytes(self.take(8), 'big')
+            mask = self.take(4) if second & 0x80 else None
+            payload = self.take(length)
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if first & 0x0F == 8:
+                raise SystemExit('The simulator closed its DevTools connection.')
+            if first & 0x0F >= 8:     # A ping or a pong, between a message's parts: not part of it.
+                continue
+            data += payload
+            if first & 0x80:
+                return json.loads(data)
+
+    def send(self, method, **params):
+        self.id += 1
+        data = json.dumps({'id': self.id, 'method': method, 'params': params}).encode()
+        length = len(data)
+        head = bytes([0x81]) + (bytes([0x80 | length]) if length < 126 else bytes([0x80 | 126]) + length.to_bytes(2, 'big')
+                                if length < 65536 else bytes([0x80 | 127]) + length.to_bytes(8, 'big'))
+        mask = os.urandom(4)
+        self.socket.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+        while True:
+            reply = self.message()
+            if reply.get('id') == self.id:
+                if 'error' in reply:
+                    raise SystemExit(f'{method}: {reply["error"].get("message")}')
+                return reply.get('result', {})
+
+    def evaluate(self, expression):
+        result = self.send('Runtime.evaluate', expression=expression, returnByValue=True, awaitPromise=True)
+        return result.get('result', {}).get('value')
+
+    def open(self, words):
+        """The app started again with a preview's words, as the simulator's launch would start it with them."""
+        # The simulator numbers each page's calls to the service from 1, and the reply to a call the page before made
+        # would go to the new page's call of the same number: an empty page first takes what's still coming.
+        self.send('Page.navigate', url='about:blank')
+        time.sleep(2)
+        self.send('Page.navigate', url=self.app + ('?' + urllib.parse.urlencode({'state': words}) if words else ''))
+
+    def key(self, name):
+        code, key = KEYS['ok' if name == 'hold' else name]
+        press = dict(windowsVirtualKeyCode=code, nativeVirtualKeyCode=code, key=key, code=key)
+        self.send('Input.dispatchKeyEvent', type='rawKeyDown', **press)
+        time.sleep(0.9 if name == 'hold' else 0.06)
+        self.send('Input.dispatchKeyEvent', type='keyUp', **press)
+
+    def picture(self, path):
+        """The page as the TV shows it, at 1920 by 1080."""
+        data = self.send('Page.captureScreenshot', format='png')['data']
+        path.write_bytes(base64.b64decode(data))
+        subprocess.run(['sips', '--resampleHeightWidth', '1080', '1920', path], capture_output=True, check=True)
+        print(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
+
+
+def simulator():
+    found = os.environ.get('WEBOS_SIMULATOR') or next(iter(sorted(
+        glob.glob(str(Path.home() / 'Developer/webos-simulator/*/webOS_TV_*_Simulator*.app'))
+        + glob.glob('/Applications/webOS_TV_*_Simulator*.app'))[-1:]), '')
+    if not found or not Path(found).is_dir():
+        sys.exit('No webOS TV simulator found: webos/try.sh says where it goes.')
+    return Path(found)
+
+
+def open_simulator(app, profile):
+    """The simulator, opened in the background with the test build, its service and settings of its own."""
+    version = app.name.split('_')[2]
+    settings = {'internal': {'appEntries': [], 'jsServices': [{'dirPath': str(BUILD / 'service'), 'isActive': True}]}}
+    (profile / f'webos-tv-simulator-{version}.json').write_text(json.dumps(settings, indent='\t'))
+    try:
+        urllib.request.urlopen(f'http://127.0.0.1:{DEVTOOLS}/json', timeout=2)
+        sys.exit(f'Something already answers on 127.0.0.1:{DEVTOOLS}. Stop it first.')
+    except OSError:
+        pass
+    # Its page draws while other windows cover it, and its timers keep time, so the pictures are of what it shows.
+    subprocess.run(['open', '-g', '-n', app, '--args', BUILD / 'app', '{}', f'--remote-debugging-port={DEVTOOLS}',
+                    f'--user-data-dir={profile}', '--disable-backgrounding-occluded-windows',
+                    '--disable-renderer-backgrounding', '--disable-background-timer-throttling'], check=True)
+    return Page(DEVTOOLS)
+
+
+def close_simulator(profile):
+    """The simulator this opened, closed, and gone before its folder is."""
+    def running():
+        return subprocess.run(['pgrep', '-f', '--', f'--user-data-dir={profile}'], capture_output=True, text=True).stdout.split()
+    for pid in running():
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+        except OSError:
+            pass
+    for _ in range(20):
+        if not running():
+            break
+        time.sleep(0.5)
+
+
+def shoot(page, path, words, wait):
+    page.open(words)
+    time.sleep(wait)
+    page.picture(path)
+
+
+def walk(page):
+    """The remote's buttons through Home, the player, Movies, a show and Settings; pictures remote-NN-<step>.png."""
+    page.open('')
+    for name, keys, wait in WALK:
+        for key in keys:
+            page.key(key)
+            time.sleep(0.6)
+        time.sleep(wait)
+        page.picture(OUT / f'remote-{name}.png')
+
+
+def main():
+    wanted = sys.argv[1:]
+    app = simulator()
+    subprocess.run([ROOT / 'webos/build.sh', '--test'], check=True, stdout=subprocess.DEVNULL)
+    servers = phone.front_door(home_network=True)
+    profile = Path(tempfile.mkdtemp(prefix='prism-lgtv-screens-'))
+    try:
+        page = open_simulator(app, profile)
+        if OUT.exists() and not wanted:
+            shutil.rmtree(OUT)
+        OUT.mkdir(parents=True, exist_ok=True)
+        for name, words in UNPAIRED.items():
+            if not wanted or any(w in name for w in wanted):
+                page.evaluate('localStorage.clear()')
+                shoot(page, OUT / f'{name}.png', words, 5)
+        # Connect, and the request allowed as an iPhone would: Home follows. The waiting picture's request is answered
+        # first, so its page stops waiting for it.
+        phone.answer_all('deny')
+        time.sleep(2)
+        page.evaluate('localStorage.clear()')
+        page.open(f'connect:{SERVER} join:1')
+        time.sleep(6)
+        phone.answer_all('allow')
+        time.sleep(8)
+        page.picture(OUT / 'allowed.png')
+        for name, (words, wait) in SHOTS.items():
+            if not wanted or any(w in name for w in wanted):
+                shoot(page, OUT / f'{name}.png', words, wait)
+        if not wanted or 'remote' in wanted:
+            walk(page)
+    finally:
+        close_simulator(profile)
+        for server in servers:
+            server.terminate()
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    main()

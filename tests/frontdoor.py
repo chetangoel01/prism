@@ -549,24 +549,29 @@ piece = 'http://127.0.0.1:8096/videos/0a1b2c3d4e5f60718293a4b5c6d7e8f9/hls1/main
 other = 'http://127.0.0.1:8096/videos/ffffffffffffffffffffffffffffffff/master.m3u8?api_key=SECRET'
 away = 'http://127.0.0.1:1/away/' + 'a' * 32 + '/master.m3u8'
 picture = 'https://image.tmdb.org/t/p/w500/abc.jpg'
-changed = {u: f.lan_url(u, '192.168.1.5') for u in (title, piece, other, away, picture)}
+elsewhere = 'http://127.0.0.1:5432/some/thing/x?api_key=SECRET'
+changed = {u: f.lan_url(u, '192.168.1.5') for u in (title, piece, other, away, picture, elsewhere)}
 playlist = f.lan_playlist('#EXTM3U\\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?api_key=SECRET&x=1"\\nmain.m3u8?ApiKey=SECRET\\n',
                           '192.168.1.5')
-print(json.dumps({'nearby': nearby, 'changed': changed, 'playlist': playlist, 'urls': [title, piece, other, away, picture]}))
+print(json.dumps({'nearby': nearby, 'changed': changed, 'playlist': playlist, 'urls': [title, piece, other, away, picture, elsewhere]}))
 """
 
 
 def home_network_rules():
     """What the home network's door answers and how it changes a stream's address, from frontdoor.py itself."""
+    home = SCRATCH / 'lan-rules'
+    home.mkdir(parents=True, exist_ok=True)
+    # As a server's settings name its players: Jellyfin's port for devices, and Audiobookshelf's.
+    (home / 'settings.json').write_text(json.dumps({'jellyfin': {'url': 'http://127.0.0.1:8096', 'streamPort': 8096},
+                                                    'audiobookshelf': {'url': 'http://127.0.0.1:13378', 'streamPort': 13378}}))
     done = subprocess.run([PYTHON, '-c', RULES, str(ROOT / 'server'), str(ROOT / 'tests/fixture/stand-in.py')],
-                          capture_output=True, text=True, timeout=60,
-                          env=plain_environment(MEDIA_MANAGER_HOME=str(SCRATCH / 'lan-rules')))
+                          capture_output=True, text=True, timeout=60, env=plain_environment(MEDIA_MANAGER_HOME=str(home)))
     found = json_of(done.stdout)
     nearby = found.get('nearby', {})
     check('The home network is private addresses and this Mac, not the tailnet or the internet',
           [k for k, v in nearby.items() if v] == ['192.168.1.20', '10.0.0.5', '172.20.1.2', '127.0.0.1', 'fe80::1',
                                                   '::ffff:192.168.1.20'], nearby or done.stderr[-300:])
-    title, piece, other, away, picture = found.get('urls') or [''] * 5
+    title, piece, other, away, picture, elsewhere = found.get('urls') or [''] * 6
     changed = found.get('changed', {})
 
     def key(url):
@@ -581,6 +586,7 @@ def home_network_rules():
     check("The server's own encodings go to the stream port as they are, and other addresses stay",
           changed.get(away) == 'http://192.168.1.5:7001/away/' + 'a' * 32 + '/master.m3u8'
           and changed.get(picture) == picture, changed)
+    check("Only the players' ports: another of this Mac's services gets no key", changed.get(elsewhere) == elsewhere, changed)
     check("A playlist's own addresses lose Jellyfin's sign-in", found.get('playlist') ==
           '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?x=1"\nmain.m3u8\n', found.get('playlist'))
 
@@ -650,6 +656,15 @@ def home_network():
         answer = (ask_tv(lan, 'GET', f"/join/{asked.get('id')}")[1].get('data') or {}) if asked else {}
         key = answer.get('key')
         check('Once allowed, it gets its key', answer.get('state') == 'allowed' and key, answer)
+        # A phone asking on the tailnet: its answer, and its key, are for it alone.
+        _, phone = ask(port, 'POST', '/join', {'name': 'Test iPhone', 'model': 'iPhone 18 Pro', 'kind': 'iphone'})
+        phone_id = (phone.get('data') or {}).get('id', '')
+        status, reply, _ = ask_tv(lan, 'GET', f'/join/{phone_id}')
+        check("It can't wait on another device's request to connect, or call one off",
+              re.fullmatch(r'[0-9a-f]{8}', phone_id) and status == 404 and not (reply.get('data') or {}).get('key')
+              and ask_tv(lan, 'DELETE', f'/join/{phone_id}')[0] == 404, (phone, status, reply))
+        if re.fullmatch(r'[0-9a-f]{8}', phone_id):
+            ask(port, 'DELETE', f'/join/{phone_id}')
         status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'library'}, key=key)
         library = reply.get('data') or {}
         check('With its key it reads the library', status == 200 and library.get('movies'), status)

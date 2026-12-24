@@ -1276,6 +1276,10 @@ TOKENS = ('api_key', 'apikey')     # How Jellyfin's addresses carry its sign-in,
 LAN_PLAYS = {}     # A stream key: (where Jellyfin is, its sign-in, the folder the key reaches, when it was last read).
 LAN_PLAYS_LOCK = threading.Lock()
 LAN_PLAY_HOURS = 12
+# The requests to connect asked at this door, by id: the address that asked, which alone may wait on the answer or call it
+# off here, so no other device on the network collects a key it didn't ask for.
+LAN_JOINS = {}
+LAN_JOINS_LOCK = threading.Lock()
 
 
 def lan_certificate():
@@ -1339,6 +1343,24 @@ def stream_hosts():
     return {h for h in (CONFIG.get('streamHost'), '127.0.0.1', 'localhost') if h}
 
 
+def stream_ports():
+    """The ports the helper's addresses for a player name: Jellyfin's and Audiobookshelf's, as the server's settings
+    say, and this door's own. None, any, for a stand-in, which has no settings."""
+    try:
+        settings = json.loads((STATE / 'settings.json').read_text())
+    except (OSError, ValueError):
+        return None
+    ports = {OPTIONS.port, OPTIONS.forwarded_port}
+    for part in ('jellyfin', 'audiobookshelf'):
+        found = settings.get(part) if isinstance(settings, dict) else None
+        if isinstance(found, dict):
+            with contextlib.suppress(TypeError, ValueError):
+                ports.add(int(found.get('streamPort')))
+            with contextlib.suppress(TypeError, ValueError):
+                ports.add(urllib.parse.urlsplit(str(found.get('url') or '')).port)
+    return {p for p in ports if p}
+
+
 def lan_url(url, host):
     """One of the helper's addresses for a player, as a TV on the home network reads it (above). Others stay."""
     if not isinstance(url, str) or not url.startswith('http://'):
@@ -1348,7 +1370,9 @@ def lan_url(url, host):
         port = parts.port
     except ValueError:
         return url
-    if parts.hostname not in stream_hosts() or not port:
+    # Only where the helper sends a player: never another of this Mac's own services, whatever a title's words say.
+    ports = stream_ports()
+    if parts.hostname not in stream_hosts() or not port or (ports is not None and port not in ports):
         return url
     where = f"http://{f'[{host}]' if ':' in host else host}:{lan_stream_port()}"
     if AWAY_PATH.fullmatch(parts.path) or re.fullmatch(r'/away/[A-Za-z0-9_-]{32}/(sdr/)?', parts.path):
@@ -1445,17 +1469,35 @@ class LanDoor(Door):
     def host(self):
         return lan_host(self)
 
+    joining = False
+
     def reply(self, status, body, kind='application/json'):
-        if status == 200 and (self.rewriting or self.trimming):
+        if status == 200 and (self.rewriting or self.trimming or self.joining):
             with contextlib.suppress(ValueError, TypeError, AttributeError):
                 reply = json.loads(body)
-                if self.trimming and isinstance(reply.get('data'), dict):
+                data = reply.get('data')
+                if self.joining and isinstance(data, dict) and isinstance(data.get('id'), str):
+                    with LAN_JOINS_LOCK:
+                        if len(LAN_JOINS) >= 200:
+                            LAN_JOINS.pop(next(iter(LAN_JOINS)))
+                        LAN_JOINS[data['id']] = self.client_address[0]
+                if self.trimming and isinstance(data, dict):
                     # Who owns the server and its tailnet address are for the owner's devices on the tailnet.
-                    reply['data'] = {k: v for k, v in reply['data'].items() if k not in ('owner', 'address')}
+                    reply['data'] = {k: v for k, v in data.items() if k not in ('owner', 'address')}
                 if self.rewriting:
+                    if isinstance(data, dict):
+                        data.pop('joining', None)     # Who else is asking to connect, and their numbers: not a TV's.
                     reply = lan_strings(reply, self.host())
                 body = json.dumps(reply).encode()
         super().reply(status, body, kind)
+
+    def asked_here(self, path):
+        """Whether this address asked to connect by this request id at this door (LAN_JOINS)."""
+        with LAN_JOINS_LOCK:
+            if LAN_JOINS.get(path[6:]) == self.client_address[0]:
+                return True
+        self.refuse(404, 'Unknown address.')
+        return False
 
     def refuse_kind(self):
         self.refuse(403, 'On the home network only a TV connects. Connect this device with Tailscale.')
@@ -1479,14 +1521,17 @@ class LanDoor(Door):
             self.trimming = True
             return self.run(HELPER + ['--hello'], b'', timeout=60)
         if re.fullmatch('/join/[0-9a-f]{8}', path):
-            return self.run(HELPER + ['--join-wait', path[6:]], b'', timeout=JOIN_WAIT)
+            if self.asked_here(path):
+                self.run(HELPER + ['--join-wait', path[6:]], b'', timeout=JOIN_WAIT)
+            return
         self.refuse(404, 'Unknown address.')
 
     def do_DELETE(self):
         path = urllib.parse.urlsplit(self.path).path
         if not re.fullmatch('/join/[0-9a-f]{8}', path):
             return self.refuse(404, 'Unknown address.')
-        self.run(HELPER + ['--join-cancel', path[6:]], b'', timeout=60)
+        if self.asked_here(path):
+            self.run(HELPER + ['--join-cancel', path[6:]], b'', timeout=60)
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
@@ -1517,6 +1562,7 @@ class LanDoor(Door):
             self.rewriting = True
         elif fields.get('kind') not in TV_KINDS:
             return self.refuse_kind()
+        self.joining = path == '/join'
         self.posted(path, given)
 
 

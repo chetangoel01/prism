@@ -2009,3 +2009,7 @@ The small ones of the same review (Dec 23, 2026)
      beside its state, a chapter's beside its time, an episode's beside its picture, and all in the iPad's server popover.
      Explore's filters lose the tops of theirs. (On an iPhone one goes under the other, the popover keeps to its size, and
      a filter is as tall as its word.) By hand, with the simulator's text at its largest.
+733. The server has so much to do that Tailscale can't say within ten seconds whose device is calling, and the owner's
+     phone is told that it isn't signed in to Tailscale as the owner. (Tailscale's last answer for the address counts for
+     an hour. Without one the phone gets a 503, which the apps take as a server that doesn't answer. It has no words: an
+     iPhone's download that is refused with words waits for its Try Again.) `tests/frontdoor.py`

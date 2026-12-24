@@ -256,7 +256,8 @@ on port 4171 and port 4172, and `tailscale serve` puts it on your tailnet and no
   certificates turned on. That certificate puts the server's ts.net name in the public certificate logs.
 
 Every request must come from the server owner's Tailscale login, which `tailscale whois` gives for the device's address;
-another login is told which account it is signed in to. Every call also carries that device's own key, of which the
+another login is told which account it is signed in to. While Tailscale gives no answer, its last one for that address
+counts, for an hour at most. Every call also carries that device's own key, of which the
 server keeps only a hash. The front door hands each request unchanged to the helper, so the helper's list of actions
 stays the only list of what may be done. A Mac's key runs the helper as a Mac; any other key runs it as a phone, which
 can't make pairing codes or rename the server. Any connected device, a phone too, lists the devices, removes one, and

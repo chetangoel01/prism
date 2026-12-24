@@ -11,10 +11,11 @@ and lets requests expire, uses each key and removes it, pairs with a code as bef
 through the front door's own ssh key still runs as a Mac, through a private sshd on a spare port with the
 authorized_keys line install-frontdoor.sh prints. A denied device and a removed key are told which device did it
 ("by": the calling device, by the front door's MEDIA_MANAGER_DEVICE or device=<id> over its ssh key, or the server
-itself), and only requests still waiting count toward the five. Then it does the same through the stand-in
-(frontdoor.py --stand-in), which the screen tests use. See failure-modes.md (243 to 255, 280). Last, the home network's
-door for TVs (--lan-port) on the stand-in: its own certificate, only a TV and a TV's actions, and streams read through
-it without Jellyfin's sign-in.
+itself), and only requests still waiting count toward the five. Whose device calls over the forward is what a made-up
+Tailscale says, also when that gives no answer. Then it does the same through the stand-in (frontdoor.py --stand-in),
+which the screen tests use. See failure-modes.md (243 to 255, 280, 733). Last, the home network's door for TVs
+(--lan-port) on the stand-in: its own certificate, only a TV and a TV's actions, and streams read through it without
+Jellyfin's sign-in.
 """
 import getpass
 import hashlib
@@ -101,6 +102,17 @@ def started(command, port, log=subprocess.DEVNULL, **environment):
     raise RuntimeError(f'{command[1]} did not start')
 
 
+# Tailscale's CLI for the made-up server: the owner's device, someone else's, one it doesn't know, and no answer.
+TAILSCALE = """#!/bin/sh
+case "$1 $2 $3" in
+  'whois --json 100.64.0.71') echo '{"UserProfile": {"LoginName": "owner@example.com"}}' ;;
+  'whois --json 100.64.0.72') echo '{"UserProfile": {"LoginName": "someone@example.com"}}' ;;
+  'whois --json 100.64.0.73') echo 'peer not found' >&2; exit 1 ;;
+  *) echo 'context deadline exceeded' >&2; exit 1 ;;
+esac
+"""
+
+
 class MadeUp:
     """A server in a temporary HOME: the helper and front door installed in its state folder, as install-helper.sh does."""
 
@@ -112,6 +124,9 @@ class MadeUp:
         # A docker that only notes that it was called: no check here should reach Docker.
         (self.home / 'docker').write_text(f'#!/bin/sh\necho "$*" >> {self.home / "docker-calls"}\nexit 1\n')
         os.chmod(self.home / 'docker', 0o755)
+        (self.home / 'bin').mkdir()
+        (self.home / 'bin/tailscale').write_text(TAILSCALE)
+        os.chmod(self.home / 'bin/tailscale', 0o755)
         # No VPN, so no qBittorrent and no docker call: the downloads list is empty.
         service = {'url': NOWHERE, 'key': 'made-up'}
         (self.state / 'settings.json').write_text(json.dumps({
@@ -131,7 +146,8 @@ class MadeUp:
         self.log = self.home / 'frontdoor.log'
         with open(self.log, 'ab') as log:
             self.door = started([PYTHON, str(self.state / 'frontdoor.py'), '--port', str(self.port), '--forwarded-port',
-                                 str(self.forwarded)], self.port, log=log, HOME=str(self.home))
+                                 str(self.forwarded)], self.port, log=log, HOME=str(self.home),
+                                PATH=f"{self.home / 'bin'}:{os.environ.get('PATH', '')}")
 
     def helper(self, request, caller=None, *arguments):
         """The helper as a Mac with its own ssh key calls it (no caller), or as the front door runs it."""
@@ -180,6 +196,95 @@ def joining_hello(server):
     check('A call without a key is still refused', server.ask('POST', '/call', {'action': 'joining'})[0] == 401)
     status, reply = ask(server.forwarded, 'GET', '/hello', address='192.0.2.1')
     check("The forwarded listener answers no request without serve's PROXY line", status == 0 or reply == {}, status)
+
+
+def from_tailnet(server, address):
+    """/hello, asked from this tailnet address over serve's forward, by a device that claims to be the owner's."""
+    with socket.create_connection(('127.0.0.1', server.forwarded), timeout=30) as device:
+        device.sendall(f'PROXY TCP4 {address} 100.64.0.1 50000 4172\r\nGET /hello HTTP/1.1\r\n'
+                       f'Tailscale-User-Login: {OWNER}\r\nConnection: close\r\n\r\n'.encode())
+        response = http.client.HTTPResponse(device)
+        response.begin()
+        return response.status, json_of(response.read())
+
+
+# login_of() on a clock of its own: each step is the seconds that pass and what Tailscale says then. It answers with the
+# login, "nobody's" or "no answer", and how long it let Tailscale take, if it asked. "beside" is what a second connection
+# gets while the first one asks, and whether at once; "together" what eight get that come together, and how often
+# Tailscale was asked for them.
+LOGINS = """
+import json, subprocess, sys, threading, time, types
+server, stand_in, steps = sys.argv[1:4]
+sys.argv = ['frontdoor.py', '--stand-in', stand_in, '--port', '1']
+sys.path.insert(0, server)
+import frontdoor as f
+clock, pause, waits, beside, found, together = 5000.0, 0, [], [], [], {}
+def whois(command, capture_output, timeout):
+    waits.append(timeout)
+    time.sleep(pause)
+    if timeout < 10:
+        began = time.monotonic()
+        beside.append([ask(command[-1]), time.monotonic() - began < 5])
+    if says == 'nothing':
+        raise subprocess.TimeoutExpired(command, timeout)
+    if says == 'unknown':
+        return types.SimpleNamespace(returncode=1, stdout=b'', stderr=b'peer not found')
+    known = json.dumps({'UserProfile': {'LoginName': says}}).encode()
+    return types.SimpleNamespace(returncode=0, stdout=known, stderr=b'Warning: a made-up one')
+def ask(address):
+    login = f.login_of(address)
+    return 'no answer' if login is f.UNSURE else "nobody's" if login is None else login
+f.time = types.SimpleNamespace(monotonic=lambda: clock)
+f.subprocess = types.SimpleNamespace(run=whois, TimeoutExpired=subprocess.TimeoutExpired)
+for seconds, says in json.loads(steps):
+    clock, waits = clock + seconds, []
+    found.append([ask('100.64.0.71'), *waits])
+pause = 0.3
+for address, says in ('100.64.0.75', 'nothing'), ('100.64.0.76', 'unknown'), ('100.64.0.77', 'someone@example.com'):
+    waits, said = [], []
+    threads = [threading.Thread(target=lambda: said.append(ask(address))) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    together[says] = [len(said), sorted(set(said)), len(waits)]
+print(json.dumps({'found': found, 'beside': beside, 'together': together}))
+"""
+
+
+def tailnet_logins(server):
+    """Whose device it is, over the forward, and what counts while Tailscale gives no answer (failure-modes.md, 733)."""
+    status, reply = from_tailnet(server, '100.64.0.71')
+    check("Over the forward, a device that Tailscale says is the owner's is let in", status == 200, reply)
+    status, reply = from_tailnet(server, '100.64.0.72')
+    check("Someone else's is refused, saying whose, though it claims to be the owner's", status == 403
+          and reply.get('message') == f'This device is signed in to Tailscale as someone@example.com, not {OWNER}.', reply)
+    status, reply = from_tailnet(server, '100.64.0.73')
+    check("One that Tailscale doesn't know is refused", status == 403
+          and reply.get('message') == f'This device isn’t signed in to Tailscale as {OWNER}.', reply)
+    status, reply = from_tailnet(server, '100.64.0.74')
+    check("One that Tailscale gives no answer for gets a 503 without words, and isn't told that it is someone else's",
+          status == 503 and reply == {'ok': False}, (status, reply))
+    steps = {'before Tailscale has said anything': (0, 'nothing', ['no answer', 10]), 'a moment later': (4, OWNER, ['no answer']),
+             'once it answers': (1, OWNER, [OWNER, 10]), 'for a minute': (59, 'nothing', [OWNER]),
+             'after it, with no answer': (2, 'nothing', [OWNER, 2]), 'for 15 seconds': (14, 'nothing', [OWNER]),
+             'at the next asking': (2, 'nothing', [OWNER, 2]), 'for most of an hour': (3515, 'nothing', [OWNER, 2]),
+             'an hour on': (9, 'nothing', ['no answer']), 'once it answers again': (6, OWNER, [OWNER, 10]),
+             "when the address is nobody's any more": (61, 'unknown', ["nobody's", 2]), 'just after that': (4, OWNER, ["nobody's"]),
+             'and then': (1, 'nothing', ['no answer', 10])}
+    # Its own folder, so that nothing of a stand-in's is left behind.
+    done = subprocess.run([PYTHON, '-c', LOGINS, str(ROOT / 'server'), str(ROOT / 'tests/fixture/stand-in.py'),
+                           json.dumps([step[:2] for step in steps.values()])], capture_output=True, text=True, timeout=120,
+                          env=plain_environment(MEDIA_MANAGER_HOME=str(SCRATCH), PYTHONDONTWRITEBYTECODE='1'))
+    said = json_of(done.stdout)
+    wrong = [(when, found) for (when, step), found in zip(steps.items(), said.get('found', [])) if found != step[2]]
+    check("Tailscale's last answer for an address counts for an hour while it gives no other, and is asked for anew",
+          len(said.get('found', [])) == len(steps) and not wrong, wrong or done.stderr[-300:])
+    check('While one connection asks, the others go on with what is known', said.get('beside') == [[OWNER, True]] * 4,
+          said.get('beside'))
+    check('With nothing known they wait for its answer, and Tailscale is asked once', said.get('together') == {
+        'nothing': [8, ['no answer'], 1], 'unknown': [8, ["nobody's"], 1],
+        'someone@example.com': [8, ['someone@example.com'], 1]}, said.get('together'))
 
 
 def its_log(server):
@@ -821,6 +926,7 @@ def joining():
     try:
         slow_lookup(server)
         joining_hello(server)
+        tailnet_logins(server)
         its_log(server)
         missing_parts(server)
         phone, phone_id = joining_phone(server)

@@ -38,7 +38,8 @@ streams read through this door so Jellyfin's sign-in stays on the server. Nothin
 on a private network.
 
 A reply over 1 KB goes gzipped to a device that accepts it. Tailscale's whois answer for an address is kept a minute,
-as a phone opens a connection for each call it makes at once. The front door also has the helper read ahead what the
+as a phone opens a connection for each call it makes at once, and up to an hour while Tailscale gives no other. With no
+answer now and none from the last hour, the reply is a 503. The front door also has the helper read ahead what the
 screens open with (helper.py --warm): everything every ten minutes, and the books and the downloads' pictures every
 minute while a device has opened a screen in the last five.
 
@@ -81,7 +82,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = 9     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 10     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
 TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
                                                            '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
@@ -233,24 +234,54 @@ def note_seen(id):
             os.replace(file.name, SEEN)
 
 
-LOGINS, LOGINS_LOCK = {}, threading.Lock()     # Tailscale's answer for each address, for a minute.
+UNSURE = object()     # Tailscale gave no answer, so whose device it is isn't known.
+
+
+class Login:
+    """What Tailscale last said of an address: the login (None for nobody's), until when that counts, and from when
+    Tailscale is asked again."""
+
+    def __init__(self):
+        self.login, self.until, self.again, self.lock = UNSURE, 0, 0, threading.Lock()
+
+    def known(self):
+        return self.login if time.monotonic() < self.until else UNSURE
+
+
+LOGINS, LOGINS_LOCK = {}, threading.Lock()     # A Login for each address.
 
 
 def login_of(address):
-    """The Tailscale login of the device at this tailnet address, from Tailscale itself, or None. Asked once a minute an
-    address at most: a phone opens a connection for each call it makes at once, and each asking takes a tenth of a second."""
+    """The Tailscale login of the device at this tailnet address, from Tailscale itself: None for an address it doesn't
+    know, UNSURE when it gives no answer, as on a server with far too much to do. A login holds for a minute, as a phone
+    opens a connection for each call it makes at once and each asking takes a tenth of a second, and for an hour while
+    Tailscale gives no answer, as an address stays its device's."""
     with LOGINS_LOCK:
-        known = LOGINS.get(address)
-        if known and time.monotonic() - known[1] < 60:
-            return known[0]
+        last = LOGINS.setdefault(address, Login())
+    # One connection asks. The ones beside it go on with what is known, or wait to hear it.
+    if not last.lock.acquire(timeout=15 if last.known() is UNSURE else 0):
+        return last.known()
     try:
-        done = subprocess.run([TAILSCALE, 'whois', '--json', address], capture_output=True, timeout=10)
-        login = json.loads(done.stdout)['UserProfile']['LoginName']
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        return None
-    with LOGINS_LOCK:
-        LOGINS[address] = (login, time.monotonic())
-    return login
+        known = last.known()
+        if time.monotonic() < last.again:
+            return known
+        try:
+            done = subprocess.run([TAILSCALE, 'whois', '--json', address], capture_output=True,
+                                  timeout=10 if known is UNSURE else 2)
+            found = {} if b'peer not found' in done.stderr else json.loads(done.stdout)
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            last.again = time.monotonic() + (5 if known is UNSURE else 15)
+            return last.known()
+        try:
+            login = found['UserProfile']['LoginName'] or None
+        except (KeyError, TypeError):
+            login = None
+        # Nobody's counts for the ones that waited to hear it, and whose it was is forgotten.
+        now = time.monotonic()
+        last.login, last.until, last.again = login, now + (3600 if login else 5), now + (60 if login else 5)
+        return login
+    finally:
+        last.lock.release()
 
 
 def helper_environment(kind='phone', peer='', device=''):
@@ -886,6 +917,12 @@ class Door(http.server.BaseHTTPRequestHandler):
         if STAND_IN:
             return True
         login, owner = self.login(), CONFIG['login']
+        if login is UNSURE:
+            # The apps take it as a server that doesn't answer, and ask again. It has no words: with some, an iPhone's
+            # download is refused and doesn't try again.
+            self.close_connection = True     # As refuse() does.
+            self.reply(503, b'{"ok": false}')
+            return False
         if login is None or not hmac.compare_digest(login.encode(), owner.encode()):
             self.refuse(403, f'This device is signed in to Tailscale as {login}, not {owner}.' if login else
                         f'This device isn’t signed in to Tailscale as {owner}.')

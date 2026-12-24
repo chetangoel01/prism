@@ -14,12 +14,14 @@ authorized_keys line install-frontdoor.sh prints. A denied device and a removed 
 itself), and only requests still waiting count toward the five. Then it does the same through the stand-in
 (frontdoor.py --stand-in), which the screen tests use. See failure-modes.md (243 to 255, 280).
 """
+import getpass
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -82,9 +84,8 @@ def ask(port, method, path, body=None, login=OWNER, key=None, address=None, time
         return 0, {}
 
 
-def started(command, port, **environment):
-    running = subprocess.Popen(command, env=plain_environment(**environment), stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
+def started(command, port, log=subprocess.DEVNULL, **environment):
+    running = subprocess.Popen(command, env=plain_environment(**environment), stdout=subprocess.DEVNULL, stderr=log)
     for _ in range(50):
         with socket.socket() as probe:
             if probe.connect_ex(('127.0.0.1', port)) == 0:
@@ -122,8 +123,10 @@ class MadeUp:
             'login': OWNER, 'address': 'https://media-server.example.ts.net', 'ipAddress': 'http://127.0.0.1:1',
             'name': 'Media Server', 'model': 'MacBook Pro'}))
         self.port, self.forwarded = free_port(), free_port()
-        self.door = started([PYTHON, str(self.state / 'frontdoor.py'), '--port', str(self.port), '--forwarded-port',
-                             str(self.forwarded)], self.port, HOME=str(self.home))
+        self.log = self.home / 'frontdoor.log'
+        with open(self.log, 'ab') as log:
+            self.door = started([PYTHON, str(self.state / 'frontdoor.py'), '--port', str(self.port), '--forwarded-port',
+                                 str(self.forwarded)], self.port, log=log, HOME=str(self.home))
 
     def helper(self, request, caller=None, *arguments):
         """The helper as a Mac with its own ssh key calls it (no caller), or as the front door runs it."""
@@ -160,6 +163,8 @@ def joining_hello(server):
     data = reply.get('data') or {}
     check("/hello answers the person's own login with the name, owner and version",
           status == 200 and data.get('name') == 'Media Server' and data.get('owner') == OWNER and data.get('version') == 1, reply)
+    check("/hello says which kinds of device may ask to connect, the Apple TV among them",
+          data.get('kinds') == ['iphone', 'ipad', 'mac', 'appletv', 'googletv'], data.get('kinds'))
     check("/hello's walls are empty when Radarr and Sonarr don't answer",
           data.get('posters') == [] and data.get('backdrops') == [], data)
     status, reply = server.ask('GET', '/hello', login='someone@example.com')
@@ -170,6 +175,32 @@ def joining_hello(server):
     check('A call without a key is still refused', server.ask('POST', '/call', {'action': 'joining'})[0] == 401)
     status, reply = ask(server.forwarded, 'GET', '/hello', address='192.0.2.1')
     check("The forwarded listener answers no request without serve's PROXY line", status == 0 or reply == {}, status)
+
+
+def its_log(server):
+    """Each line of its log has the time, and a device that hangs up is one line of it."""
+    def after(lines):
+        """The log's lines after these, once there are any."""
+        for _ in range(100):
+            if len(now := server.log.read_text().splitlines()) > len(lines):
+                break
+            time.sleep(0.1)
+        return now[len(lines):]
+    timed = r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d '
+    server.ask('GET', '/hello')
+    before = server.log.read_text().splitlines()
+    check('Each line of its log has the time, and what was asked', before and all(re.match(timed, line) for line in before)
+          and re.fullmatch(timed + 'GET /hello 200', before[-1]), before[-1:])
+    for name, asked, line in (('before its answer', f'GET /hello?secret=1 HTTP/1.1\r\nTailscale-User-Login: {OWNER}\r\n\r\n',
+                               'GET /hello 200, but the device had hung up'),
+                              ('while it asks', 'GET /hel', 'A device hung up.')):
+        with socket.create_connection(('127.0.0.1', server.port)) as device:
+            device.sendall(asked.encode())
+            time.sleep(0.05)     # Heard, and not answered yet.
+            device.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))     # Closing it cuts it off.
+        said = after(before)
+        check(f'A device that hangs up {name} is one line of it', len(said) == 1 and re.fullmatch(timed + re.escape(line), said[0]), said)
+        before += said
 
 
 def missing_parts(server):
@@ -238,6 +269,12 @@ def joining_refusals(server, phone):
     status, reply = server.ask('POST', '/join', {'name': 'x', 'kind': 'mac', 'publicKey': 'ssh-ed25519 AAAA'})
     check('A Mac asks with no ssh key: a key in the request is ignored', reply.get('ok') is True, reply.get('message'))
     server.helper({'action': 'deny', 'id': reply['data']['id']})
+    status, reply = server.ask('POST', '/join', {'name': 'Living Room', 'model': 'Apple TV', 'kind': 'appletv'})
+    check('An Apple TV can ask to connect', reply.get('ok') is True, reply.get('message'))
+    server.helper({'action': 'deny', 'id': (reply.get('data') or {}).get('id', '')})
+    status, reply = server.ask('POST', '/join', {'name': 'Den', 'model': 'Chromecast', 'kind': 'googletv'})
+    check('A Google TV can ask to connect', reply.get('ok') is True, reply.get('message'))
+    server.helper({'action': 'deny', 'id': (reply.get('data') or {}).get('id', '')})
     started_at = time.monotonic()
     reply = server.ask('GET', '/join/0badf00d')[1]
     check('An unknown request is answered at once, as expired',
@@ -327,12 +364,47 @@ def joining_code(server):
         env=plain_environment(HOME=str(server.home))).stdout)
     paired = server.ask('POST', '/pair', {'code': found and found.group(1), 'name': 'Old iPhone'})[1].get('data') or {}
     check('A code made with --pair still pairs a phone', server.call(paired.get('key', 'x'), 'joining')[1].get('ok') is True)
+    # A device that says what it is is listed as that; never as a Mac, which pairs over ssh.
+    kinds = {}
+    for name, kind in (('Living Room', 'appletv'), ('Den', 'googletv'), ('Not a Mac', 'mac')):
+        code = re.search(r'Pairing code: ([A-Z0-9-]{9})', subprocess.run(
+            [str(server.state / 'helper.py'), '--pair'], capture_output=True, text=True, timeout=30,
+            env=plain_environment(HOME=str(server.home))).stdout)
+        made = server.ask('POST', '/pair', {'code': code and code.group(1), 'name': name, 'kind': kind})[1].get('data') or {}
+        kinds[name] = (made.get('id'), made.get('key'))
+    rows = {d['id']: d for d in server.call(kinds['Living Room'][1] or 'x', 'devices')[1].get('data', {}).get('devices', [])}
+    check('A device paired with a code is listed as the kind it says',
+          rows.get(kinds['Living Room'][0], {}).get('kind') == 'appletv', rows.get(kinds['Living Room'][0]))
+    check('A Google TV paired with a code is listed as a Google TV',
+          rows.get(kinds['Den'][0], {}).get('kind') == 'googletv', rows.get(kinds['Den'][0]))
+    check('A code never pairs a Mac: it is listed as a phone',
+          rows.get(kinds['Not a Mac'][0], {}).get('kind') == 'iphone', rows.get(kinds['Not a Mac'][0]))
+    for id, _ in kinds.values():
+        server.helper({'action': 'unpair', 'id': id or ''})
     listed = server.helper({'action': 'phones'})['data']['phones']
     check('phones still lists each as id, name and added', listed and all(set(p) == {'id', 'name', 'added'} for p in listed), listed)
     check('unpair still removes a phone', server.helper({'action': 'unpair', 'id': paired.get('id', '')}).get('ok') is True
           and server.call(paired.get('key', 'x'), 'joining')[0] == 401)
     made = server.helper({'action': 'pairingCode'})
     check('A Mac with its own ssh key can still make a code', made.get('ok') is True, made.get('message'))
+
+
+def joining_unreadable(server):
+    """phones.json or joining.json is there and can't be read: the request is refused and the file left as it is, where
+    taking it for empty would save an empty list over every device's key (failure-modes.md, 647)."""
+    asks = {'phones.json': lambda: server.ask('POST', '/pair', {'code': 'AAAA-BBBB', 'name': 'Late iPhone'}),
+            'joining.json': lambda: server.join(name='Late iPhone', address='100.64.0.29')}
+    for name, request in asks.items():
+        file = server.state / name
+        good = file.read_bytes()
+        file.write_bytes(b'not the list')
+        try:
+            status, reply = request()
+            check(f'With {name} unreadable, a request that would change it is refused and it is left as it is',
+                  reply.get('ok') is False and 'can’t read' in (reply.get('message') or '') and file.read_bytes() == b'not the list',
+                  f"{status} {reply.get('message')}")
+        finally:
+            file.write_bytes(good)
 
 
 def joining_over_ssh(server):
@@ -355,7 +427,7 @@ def joining_over_ssh(server):
     try:
         command = ['/usr/bin/ssh', '-F', 'none', '-T', '-p', str(port), '-i', str(folder / 'frontdoor-key'), '-o', 'BatchMode=yes',
                    '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes', '-o', f'UserKnownHostsFile={folder / "known"}',
-                   f'{os.environ.get("USER")}@127.0.0.1']
+                   f'{getpass.getuser()}@127.0.0.1']
 
         def over(*asked, request=b'{"action": "pairingCode"}'):
             done = subprocess.run(command + list(asked), input=request, capture_output=True, timeout=30)
@@ -452,6 +524,7 @@ def joining():
     try:
         slow_lookup(server)
         joining_hello(server)
+        its_log(server)
         missing_parts(server)
         phone, phone_id = joining_phone(server)
         joining_refusals(server, phone)
@@ -459,6 +532,7 @@ def joining():
         joining_answers(server)
         joining_removing(server, phone, phone_id, mac, mac_id)
         joining_code(server)
+        joining_unreadable(server)
         joining_over_ssh(server)
     finally:
         server.stop()

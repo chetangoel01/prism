@@ -1,0 +1,130 @@
+import SwiftUI
+
+/// Prism on the Apple TV: the library from the server, played in Apple's own player. It connects as the iPhone does,
+/// by asking the server and being allowed on a device already connected, and then talks to the same front door with
+/// its own key. Built from the iPhone app's helper, store and player (ios/MediaManager), with screens of its own for the
+/// remote.
+@main
+struct PrismTVApp: App {
+    @State private var connection = Connection.shared
+    @Environment(\.scenePhase) private var phase
+
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                if connection.pairing == nil {
+                    ConnectFlow()
+                } else {
+                    TVTabs()
+                }
+            }
+            .onChange(of: phase, initial: true) {
+                if phase == .background { Player.shared.wentToBackground() }
+                if phase == .active {
+                    Task { await Reach.shared.check() }
+                    if connection.pairing != nil {
+                        Screens.shared.begin(unlessWithin: 600)     // Back after a while: every screen at once.
+                        Task { await Preferences.shared.load() }
+                    }
+                }
+            }
+            .animation(.smooth, value: connection.pairing == nil)
+        }
+    }
+}
+
+/// Whether this TV is connected, and to which server Connect asks when it isn't. As the iPhone's Connection.
+@Observable final class Connection {
+    static let shared = Connection()
+
+    nonisolated struct Last: Codable {
+        let server: URL
+        let name: String
+    }
+
+    private(set) var pairing = Helper.pairing
+    /// The server Connect shows: typed, or the last one, as a preview's "connect:" names.
+    var server = Preview.word("connect").flatMap(Connection.serverAddress) ?? Connection.last?.server
+    /// Why this TV isn't connected any more, said quietly on Connect.
+    var notice: String?
+
+    nonisolated static var last: Last? {
+        get { UserDefaults.standard.data(forKey: "lastServer").flatMap { try? JSONDecoder().decode(Last.self, from: $0) } }
+        set { UserDefaults.standard.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "lastServer") }
+    }
+
+    func name(of server: URL) -> String? { Self.last?.server == server ? Self.last?.name : nil }
+
+    func paired(welcome: Bool = false) {
+        pairing = Helper.pairing
+        notice = nil
+    }
+
+    /// The person disconnected this TV, or it was removed on another device.
+    func forget() {
+        if let pairing { Self.last = Last(server: pairing.server, name: Helper.serverName) }
+        server = pairing?.server ?? server
+        VideoController.close()
+        Helper.keep(nil)
+        pairing = nil
+        Remembered.forgetAll()
+    }
+
+    /// The server refused this TV's key: another device removed it (`by`, when the server knows).
+    func removed(by: String? = nil) {
+        guard pairing != nil else { return }
+        notice = by.map { "\($0) removed this \(Helper.device)." } ?? "This \(Helper.device) was removed from \(Helper.serverName)."
+        forget()
+    }
+
+    /// "192.0.2.10:4172" as http://192.0.2.10:4172, the server's tailnet address in plain http that WireGuard already
+    /// encrypts, or "server.example.ts.net" as https. A preview names 127.0.0.1. As the iPhone's.
+    nonisolated static func serverAddress(_ text: String) -> URL? {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        guard var parts = URLComponents(string: text.contains("://") ? text : "//" + text), let host = parts.host?.lowercased()
+        else { return nil }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false), octets = labels.compactMap { UInt8($0) }
+        let isTailnet = labels.count == 4 && octets.count == 4 && octets[0] == 100 && (64 ... 127).contains(octets[1]) && parts.port != nil
+        let scheme = host.hasSuffix(".ts.net") ? "https" : isTailnet || host == "127.0.0.1" ? "http" : nil
+        guard let scheme, parts.scheme == nil || parts.scheme == scheme else { return nil }
+        parts.scheme = scheme
+        return parts.url
+    }
+}
+
+/// The TV's tabs, in the system's own tab bar at the top, as Apple's TV app has them.
+struct TVTabs: View {
+    enum Section: String { case home, movies, shows, search, settings }
+
+    @State private var store = Store.shared
+    @State private var section = Section(rawValue: Preview.word("tab") ?? "") ?? .home
+
+    init() {
+        // Every screen's answers in one reply, asked for before the screens' own calls, which wait for it.
+        Screens.shared.begin(unlessWithin: 600)
+    }
+
+    var body: some View {
+        TabView(selection: $section) {
+            Tab("Home", systemImage: "house", value: .home) { HomeScreen() }
+            Tab("Movies", systemImage: "film", value: .movies) { LibraryGrid(kind: .movies) }
+            Tab("TV Shows", systemImage: "tv", value: .shows) { LibraryGrid(kind: .shows) }
+            Tab(value: .search, role: .search) { SearchScreen() }
+            Tab("Settings", systemImage: "gearshape", value: .settings) { SettingsScreen() }
+        }
+        .environment(store)
+        .task { await store.refreshEverything() }
+        .task {
+            // Preferences come from the server, so Skip Intros and the rest are as on the other devices.
+            await Preferences.shared.load()
+        }
+        .alert("Couldn’t Play", isPresented: Binding(get: { Player.shared.unstarted != nil }, set: { if !$0 { Player.shared.unstarted = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(Player.shared.unstarted ?? "")
+        }
+        .alert(store.alert ?? "", isPresented: Binding(get: { store.alert != nil }, set: { if !$0 { store.alert = nil } })) {
+            Button("OK") {}
+        }
+    }
+}

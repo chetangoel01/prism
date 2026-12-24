@@ -4,8 +4,8 @@ import Foundation
 // Player.swift, Delete.swift). Copied for the alpha; they move to a file both apps compile once the Mac's player work
 // has landed. Keep them in step with those until then.
 
-/// The helper's `library` reply: what Radarr and Sonarr have files for. A list is empty when its app did not
-/// answer, and `errors` names that app.
+/// The helper's `library` reply: what Radarr and Sonarr have files for. `errors` names each app that did not answer, or
+/// Jellyfin; its part is then as the helper last read it. A list is nil only when it never was.
 nonisolated struct Library: Codable {
     struct Movie: Codable, Identifiable, Hashable {
         struct Video: Codable, Hashable { let resolution, range, codec: String }
@@ -27,6 +27,11 @@ nonisolated struct Library: Codable {
         let viewing: Viewing?
         /// What a download of it can be; empty when Jellyfin hasn't added it.
         let choices: [DownloadChoice]
+        /// False while Jellyfin, which plays it, is still adding its file, in the first minutes after it downloaded. Nil
+        /// from a helper older than Dec 23.
+        var ready: Bool?
+        /// Taken off Continue Watching and not played since. Nil from a helper older than Dec 23.
+        var left: Bool?
     }
     struct Show: Codable, Identifiable, Hashable {
         /// Episodes that have aired or are in the library. Season 0, the specials, only lists what is there.
@@ -84,9 +89,7 @@ nonisolated struct BookLibrary: Codable {
                 return min(resumeAt / duration, 0.99).formatted(.percent.precision(.fractionLength(0)))
             }
             /// "12 hr 5 min left".
-            var left: String {
-                Duration.seconds(max(duration - (resumeAt ?? 0), 60)).formatted(.units(allowed: [.hours, .minutes], width: .narrow)) + " left"
-            }
+            var left: String { timeLeft(duration - (resumeAt ?? 0)) }
         }
         let id, title, subtitle: String
         let authors: [String]
@@ -98,6 +101,10 @@ nonisolated struct BookLibrary: Codable {
 
         var author: String { authors.joined(separator: ", ") }
         var formats: Set<BookFormat> { Set([ebook == nil ? nil : .ebook, audiobook == nil ? nil : .audiobook].compactMap(\.self)) }
+        /// Whether typed words narrow the library to it: by its title, its author or its series.
+        func matches(_ words: String) -> Bool {
+            words.isEmpty || [title, author, series].contains { $0.localizedStandardContains(words) }
+        }
         /// "Sherlock Holmes 2 · 1890", the series and volume, then the year.
         var about: String {
             [[series, volume].filter { !$0.isEmpty }.joined(separator: " "), year].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -180,7 +187,7 @@ nonisolated struct BookAbout: Decodable {
         case .ready: "Ready"
         case .aligning: "Matching the audiobook to the text"
         case .failed: "The audiobook couldn’t be matched to the text"
-        case .idle: "Not matched yet: Read, then Listen Along, matches it"
+        case .idle: "Open the book and choose Listen Along to match it"
         case .unavailable: "Needs an English audiobook in one file"
         }
     }
@@ -280,6 +287,8 @@ nonisolated struct Playable: Hashable {
 nonisolated struct Viewing: Codable, Hashable {
     let position: Double
     let played: Bool
+    /// When it was last played. Nil when it never was, and from a helper older than Dec 23.
+    var last: Double?
 }
 
 /// The helper's `episodes` reply: what Jellyfin has of one show, in order, and the one to play next.
@@ -300,6 +309,10 @@ nonisolated struct Episodes: Codable {
     let next: String?
     /// Jellyfin's ID for the show, under which its audio language is remembered.
     let show: String?
+    /// When one of them was last played, and whether the show was taken off Continue Watching and not played since. Nil
+    /// from a helper older than Dec 23.
+    var last: Double?
+    var left: Bool?
 }
 
 /// Something that can be deleted for good: its files, its downloads and its request.

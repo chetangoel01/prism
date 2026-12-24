@@ -39,7 +39,7 @@ struct MediaManagerApp: App {
                 Button("Refresh") { Task { await store.refreshEverything() } }.keyboardShortcut("r")
                 Divider()
                 ForEach(Array(store.sections.enumerated()), id: \.element) { index, item in
-                    Button(item.rawValue) { store.section = item }
+                    Button(item.rawValue) { store.show(item) }
                         .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
                 }
                 Divider()
@@ -197,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Opened at login: it starts in the menu bar, without its window. The window exists only after this returns.
         DispatchQueue.main.async {
             for window in NSApp.windows where window.canBecomeMain { window.close() }
+            Dock.update()     // Nothing in the window had appeared, to say so as it closes: its icon stayed in the Dock.
         }
     }
 }
@@ -244,7 +245,7 @@ enum PageGestures {
         guard isDeciding, event.phase == .changed, event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 else { return false }
         isDeciding = false
         let back = event.scrollingDeltaX > 0     // Fingers to the right, as Safari goes back.
-        guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY), back ? !store.pages.isEmpty : !store.ahead.isEmpty,
+        guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY), back ? store.canGoBack : store.canGoForward,
               !canScroll(at: event.locationInWindow, in: window, back: back) else { return false }
         var isDone = false
         event.trackSwipeEvent(options: [.lockDirection, .clampGestureAmount], dampenAmountThresholdMin: back ? 0 : -1,
@@ -351,7 +352,9 @@ private struct Chrome: ViewModifier {
             .onPreferenceChange(Find.Key.self) { find = $0 }
             .onChange(of: find, initial: true) {
                 store.find = find
-                if store.isSearching { store.isSearching = false }     // Another screen's search starts shut.
+                // Another screen's search starts shut, but for one with words in it.
+                let hasWords = find?.text.wrappedValue.isEmpty == false
+                if store.isSearching != hasWords { store.isSearching = hasWords }
             }
     }
 }
@@ -372,7 +375,7 @@ struct ContentView: View {
     private static var offeredSetup = false
     /// ⌘F, while the screen on show has a search.
     private var find: (() -> Void)? {
-        guard store.find != nil else { return nil }
+        guard store.find != nil, !store.isAway else { return nil }
         return { store.pressFind() }
     }
 
@@ -386,9 +389,10 @@ struct ContentView: View {
                 main
             }
         }
+        .animation(Motion.layout, value: connection.isNeeded)
         .containerBackground(Look.pageColor, for: .window)
         .frame(minWidth: Look.minWidth, minHeight: Look.minHeight)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { MainWindow.shared.fit($0) }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { MainWindow.shared.fit($0) }
         .task { Preview.windowAppeared() }
         .task {
             // A setup run going on, or one that didn't finish, opens its window at launch.
@@ -435,6 +439,7 @@ struct ContentView: View {
             NSApp.setActivationPolicy(.regular)
             NSApp.activate()
             store.alert = nil     // A change that failed while no window was open is not news by now.
+            store.open = openWindow
         }
         .onDisappear { Dock.update() }
         // A download that didn't finish says why, wherever the person is.
@@ -444,18 +449,21 @@ struct ContentView: View {
                 Downloaded.shared.failure = nil
             }
         }
-        .alert("Not Done", isPresented: Binding(get: { store.alert != nil }, set: { if !$0 { store.alert = nil } }),
+        .asksToRemove(Bindable(Downloaded.shared).removing)
+        .alert("Couldn’t Do That", isPresented: Binding(get: { store.alert != nil }, set: { if !$0 { store.alert = nil } }),
                presenting: store.alert) { _ in } message: { Text($0) }
+        .alert("Can’t Read Downloads", isPresented: Bindable(Downloaded.shared).isSayingUnreadable) {} message: { Text(Downloaded.unreadable) }
         // A Play the server refused before the player window opened says why here, where it was pressed.
-        .alert("Didn’t Play", isPresented: Binding(get: { Player.shared.unstarted != nil }, set: { if !$0 { Player.shared.unstarted = nil } }),
+        .alert("Couldn’t Play This", isPresented: Binding(get: { Player.shared.unstarted != nil }, set: { if !$0 { Player.shared.unstarted = nil } }),
                presenting: Player.shared.unstarted) { _ in } message: { Text($0) }
     }
 
-    /// The tabs and their screens, once this Mac has reached a server.
+    /// The tabs and their screens, once this Mac has reached a server. While it can't be reached, the offline page is
+    /// over them, on the same stack, so the screen and the pages on it are as they were left once it answers.
     @ViewBuilder private var main: some View {
         @Bindable var store = store
         let shown = store.section ?? .home
-        NavigationStack(path: $store.pages) {
+        NavigationStack(path: $store.stack) {
             ScreenStack {
                 ForEach(Section.allCases.filter { kept.contains($0) || $0 == shown }) { item in
                     screen(item)
@@ -482,21 +490,28 @@ struct ContentView: View {
             .modifier(Chrome())
             .navigationDestination(for: TitleLink.self) { TitlePage(page: $0).arrivesAsPage() }
             .navigationDestination(for: BookLink.self) { BookTitlePage(id: $0.id).arrivesAsPage() }
+            .navigationDestination(for: OfflinePlace.self) { _ in OfflinePage().arrivesAsPage() }
+            .navigationDestination(for: OfflineShow.self) { OfflineShowPage(name: $0.name).arrivesAsPage() }
             // A page pushed over the screen says its own.
-            .toolbarBackgroundVisibility(store.heroesUnderToolbar.contains(shown) ? .hidden : .automatic, for: .windowToolbar)
+            .modifier(ToolbarOverPictures(shown: shown))
         }
         // Outside the stack, so the tabs stay on a pushed page. Every item sits on the toolbar's own glass, search and
-        // the server's capsule apart, with the system's space between them.
+        // the server's capsule apart, with the system's space between them. Out of reach, the server's state takes the
+        // tabs' place.
         .toolbar {
-            ToolbarItem(placement: .principal) { TabBar() }
-            ToolbarItem(placement: .primaryAction) { SearchButton() }
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-            ToolbarItem(placement: .primaryAction) { ServerCapsule() }
+            if store.isAway {
+                ToolbarItem(placement: .principal) { OfflineStatus() }
+            } else {
+                ToolbarItem(placement: .principal) { TabBar() }
+                ToolbarItem(placement: .primaryAction) { SearchButton() }
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) { ServerCapsule() }
+            }
         }
         .toolbar(removing: .title)
         .focusedSceneValue(\.find, find)
-        .focusedSceneValue(\.pushed, !store.pages.isEmpty)
-        .focusedSceneValue(\.ahead, !store.ahead.isEmpty)
+        .focusedSceneValue(\.pushed, store.canGoBack)
+        .focusedSceneValue(\.ahead, store.canGoForward)
         .onAppear { PageGestures.start(store) }
     }
 
@@ -556,7 +571,7 @@ enum Check {
     static func pictures() async {
         let ids = (try? JSONDecoder().decode([String].self, from: FileHandle.standardInput.readDataToEndOfFile())) ?? []
         for id in ids { await Pictures.shared.load(id) }
-        let result = ["loaded": ids.filter { Pictures.shared.images[$0] != nil },
+        let result = ["loaded": ids.filter { Pictures.shared[$0] != nil },
                       "addresses": ids.compactMap { Pictures.url($0)?.absoluteString }]
         print(String(decoding: (try? JSONEncoder().encode(result)) ?? Data(), as: UTF8.self))
     }

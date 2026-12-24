@@ -3,7 +3,6 @@ import SwiftUI
 // Discover on the iPad, as the Mac's: trending titles one at a time on a picture under the bars, what the person has
 // asked for on one compact row, Trending with the top lists and Explore beside its name, the other rows, then the
 // Browse cards. A title opens its page on the tab's own stack, to ask for it. The search tab searches Discover too.
-// Offline, only what it needs.
 
 struct PadDiscover: View {
     @Environment(Store.self) private var store
@@ -11,27 +10,24 @@ struct PadDiscover: View {
     @State private var path = NavigationPath()
     @State private var position = ScrollPosition()
     @State private var discovery: Discovery?
+    /// The rows couldn't be read: what can be, shows without them.
+    @State private var rowsFailed = false
     @State private var browsed = Date.distantPast
     @State private var requests = RequestStore.shared
-    @State private var quick = QuickRequests.shared
-    @State private var deleting: Deletable?
     @State private var isScrolling = false
     @State private var browseWidth: CGFloat = 0
+    /// Nothing shows until the rows come, or can't: Your Requests alone would move down as the picture came above it.
+    private var isReading: Bool { discovery == nil && !rowsFailed }
 
     var body: some View {
-        let isOnline = Reach.shared.isOnline
-        let featured = isOnline ? discovery?.featured ?? [] : []
+        let featured = discovery?.featured ?? []
         NavigationStack(path: $path) {
             PadHeroPage(hasHero: !featured.isEmpty, below: 392, position: $position, scrolling: { isScrolling = $0 }) { height in
-                if !featured.isEmpty { PadFeatured(titles: featured, height: height, isScrolling: isScrolling, open: open) }
-                if !isOnline {
-                    // The placeholder says what it needs.
-                } else if let problem = requests.failure, requests.list != nil {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.multicolor)
-                        .padding(.horizontal, PadLook.page)
+                if !featured.isEmpty { PadFeatured(titles: featured, height: height, isScrolling: isScrolling) }
+                if !isReading, let problem = store.withoutDocker ?? (requests.list != nil ? requests.failure : nil) {
+                    Outcome(problem).padding(.horizontal, PadLook.page)
                 }
-                if isOnline, requests.list != nil || discovery != nil {
+                if !isReading, requests.list != nil || discovery != nil {
                     yourRequests
                     if let discovery {
                         trending(discovery).id("trending")
@@ -48,43 +44,39 @@ struct PadDiscover: View {
                 }
             }
             .overlay { placeholder }
-            .overlay(alignment: .bottom) { QuickRequestBar() }
             .refreshable {
                 await Screens.shared.load(["discover"], fresh: true)
-                async let rows: Void = readRows(again: true)
-                await requests.load()
-                await rows
+                await readAgain()
             }
             // Read again each time Discover comes back on show, so a request sent or deleted on a page shows.
             .task { await requests.load() }
             .task { await readRows() }
             // What is on the person's services, left out or put back (Settings' Discover): the helper leaves it out.
             .onChange(of: Preferences.shared.hidden) { Task { await readRows(again: true) } }
-            .onChange(of: quick.sent) { Task { await requests.load() } }
             .task { if genres.isEmpty, let found: Genres = try? await Helper.call("genres") { genres = Genre.all(found) } }
             .onChange(of: requests.active.map(\.id)) { _, ids in
                 // tests/phone-screens.py: "select:2" opens the second request's page.
                 if path.isEmpty, let n = Preview.number("select"), ids.indices.contains(n - 1) { open(requests.active[n - 1]) }
             }
-            .deletes($deleting)
             .serverItem()
             .libraryDestinations()
             .navigationDestination(for: ExploreChoice.self) { PadExplore(choice: $0, services: discovery?.services ?? []).serverItem() }
             .navigationDestination(for: ChartSummary.self) { PadChart(summary: $0).serverItem() }
+            // From the phone's Discover, which searches here too (`Places`).
+            .navigationDestination(for: PersonSummary.self) { PadPerson(person: $0).serverItem() }
         }
-        .environment(\.openTitle) { path.append($0) }
+        .opensTitles(on: $path)
         .pageHistory($path)
     }
 
     /// Something deliberate whenever there are no posters to show.
     @ViewBuilder private var placeholder: some View {
-        if !Reach.shared.isOnline {
-            EmptyScreen(title: "Discover Needs \(Helper.serverName)", symbol: "sparkle.magnifyingglass",
-                        message: "Search and requests come back when \(Helper.serverName) can be reached.")
+        if isReading {
+            ProgressView()
         } else if requests.list == nil, discovery == nil {
             if let failure = requests.failure {
                 EmptyScreen(title: store.server.title, symbol: "wifi.exclamationmark", message: failure,
-                            action: ("Try Again", { Task { await requests.load() } }))
+                            action: ("Try Again", { Task { await readAgain() } }))
             } else {
                 ProgressView()
             }
@@ -101,23 +93,20 @@ struct PadDiscover: View {
                 Shelf(spacing: 24, margin: PadLook.page) {
                     ForEach(active) { item in
                         let status = item.looking.isEmpty ? item.status ?? "" : "Looking for a copy"
+                        let deletable = item.type == "movie" ? item.tmdbId.map { Deletable.movie(tmdb: $0) }
+                            : item.tvdbId.map { Deletable.show(tvdb: $0) }
                         Button { open(item) } label: {
                             PadRequestRow(picture: item.picture, symbol: item.symbol, title: item.title, status: status,
                                           problem: mark(status) == "nosign")
                         }
                         .buttonStyle(Pressable())
-                        .contextMenu {
-                            if let deletable = item.type == "movie" ? item.tmdbId.map({ Deletable.movie(tmdb: $0) })
-                                                                    : item.tvdbId.map({ Deletable.show(tvdb: $0) }) {
-                                Button("Delete…", systemImage: "trash", role: .destructive) { deleting = deletable }
-                            }
-                        }
+                        .contextMenu(deleting: deletable) {}
                     }
                     ForEach(upgrades) { job in
                         Button {
                             if let tmdb = job.tmdbId {
-                                open(SearchResults.Title(id: tmdb, type: "movie", title: job.title, year: "", summary: "", status: 5,
-                                                         picture: job.picture))
+                                path.append(SearchResults.Title(id: tmdb, type: "movie", title: job.title, year: "", summary: "", status: 5,
+                                                                picture: job.picture))
                             }
                         } label: {
                             PadRequestRow(picture: job.picture, symbol: job.symbol, title: job.title, status: "Waiting for a 4K copy")
@@ -145,7 +134,7 @@ struct PadDiscover: View {
                     }
                 }
                 Shelf(spacing: 18, margin: PadLook.page) {
-                    ForEach(discovery.trending, id: \.self) { DiscoverTile(title: $0, choose: open).frame(width: PadLook.poster) }
+                    ForEach(discovery.trending, id: \.self) { DiscoverTile(title: $0).frame(width: PadLook.poster) }
                 }
             }
         }
@@ -161,7 +150,7 @@ struct PadDiscover: View {
                 }
                 Shelf(spacing: 18, margin: PadLook.page) {
                     ForEach(titles, id: \.self) { item in
-                        DiscoverTile(title: item, note: dated ? item.coming : nil, wide: wide, choose: open)
+                        DiscoverTile(title: item, note: dated ? item.coming : nil, wide: wide)
                             .frame(width: wide ? PadLook.wide : PadLook.poster)
                     }
                 }
@@ -216,22 +205,27 @@ struct PadDiscover: View {
         .padding(.horizontal, PadLook.page)
     }
 
-    /// A title's page; one in the library opens its library page.
-    private func open(_ title: SearchResults.Title) { path.append(title) }
-
-    /// A request's page. One the selector couldn't name has no TMDB number, and no page.
+    /// A request's page. One the selector couldn't name has none.
     private func open(_ item: ActiveRequest) {
-        guard let tmdb = item.tmdbId else { return }
-        open(SearchResults.Title(id: tmdb, type: item.type, title: item.title, year: item.year, summary: "",
-                                 status: item.status == "Partly in your library" ? 4 : 2, picture: item.picture))
+        if let title = item.listed { path.append(TitleToAsk(title: title)) }
+    }
+
+    private func readAgain() async {
+        async let rows: Void = readRows(again: true)
+        await requests.load()
+        await rows
     }
 
     /// Discover's rows: read again when pulled, or once they are a quarter of an hour old.
     private func readRows(again: Bool = false) async {
-        guard again || discovery == nil || browsed.timeIntervalSinceNow < -900,
-              let found: Discovery = try? await Helper.call("browse", timeout: 60) else { return }
+        guard again || discovery == nil || browsed.timeIntervalSinceNow < -900 else { return }
+        guard let found: Discovery = try? await Helper.call("browse", timeout: 60) else {
+            if discovery == nil, !Task.isCancelled { rowsFailed = true }
+            return
+        }
+        rowsFailed = false
         let first = discovery == nil
-        if first { found.preview(choose: open) }
+        if first { found.preview { path.append($0) } }
         (discovery, browsed) = (found, .now)
         // tests/phone-screens.py: "explore:top" opens Explore on Top Rated, "chart:imdb" a top list.
         if first, let order = Preview.word("explore") {
@@ -246,20 +240,19 @@ struct PadDiscover: View {
     }
 }
 
-/// Trending titles on the picture at the top, one at a time, cross-fading every nine seconds unless the person is
-/// scrolling, has the pointer on it or has Reduce Motion on: the name, facts, scores and first sentence, then Request
-/// and the trailer. The name opens the title's page; a dot shows that one.
+/// Trending titles on the picture at the top, one at a time, cross-fading every nine seconds: the name, facts, scores and
+/// first sentence, then Request and the trailer. The name opens the title's page; a dot shows that one.
 private struct PadFeatured: View {
     let titles: [SearchResults.Title]
     let height: CGFloat
     let isScrolling: Bool
-    let open: (SearchResults.Title) -> Void
     @State private var index = 0
     @State private var isHovered = false
     @State private var abouts = Abouts.shared
     @State private var requests = QuickRequests.shared
+    @Environment(\.openTitle) private var open
+    @Environment(\.requestTitle) private var requestTitle
     @Environment(\.openURL) private var openURL
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let title = titles[index % titles.count]
@@ -270,6 +263,7 @@ private struct PadFeatured: View {
                 .textCase(.uppercase)
                 .tracking(1.2)
                 .foregroundStyle(.white.opacity(0.7))
+                .readableOnPicture()
             // No logo to make room for: the server has them only for the library's movies.
             Button { open(title) } label: { HeroMark(logo: nil, asking: false, title: title.title, width: 360) }
                 .buttonStyle(.plain)
@@ -286,11 +280,14 @@ private struct PadFeatured: View {
         }
         .id(title.id)
         .transition(.opacity)
-        // Level with the buttons.
-        .overlay(alignment: .bottomTrailing) { dots.padding(.trailing, PadLook.page).padding(.bottom, 48 + 15) }
+        .overlay(alignment: .bottomTrailing) { PadDots(count: titles.count, index: $index) }
         .onHover { isHovered = $0 }
-        .task(id: title.id) { await abouts.load(title.type, title.id) }
-        .task(id: titles.map(\.id)) { await turn() }
+        .turns($index, among: titles.count, isHeld: isHovered || isScrolling)
+        .task(id: title.id) {
+            await abouts.load(title.type, title.id)
+            // The next one at its largest, so it is sharp a moment after the picture turns to it.
+            if let next = titles[(index + 1) % titles.count].backdrop { await Pictures.shared.prefetch("largest:" + next) }
+        }
     }
 
     /// Request, or where it stands once it can't be asked for; the trailer beside it.
@@ -299,7 +296,7 @@ private struct PadFeatured: View {
             if requests.isAsked(title) || !title.canAsk {
                 PadStatus(state: requests.isAsked(title) ? "Requested" : title.note)
             } else {
-                Button { if title.type == "movie" { requests.request(title) } else { open(title) } } label: {
+                Button { if title.type == "movie" { requests.request(title) } else { requestTitle(title, nil) } } label: {
                     Label(title.type == "movie" ? "Request" : "Request Seasons", systemImage: "plus")
                 }
                 .buttonStyle(PadPrimaryButton())
@@ -308,26 +305,6 @@ private struct PadFeatured: View {
                 Button { openURL(trailer) } label: { Image(systemName: "play.fill") }
                     .buttonStyle(PadRoundButton())
                     .accessibilityLabel("Trailer")
-            }
-        }
-    }
-
-    /// Where the carousel is, in the system's page control.
-    private var dots: some View {
-        PageDots(count: titles.count, page: Binding(get: { index % titles.count }, set: { page in
-            withAnimation(.easeInOut(duration: 0.5)) { index = page }
-        }))
-        .fixedSize()
-    }
-
-    private func turn() async {
-        // tests/phone-screens.py photographs the first.
-        guard titles.count > 1, Preview.word("tab") == nil else { return }
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(9))
-            if Task.isCancelled { return }
-            if !isHovered, !isScrolling, !reduceMotion {
-                withAnimation(.easeInOut(duration: 0.8)) { index = (index + 1) % titles.count }
             }
         }
     }
@@ -346,7 +323,7 @@ private struct PadRequestRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(status).font(.subheadline).lineLimit(1)
-                    .foregroundStyle(problem ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(problem ? AnyShapeStyle(Color.amber) : AnyShapeStyle(.secondary))
             }
             Spacer(minLength: 0)
         }
@@ -364,38 +341,26 @@ private struct PadRequestRow: View {
 struct PadRequestPage: View {
     let title: SearchResults.Title
     @Environment(\.openURL) private var openURL
-    @State private var details: TitleDetails?
-    @State private var seasons: Set<Int> = []
-    /// What Seerr said to the request, or why the title couldn't be read.
-    @State private var result: String?
-    @State private var isSending = false
+    @Environment(\.openTitle) private var openTitle
+    @Environment(Store.self) private var store
+    @State private var asking: Asking
     @State private var deleting: Deletable?
+    @State private var choosing: CopyChoice?
     @State private var abouts = Abouts.shared
     @State private var requests = RequestStore.shared
     @State private var position = ScrollPosition()
     @Environment(\.dismiss) private var dismiss
 
-    /// Opens with the request state and seasons the server read ahead, when Discover's answers brought them; `read`
-    /// asks for them again as it opens.
-    init(title: SearchResults.Title) {
+    /// `season` starts ticked alone, when the page was opened to ask for that one.
+    init(title: SearchResults.Title, season: Int? = nil) {
         self.title = title
-        let kept: TitleDetails? = Screens.shared.peek("title", ["type": title.type, "id": title.id])
-        _details = State(initialValue: kept)
-        _seasons = State(initialValue: kept.map { Preferences.startingSeasons($0.requestable) } ?? [])
+        _asking = State(initialValue: Asking(title, season: season))
     }
 
     private var about: TitleAbout? { abouts[title.type, title.id] }
+    private var details: TitleDetails? { asking.details }
     /// Its request, while it is asked for and not all in the library.
     private var request: ActiveRequest? { requests.active.first { $0.type == title.type && $0.tmdbId == title.id } }
-    private var requestable: Set<Int> { details?.requestable ?? [] }
-    private var canSend: Bool { details?.canRequest == true && !isSending && (title.type == "movie" || !seasons.isEmpty) }
-
-    /// "Requested" or "In your library", once there is nothing to ask for.
-    private var state: String? {
-        guard let details, !details.canRequest else { return nil }
-        let note = SearchResults.Title.note(details.status ?? title.status)
-        return note.isEmpty ? nil : note
-    }
 
     /// Radarr knows a movie by its TMDB number and Sonarr a show by its TVDB one.
     private var deletable: Deletable? {
@@ -413,39 +378,55 @@ struct PadRequestPage: View {
                 }
                 let summary = title.summary.isEmpty ? details?.summary ?? "" : title.summary
                 if !summary.isEmpty { PadOverview(text: summary).padding(.top, 14) }
-                actions.padding(.top, 26)
-                if let line = result ?? (state == nil ? details?.message : nil), !line.isEmpty {
-                    Text(line)
+                // As one, or a new button's words are in their new place while its shape is still on the way.
+                actions.geometryGroup().padding(.top, 26)
+                if !asking.line.isEmpty {
+                    Text(asking.line)
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.7))
+                        .readableOnPicture()
                         .frame(maxWidth: 480, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 12)
+                        .transition(.onceThereIsRoom)
                 }
             }
+            // The line that answers a press makes its room under the button: everything over it moves up, not at once.
+            .animation(Motion.layout, value: asking.line)
             if title.type == "tv", let all = details?.seasons, !all.isEmpty { seasonGrid(all) }
-            if let jobs = request?.looking, !jobs.isEmpty { reasons(jobs) }
+            if let jobs = request?.looking, !jobs.isEmpty {
+                WhyNotHere(name: "Why It Isn’t Here Yet", jobs: jobs) { choosing = $0 }
+            }
             PadMoreLikeThis(titles: about?.more ?? [])
             PadInformation(rows: information)
         }
         .navigationBarTitleDisplayMode(.inline)
         .serverItem()
-        .deletes($deleting)
+        .sheet(item: $choosing) {
+            CopiesSheet(type: title.type, tmdb: title.id, name: title.title, season: $0.season).presentationSizing(.page)
+        }
+        .task(id: request?.looking.first?.id) {
+            // tests/phone-screens.py: "bypass:open" (and "bypass:allow", "bypass:confirm") opens Choose a Copy once the
+            // selector's reason is in.
+            guard Preview.word("bypass") != nil, choosing == nil, let job = request?.looking.first else { return }
+            try? await Task.sleep(for: .seconds(1))
+            choosing = CopyChoice(season: job.season)
+        }
         .task {
-            await read()
-            // tests/phone-screens.py: "send:sheet" presses Request, then goes back once it has answered.
-            if Preview.word("send") == "sheet" {
-                await send()
-                try? await Task.sleep(for: .seconds(1.5))
-                dismiss()
-            }
+            await asking.read()
+            // tests/phone-screens.py: "send:sheet" presses Request, then goes back once it has answered; "send:stay" stays.
+            guard let send = Preview.word("send"), send != "plus" else { return }
+            await asking.send()
+            guard send == "sheet" else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            dismiss()
         }
         .task { await requests.load() }
         .task {
             await abouts.load(title.type, title.id)
             // tests/phone-screens.py: "sheet:end" shows the foot of the page, once all of it is there.
             if Preview.word("sheet") == "end" {
-                for _ in 0..<50 where details == nil && result == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                for _ in 0..<50 where details == nil && asking.unread == nil { try? await Task.sleep(for: .milliseconds(100)) }
                 try? await Task.sleep(for: .seconds(1.5))
                 position.scrollTo(edge: .bottom)
             }
@@ -459,34 +440,43 @@ struct PadRequestPage: View {
         return [title.year.isEmpty ? details?.year ?? "" : title.year, about?.genres.first ?? "", length, about?.certification ?? ""]
     }
 
-    /// Request, or where it stands once there is nothing to ask for; the trailer beside it. A request that can be taken
-    /// back has the "…" instead, with the trailer in it.
+    /// Request, or where it stands once there is nothing to ask for; the trailer beside it. Try Again after a read or a
+    /// request that failed. A request that can be taken back has the "…" instead, with the trailer in it.
     private var actions: some View {
         HStack(spacing: 12) {
-            if let state {
+            if let state = asking.state {
                 PadStatus(state: state)
             } else {
-                Button { Task { await send() } } label: {
-                    Label(title.type == "tv" && details != nil ? seasonsName(seasons, of: Set(details?.seasons.map(\.number) ?? []))
-                                                               : "Request", systemImage: "plus")
+                Button { Task { await asking.press() } } label: {
+                    Label(asking.button.name, systemImage: asking.button.symbol)
                 }
                 .buttonStyle(PadPrimaryButton())
-                .disabled(!canSend)
+                .disabled(!asking.canPress)
             }
             if let deletable {
                 PadMoreButton {
+                    // Your Requests lists a show until all of it is in the library.
+                    if store.movie(title) != nil || store.show(title) != nil {
+                        Button(title.type == "movie" ? "Go to Movie" : "Go to Show", systemImage: title.symbol) { openTitle(title) }
+                        Divider()
+                    }
                     if let trailer = about?.trailerURL {
                         Button("Trailer", systemImage: "play.rectangle") { openURL(trailer) }
                         Divider()
                     }
+                    if title.type == "movie", let job = request?.looking.first {
+                        Button("Choose a Copy…", systemImage: "list.bullet.rectangle") { choosing = CopyChoice(season: job.season) }
+                        Divider()
+                    }
                     Button("Delete…", systemImage: "trash", role: .destructive) { deleting = deletable }
                 }
+                .deletes($deleting)
             } else if let trailer = about?.trailerURL {
                 Button { openURL(trailer) } label: { Image(systemName: "play.fill") }
                     .buttonStyle(PadRoundButton())
                     .accessibilityLabel("Trailer")
             }
-            if isSending { ProgressView() }
+            if asking.isBusy { ProgressView() }
         }
     }
 
@@ -496,55 +486,41 @@ struct PadRequestPage: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Seasons").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if requestable.count > 1, state == nil {
-                    Button(seasons == requestable ? "Clear" : "Select All") { seasons = seasons == requestable ? [] : requestable }
+                if asking.requestable.count > 1, asking.state == nil {
+                    let isAll = asking.seasons == asking.requestable
+                    Button(isAll ? "Clear" : "Select All") { asking.seasons = isAll ? [] : asking.requestable }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
-                        .disabled(isSending)
+                        .disabled(asking.isSending)
                 }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 20, alignment: .leading)], alignment: .leading,
                       spacing: 4) {
                 ForEach(all) { season in
-                    let isOn = seasons.contains(season.number) || !season.requestable
+                    let isOn = asking.seasons.contains(season.number) || !season.requestable
+                    let isFixed = !season.requestable || asking.state != nil || asking.isSending
                     Button {
-                        if isOn { seasons.remove(season.number) } else { seasons.insert(season.number) }
+                        if isOn { asking.seasons.remove(season.number) } else { asking.seasons.insert(season.number) }
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
                                 .font(.title2)
-                                .foregroundStyle(isOn ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                                .foregroundStyle(isOn && !isFixed ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("Season \(season.number)")
-                                Text(season.requestable ? episodeCount(season.episodes) : "Asked for or in your library")
+                                Text(season.requestable ? episodeCount(season.episodes) : "Requested or in your library")
                                     .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer(minLength: 0)
                         }
+                        .padding(.vertical, 5)     // Within the 52, until larger text fills it.
                         .frame(minHeight: 52)
                         .contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!season.requestable || state != nil || isSending)
+                    .buttonStyle(Pressable())     // The plain style would fade the words of one that can't be changed.
+                    .disabled(isFixed)
                     .accessibilityAddTraits(isOn ? .isSelected : [])
                 }
-            }
-        }
-        .padding(.horizontal, PadLook.page)
-    }
-
-    /// The selector's reasons, a season at a time.
-    private func reasons(_ jobs: [RequestList.Looking]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Why It Isn’t Here Yet").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            ForEach(jobs.sorted { ($0.season ?? 0) < ($1.season ?? 0) }) { job in
-                VStack(alignment: .leading, spacing: 3) {
-                    if let season = job.season {
-                        Text("Season \(season) · " + episodeNames(job.episodes)).font(.subheadline.weight(.semibold))
-                    }
-                    Text(job.reason).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                .frame(maxWidth: 640, alignment: .leading)
             }
         }
         .padding(.horizontal, PadLook.page)
@@ -555,35 +531,6 @@ struct PadRequestPage: View {
          ("Asked For", seasonNames(Set(request?.requests.flatMap(\.seasons) ?? []).sorted())),
          ("Network", title.type == "tv" ? about?.networks.joined(separator: ", ") ?? "" : ""),
          ("Streaming", about?.streaming.joined(separator: ", ") ?? "")]
-    }
-
-    private func read() async {
-        do {
-            let found: TitleDetails = try await Helper.call("title", ["type": title.type, "id": title.id])
-            // Ticks made since the page opened stay, unless the seasons that can be asked for changed.
-            if details == nil || found.requestable != requestable { seasons = Preferences.startingSeasons(found.requestable) }
-            details = found
-        } catch is CancellationError {
-        } catch {
-            result = error.localizedDescription
-        }
-    }
-
-    private func send() async {
-        guard canSend else { return }
-        isSending = true
-        defer { isSending = false }
-        do {
-            let reply: RequestOutcome = try await Helper.call("request", [
-                "type": title.type, "id": title.id,
-                "seasons": title.type == "tv" ? seasons.sorted() : NSNull()], timeout: 60)
-            result = [reply.message, reply.detail].compactMap(\.self).joined(separator: " ")
-            if !["unavailable", "failed"].contains(reply.outcome) { QuickRequests.shared.requested(title) }
-        } catch {
-            result = changeProblem(error)
-        }
-        await read()
-        await requests.load()
     }
 }
 
@@ -605,31 +552,54 @@ struct PadRoundButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
+            .keepsToItsRoom()
             .frame(width: 48, height: 48)
             .contentShape(.circle)
             .glassEffect(.regular.interactive(), in: .circle)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.snappy(duration: 0.14), value: configuration.isPressed)
+            .animation(Motion.press, value: configuration.isPressed)
     }
 }
 
-/// A Discover title in the library opens its library page, as on the Mac; any other, its page to ask for it.
-struct TitleDestination: View {
-    let title: SearchResults.Title
-    @Environment(Store.self) private var store
+/// Where a picture at the top is among the titles it turns through, level with its buttons. A dot shows that one.
+struct PadDots: View {
+    let count: Int
+    @Binding var index: Int
 
     var body: some View {
-        if title.type == "movie", let movie = store.library?.movies?.first(where: { $0.tmdbId == title.id }) {
-            PadMovie(movie: movie)
-        } else if title.type == "tv", let show = store.library?.shows?.first(where: { $0.tmdbId == title.id }) {
-            PadShow(show: show)
-        } else {
-            PadRequestPage(title: title)
+        PageDots(count: count, page: Binding(get: { index % max(count, 1) }, set: { page in
+            withAnimation(.easeOut(duration: 0.3)) { index = page }
+        }))
+        .fixedSize()
+        .padding(.trailing, PadLook.page)
+        .padding(.bottom, 48 + 15)
+    }
+}
+
+extension View {
+    /// Moves a picture at the top on to its next title after nine seconds, unless it is held, by a scroll or the pointer
+    /// on it, or the person has Reduce Motion on. Another title on show, or letting go, starts the nine seconds again.
+    func turns(_ index: Binding<Int>, among count: Int, isHeld: Bool) -> some View {
+        modifier(Turns(index: index, count: count, isHeld: isHeld))
+    }
+}
+
+private struct Turns: ViewModifier {
+    @Binding var index: Int
+    let count: Int, isHeld: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.task(id: [index, count, isHeld || reduceMotion ? 1 : 0]) {
+            // tests/phone-screens.py photographs the first.
+            guard count > 1, !isHeld, !reduceMotion, Preview.word("tab") == nil else { return }
+            try? await Task.sleep(for: .seconds(9))
+            if !Task.isCancelled { withAnimation(.easeInOut(duration: 0.8)) { index = (index + 1) % count } }
         }
     }
 }
 
-/// UIKit's page control, which SwiftUI has only inside a paged TabView: white dots for the carousel on the picture.
+/// UIKit's page control, which SwiftUI has only inside a paged TabView: white dots on a picture at the top.
 private struct PageDots: UIViewRepresentable {
     let count: Int
     @Binding var page: Int

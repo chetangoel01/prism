@@ -338,9 +338,9 @@ nonisolated struct SyncSaved: Decodable {
         do {
             let reply: BookText = try await Helper.call("ebook", ["id": ebook, "have": ""], timeout: 300)
             let folder = Self.keptRoot.appending(path: ebook, directoryHint: .isDirectory)
-            try Self.write(reply.files ?? [], to: folder)
             let contents = BookText(digest: reply.digest, files: nil, spine: reply.spine, toc: reply.toc)
-            try JSONEncoder().encode(contents).write(to: folder.appending(path: "contents.json"))
+            // Its contents go in with its files: the folder is there whole or not at all.
+            try Self.write((reply.files ?? []) + [BookText.File(path: "contents.json", data: JSONEncoder().encode(contents))], to: folder)
             kept.insert(ebook)
             if let audio { let _: ReadAlong? = try? await Helper.call("readAlong", ["id": ebook, "audio": audio, "start": ""], timeout: 40) }
         } catch {
@@ -1420,17 +1420,19 @@ private final class Pages: NSObject, WKNavigationDelegate, WKScriptMessageHandle
 }
 
 /// The page, and for a turn into another chapter, pictures of the pages either side of it: one of the page turned from,
-/// held over it while the new chapter loads and draws under it, then one of the new page, which slides in as the old one
-/// slides away, as pages slide within a chapter. Pictures both, so the slide never waits on when the page shows what it
-/// drew: a spring with no bounce that starts at the finger's speed (Apple's fluid-interface springs, as Emil Kowalski's
-/// apple-design and gestures skills put them). Under Reduce Motion the old picture fades instead. Nothing waits for it:
-/// a new turn or a touch ends it where it was going.
+/// held over it while the new chapter loads and draws under it, then one of the new page, which slides in at the old
+/// one's edge as it slides away, as pages slide within a chapter. Pictures both, so the slide never waits on when the
+/// page shows what it drew: a spring with no bounce that starts at the finger's speed (Apple's fluid-interface springs,
+/// as Emil Kowalski's apple-design and gestures skills put them). Under Reduce Motion the old picture fades instead.
+/// Nothing waits for it: a new turn or a touch ends it where it was going.
 final class Stage: UIView {
     let page: WKWebView
     private var picture: UIImageView?
     private var incoming: UIImageView?
     private var direction = 1
     private var speed: CGFloat = 0
+    /// How far past its edge a swipe had pulled the page as its picture was taken.
+    private var pull: CGFloat = 0
     private var fades = false
     private var isRevealing = false
     private var animator: UIViewPropertyAnimator?
@@ -1473,15 +1475,16 @@ final class Stage: UIView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: late)
         let configuration = WKSnapshotConfiguration()
         configuration.afterScreenUpdates = false
+        let scroller = page.scrollView, end = max(0, scroller.contentSize.width - scroller.bounds.width)
+        let pull = direction > 0 ? max(0, scroller.contentOffset.x - end) : direction < 0 ? max(0, -scroller.contentOffset.x) : 0
         page.takeSnapshot(with: configuration) { [weak self] image, _ in
             late.cancel()
             guard let self, self.afterPicture != nil else { return }
             if let image {
-                let shot = UIImageView(image: image)
-                shot.frame = self.bounds
-                shot.isUserInteractionEnabled = false
+                let shot = self.sheet(image)
                 self.addSubview(shot)
                 (self.picture, self.direction, self.speed, self.fades) = (shot, direction, speed, fades || direction == 0)
+                self.pull = min(pull, self.bounds.width)
                 // Never stuck: a page that doesn't draw in time shows as it is.
                 let deadline = DispatchWorkItem { [weak self] in self?.slide(to: nil) }
                 self.deadline = deadline
@@ -1489,6 +1492,16 @@ final class Stage: UIView {
             }
             self.goOn()
         }
+    }
+
+    /// A picture of a page, on paper: past the edge of a page pulled from it the picture is clear, and the new page
+    /// already stands under it.
+    private func sheet(_ image: UIImage) -> UIImageView {
+        let view = UIImageView(image: image)
+        view.frame = bounds
+        view.backgroundColor = page.underPageBackgroundColor
+        view.isUserInteractionEnabled = false
+        return view
     }
 
     /// The new page loads, once, with or without a picture over the page.
@@ -1510,19 +1523,18 @@ final class Stage: UIView {
         }
     }
 
-    /// The picture of the old page slides away as the new one's slides in, or, under Reduce Motion or without a picture
-    /// of the new page, fades over it.
+    /// The picture of the old page slides away as the new one's slides in at its edge, wherever a swipe had pulled that,
+    /// or, under Reduce Motion or without a picture of the new page, fades over it.
     private func slide(to image: UIImage?) {
         deadline?.cancel()
         deadline = nil
         isRevealing = false
         guard let cover = picture, animator == nil else { return }
-        let width = bounds.width, step = CGFloat(direction)
+        let way = max(bounds.width - pull, 1), step = CGFloat(direction)
         let arriving = image.map { image in
-            let view = UIImageView(image: image)
-            view.frame = bounds
-            view.isUserInteractionEnabled = false
-            insertSubview(view, belowSubview: cover)
+            let view = sheet(image)
+            // Over the old page, whose paper it slides across; under it while that fades.
+            if fades { insertSubview(view, belowSubview: cover) } else { addSubview(view) }
             return view
         }
         incoming = arriving
@@ -1530,13 +1542,13 @@ final class Stage: UIView {
         if fades || arriving == nil {
             animator = UIViewPropertyAnimator(duration: 0.2, curve: .easeOut) { cover.alpha = 0 }
         } else {
-            arriving?.transform = CGAffineTransform(translationX: step * width, y: 0)
+            arriving?.transform = CGAffineTransform(translationX: step * way, y: 0)
             // The finger's speed as a fraction of the way to go each second, as a spring's start wants it.
-            let start = width > 0 ? min(speed / width, 12) : 0
+            let start = min(speed / way, 12)
             animator = UIViewPropertyAnimator(duration: 0.4, timingParameters: UISpringTimingParameters(dampingRatio: 1,
                                                                                                         initialVelocity: CGVector(dx: start, dy: 0)))
             animator.addAnimations {
-                cover.transform = CGAffineTransform(translationX: -step * width, y: 0)
+                cover.transform = CGAffineTransform(translationX: -step * way, y: 0)
                 arriving?.transform = .identity
             }
         }
@@ -1576,7 +1588,8 @@ private enum ReaderSheet: String, Identifiable {
 /// The reader, full screen as Apple's Books opens a book: the text alone, with a small page count under it. A tap in
 /// its middle brings the controls over it, as Books' do: Close and the book's name above; how far through the book
 /// with a scrubber, and the menu (Contents, Themes & Settings, Listen Along) below. A turn or another tap hides them.
-/// While the audiobook plays under the text, its own small controls stay below it.
+/// While the audiobook plays under the text, a tap on a sentence moves the audiobook there instead, so its own small
+/// controls stay below the text with the menu beside them, and Close stays above it: the way out, always on show.
 struct ReaderScreen: View {
     private var reader: Reader { .shared }
     private var player: Player { .shared }
@@ -1589,6 +1602,8 @@ struct ReaderScreen: View {
     /// status bar is still there.
     @State private var floors: [Bool: EdgeInsets] = [:]
     @State private var opened = ScreenEdges.window
+    /// The top edge's room now: an iPad's drops to nothing as its status bar goes with the controls.
+    @State private var liveTop = CGFloat(0)
 
     var body: some View {
         ZStack {
@@ -1608,7 +1623,8 @@ struct ReaderScreen: View {
                     .overlay { if reader.isLoading { ProgressView().controlSize(.large) } }
             }
         }
-        .overlay(alignment: .top) { top }
+        // Where the status bar would end, so Close, on show while the audiobook plays, keeps its place as it goes.
+        .overlay(alignment: .top) { topControls.padding(.top, max(0, insets.top - liveTop)) }
         .overlay(alignment: .bottom) { bottom }
         .onGeometryChange(for: ScreenEdges.self) { ScreenEdges(insets: $0.safeAreaInsets, wide: $0.size.width > $0.size.height) } action: { edges in
             let start = opened?.wide == edges.wide ? opened?.insets : nil
@@ -1618,12 +1634,13 @@ struct ReaderScreen: View {
             (floor.leading, floor.trailing) = (edges.insets.leading, edges.insets.trailing)
             floors[edges.wide] = floor
             insets = floor
+            liveTop = edges.insets.top
         }
         .onChange(of: room, initial: true) { reader.make(room: room) }
         .onChange(of: look) { reader.lookChanged() }
-        .animation(.easeOut(duration: 0.2), value: reader.showsControls)
-        .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.35, bounce: 0), value: isListening)
-        .animation(.easeOut(duration: 0.2), value: reader.arrival?.at)
+        .animation(Motion.appear, value: reader.showsControls)
+        .animation(reduceMotion ? Motion.appear : .spring(duration: 0.35, bounce: 0), value: isListening)
+        .animation(Motion.appear, value: reader.arrival?.at)
         .statusBarHidden(!reader.showsControls)
         .persistentSystemOverlays(reader.showsControls ? .automatic : .hidden)
         .preferredColorScheme(reader.colorScheme)
@@ -1660,10 +1677,11 @@ struct ReaderScreen: View {
                      bottom: max(insets.bottom, 16) + 24 + (isListening ? 64 : 0), right: insets.trailing)
     }
 
-    private var top: some View {
+    private var topControls: some View {
         VStack(spacing: 8) {
             ZStack {
-                if reader.showsControls {
+                // In the row the text always keeps clear, so it covers none of it while the audiobook plays.
+                if reader.showsControls || isListening {
                     HStack {
                         Button("Close", systemImage: "xmark") { dismiss() }
                             .labelStyle(.iconOnly)
@@ -1672,6 +1690,8 @@ struct ReaderScreen: View {
                             .controlSize(.large)
                         Spacer()
                     }
+                }
+                if reader.showsControls {
                     VStack(spacing: 1) {
                         Text(reader.book?.title ?? "").font(.subheadline.weight(.semibold))
                         if let chapter = reader.chapter.map({ reader.toc[$0].title }), chapter != reader.book?.title {
@@ -1696,18 +1716,25 @@ struct ReaderScreen: View {
     private var bottom: some View {
         VStack(spacing: 10) {
             if isListening {
-                ListenCapsule()
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                // Centred under the text, with the menu at its right, where the controls have it.
+                HStack(spacing: 8) {
+                    ReaderMenu(sheet: $sheet).hidden()
+                    Spacer(minLength: 0)
+                    ListenCapsule()
+                    Spacer(minLength: 0)
+                    ReaderMenu(sheet: $sheet)
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
             ZStack {
                 if reader.showsControls {
-                    ProgressControls(sheet: $sheet).transition(.opacity)
+                    ProgressControls(sheet: $sheet, hasMenu: !isListening).transition(.opacity)
                 } else if !reader.scrolls, reader.pageCount > 1, !reader.isLoading, reader.failure == nil {
                     // As small and quiet as Apple's Books' page number: there, never in the way.
                     Text("\(reader.pageIndex + 1) of \(reader.pageCount)")
                         .font(.caption2)
                         .monospacedDigit()
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .accessibilityLabel("Page \(reader.pageIndex + 1) of \(reader.pageCount) in this chapter")
                         .transition(.opacity)
                 }
@@ -1735,12 +1762,13 @@ nonisolated private struct ScreenEdges: Equatable, Sendable {
 }
 
 /// How far through the book: a scrubber over all of it, with the chapter's pages left, or while it moves, the chapter
-/// it is at; and beside it the menu, as in Apple's Books.
+/// it is at; and beside it the menu, as in Apple's Books (beside the audiobook's controls instead while it plays).
 private struct ProgressControls: View {
     @Binding var sheet: ReaderSheet?
+    /// False while the audiobook plays under the text, whose controls have the menu beside them.
+    let hasMenu: Bool
     @State private var scrub: Double?
     private var reader: Reader { .shared }
-    private var player: Player { .shared }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -1760,19 +1788,7 @@ private struct ProgressControls: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 8)
             .glassEffect(in: .rect(cornerRadius: 24))
-            Menu {
-                Button("Contents", systemImage: "list.bullet.indent") { sheet = .contents }
-                    .disabled(reader.toc.isEmpty)
-                Button("Themes & Settings", systemImage: "textformat.size") { sheet = .look }
-                listening
-            } label: {
-                Label("Menu", systemImage: "list.bullet")
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .controlSize(.large)
-            .menuOrder(.fixed)
+            if hasMenu { ReaderMenu(sheet: $sheet) }
         }
         // Once the scrubber's place is on show, it follows the book again.
         .onChange(of: reader.location) { scrub = nil }
@@ -1786,6 +1802,29 @@ private struct ProgressControls: View {
         case 1: "1 page left in chapter"
         case let left: "\(left) pages left in chapter"
         }
+    }
+}
+
+/// The reader's menu, as Apple's Books has it at the foot of the page: Contents, Themes & Settings, and Listen Along.
+private struct ReaderMenu: View {
+    @Binding var sheet: ReaderSheet?
+    private var reader: Reader { .shared }
+    private var player: Player { .shared }
+
+    var body: some View {
+        Menu {
+            Button("Contents", systemImage: "list.bullet.indent") { sheet = .contents }
+                .disabled(reader.toc.isEmpty)
+            Button("Themes & Settings", systemImage: "textformat.size") { sheet = .look }
+            listening
+        } label: {
+            Label("Menu", systemImage: "list.bullet")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .menuOrder(.fixed)
     }
 
     /// Listen Along, once the audiobook is matched to the text; while it's matched, or when it couldn't be, why not.
@@ -1820,7 +1859,7 @@ private struct ListenCapsule: View {
         HStack(spacing: 4) {
             if let failure = player.failure {
                 Text(failure).font(.footnote).foregroundStyle(.secondary).lineLimit(2).padding(.leading, 10)
-                Button("Try Again") { Task { await player.retry() } }
+                Button("Try Again") { Task { await player.retry(inReader: true) } }
                     .font(.footnote.weight(.semibold))
                     .padding(.horizontal, 10)
                     .frame(minHeight: 48)
@@ -1842,6 +1881,7 @@ private struct ListenCapsule: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(large ? .title2 : .title3)
+                .keepsToItsRoom()
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 56, height: 48)
                 .contentShape(.rect)
@@ -1912,7 +1952,7 @@ private struct ThemesSheet: View {
                     Picker("Page Turning", selection: Preferences.pageTurning) {
                         Text("Slide").tag("slide")
                         Text("None").tag("none")
-                        Text("Scrolling").tag("scroll")
+                        Text("Scroll").tag("scroll")
                     }
                 }
                 Section {

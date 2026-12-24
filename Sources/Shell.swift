@@ -11,12 +11,21 @@ extension Store {
         server == .notAnswering ? [] : Problem.all(downloads: failure == nil ? list : nil, services: services)
     }
 
+    /// How it last answered, which the window's screens go by. Out of reach they stay as they were, under the offline page.
     var server: ServerState { ServerState(downloads: downloadsError, services: services) }
+
+    /// How it answers now, for what shows while it is out of reach too: the menu bar item, Settings and Server Details.
+    var serverNow: ServerState { isAway ? .notAnswering : server }
+
+    /// Why the menu bar item has nothing current to show.
+    var outage: String? { away ?? (server == .dockerDown ? server.title : failure) }
+
+    /// Why nothing of the server's own can be read or changed now, on Settings: it is out of reach.
+    var away: String? { isAway ? Helper.Failure.noAnswer.localizedDescription : nil }
 }
 
 /// The screens, as macOS's own tabs in the middle of the toolbar, on its glass: the system draws them and moves the
-/// selection between them. Downloads carries a count after its name, inside the glass, only
-/// while something needs the person.
+/// selection between them. Downloads carries a red dot on its corner, only while something needs the person.
 ///
 /// A click moves the selection in one pass and the screen in the next. Building a screen holds the main thread for
 /// 50–200 ms on an M1, and in the same pass the control's own move waited for it, so the selection landed late.
@@ -26,36 +35,24 @@ struct TabBar: View {
 
     var body: some View {
         let needs = store.problems.count(where: \.badges)
-        HStack(spacing: 0) {
-            Picker("Screen", selection: $chosen) {
-                ForEach(Array(store.sections.enumerated()), id: \.element) { index, item in
-                    Text(item.rawValue).tag(item).help("\(item.rawValue) (⌘\(index + 1))")
-                }
+        Picker("Screen", selection: $chosen) {
+            ForEach(Array(store.sections.enumerated()), id: \.element) { index, item in
+                Text(item.rawValue).tag(item).help("\(item.rawValue) (⌘\(index + 1))")
             }
-            .pickerStyle(.tabs)
-            .buttonBorderShape(.capsule)
-            .labelsHidden()
-            .fixedSize()
-            // Its room kept while there is nothing to count, so a count coming doesn't move the tabs.
-            Group {
-                Button { chosen = .downloads } label: {
-                    Text(needs, format: .number)
-                        .font(.system(size: 10, weight: .bold))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 17, minHeight: 17)
-                        .background(.red, in: .capsule)
-                        .padding(.trailing, 6)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .help("Downloads (⌘\((store.sections.firstIndex(of: .downloads) ?? 0) + 1))")
-                .accessibilityLabel("Downloads, \(needs) need attention")
+        }
+        .pickerStyle(.tabs)
+        .buttonBorderShape(.capsule)
+        .labelsHidden()
+        .fixedSize()
+        // A dot at the corner of Downloads, the last tab, inside the glass (which cuts off anything past its edge). It
+        // takes no room, so the tabs stay where they are when it comes and goes, and a click on it reaches the tab.
+        .overlay(alignment: .topTrailing) {
+            if needs > 0 {
+                Circle().fill(.red).frame(width: 7, height: 7)
+                    .offset(x: -7, y: 8)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("Downloads, \(needs) need attention")
             }
-            .opacity(needs > 0 ? 1 : 0)
-            .disabled(needs == 0)
-            .accessibilityHidden(needs == 0)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { MainWindow.shared.tabs = $0 }
         .onChange(of: chosen) { _, now in
@@ -66,11 +63,6 @@ struct TabBar: View {
         // ⌘1–⌘6, the View menu, Home's links and the menu bar move the screen themselves.
         .onChange(of: store.section ?? .home, initial: true) { _, now in if chosen != now { chosen = now } }
     }
-}
-
-extension Store {
-    /// The search field is open in the toolbar, not just its button.
-    var isSearchOpen: Bool { isSearching || find?.text.wrappedValue.isEmpty == false }
 }
 
 extension MainWindow {
@@ -85,36 +77,13 @@ extension MainWindow {
 /// search. ⌘F opens it too.
 struct SearchButton: View {
     @Environment(Store.self) private var store
-    @FocusState private var isFocused: Bool
 
     var body: some View {
         if let find = store.find {
             Group {
-                if store.isSearchOpen {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField(find.prompt, text: find.text)
-                            .textFieldStyle(.plain)
-                            .focused($isFocused)
-                            .onSubmit { find.submit() }
-                            .onExitCommand {
-                                find.text.wrappedValue = ""
-                                store.isSearching = false
-                            }
-                        if !find.text.wrappedValue.isEmpty {
-                            Button("Clear", systemImage: "xmark.circle.fill") { find.text.wrappedValue = "" }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .font(.system(size: 13))
-                    .padding(.horizontal, 4)
-                    .frame(width: fieldWidth)
-                    .onAppear { isFocused = true }
-                    .onChange(of: store.findPresses) { isFocused = true }
-                    .onChange(of: isFocused) { if !isFocused, find.text.wrappedValue.isEmpty { store.isSearching = false } }
-                    .id(find.id)     // Each screen's own.
+                if store.isSearching {
+                    SearchField(find: find, text: find.text)
+                        .id(find.id)     // Each screen's own.
                 } else {
                     // The toolbar's own button: its size, its glass and its space from the next item are the system's. The
                     // same one on every screen, so a tab switch doesn't build it again.
@@ -123,6 +92,76 @@ struct SearchButton: View {
                 }
             }
         }
+    }
+}
+
+/// The open field. It holds the binding to the screen's words itself: read through the store, they stay as they were when
+/// the screen came on show.
+private struct SearchField: View {
+    let find: Find
+    @Binding var text: String
+    @Environment(Store.self) private var store
+    @State private var clicks: Any?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(find.prompt, text: $text)
+                .textFieldStyle(.plain)
+                .onSubmit { find.submit() }
+                .onExitCommand {
+                    text = ""
+                    store.isSearching = false
+                }
+            if !text.isEmpty {
+                Button("Clear", systemImage: "xmark.circle.fill") {
+                    text = ""
+                    takeKeyboard()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 4)
+        .frame(width: fieldWidth)
+        .onAppear {
+            // Not for words that come back with their screen: a key pressed there would replace them.
+            if text.isEmpty { takeKeyboard() }
+            // A click anywhere else closes the field while it is empty.
+            clicks = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+                if text.isEmpty, let item = parts?.item,
+                   event.window != item.window || !item.bounds.contains(item.convert(event.locationInWindow, from: nil)) {
+                    store.isSearching = false
+                }
+                return event
+            }
+        }
+        .onDisappear { clicks.map(NSEvent.removeMonitor) }
+        .onChange(of: store.findPresses) { takeKeyboard() }
+    }
+
+    /// AppKit's way, once the field is in the window: a FocusState neither moves the keyboard to a field in the toolbar nor
+    /// notices it there.
+    private func takeKeyboard() {
+        Task {
+            if let field = parts?.field { field.window?.makeFirstResponder(field) }
+        }
+    }
+
+    /// The toolbar's item that this is in, and its text field. In full screen the toolbar is in a window of its own, so an
+    /// event's window doesn't lead here, and another of the app's windows may be in front: the main one is found by name.
+    private var parts: (item: NSView, field: NSTextField)? {
+        func editable(_ view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            return view.subviews.lazy.compactMap(editable).first
+        }
+        let window = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }
+        for item in window?.toolbar?.items.compactMap(\.view) ?? [] {
+            if let field = editable(item) { return (item, field) }
+        }
+        return nil
     }
 
     /// What is left beside the tabs and the server's capsule, or its dot.
@@ -141,7 +180,7 @@ struct ServerCapsule: View {
 
     var body: some View {
         let (words, tint) = state
-        let isShrunk = MainWindow.shared.shrinksServer(searchIsOpen: store.isSearchOpen)
+        let isShrunk = MainWindow.shared.shrinksServer(searchIsOpen: store.isSearching)
         // The toolbar's own button, as the search beside it is.
         Button { isOpen.toggle() } label: {
             HStack(spacing: 6) {
@@ -174,10 +213,7 @@ struct ServerCapsule: View {
     }
 
     private var state: (String, Color) {
-        // Calm offline: what is on this Mac still plays. Docker stopped needs attention.
-        if let status = store.server.status {
-            return (status, store.server == .dockerDown ? .orange : Reach.shared.isOnline ? .red : .secondary)
-        }
+        if let status = store.server.status { return (status, store.server == .dockerDown ? .orange : .red) }
         let tint: Color = store.problems.contains { $0.place == .server } ? .orange : .green
         // An old speed would look current.
         guard let list = store.list, store.failure == nil else { return (Helper.serverName, store.list == nil ? .secondary : tint) }
@@ -185,9 +221,9 @@ struct ServerCapsule: View {
     }
 }
 
-/// What the server is doing, in the system's own popover with its own glass, type and controls: its speeds, the last
-/// ten minutes of downloading, the speed limit, the VPN, the drive's free space, then only what needs
-/// attention, and the way to the rest.
+/// What the server is doing, in the system's own popover with its own type and controls: its speeds, the last ten minutes
+/// of downloading, the speed limit, the VPN, the drive's free space, then only what needs attention, and the way to the
+/// rest.
 private struct ServerPopover: View {
     let close: () -> Void
     @Environment(Store.self) private var store
@@ -196,9 +232,7 @@ private struct ServerPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            if !Reach.shared.isOnline {
-                if let since = Reach.shared.since { Text(lastAnswered(since)).foregroundStyle(.secondary) }
-            } else if store.failure != nil {
+            if store.failure != nil {
                 // Only when it says more than the header and the rows below do.
                 if store.server != .dockerDown, let detail = ServerState.detail(store.downloadsError) {
                     Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -224,16 +258,10 @@ private struct ServerPopover: View {
                     }
                     row("VPN") { vpn }
                 }
-                row("Drive") { Text("\(fileSize(list.freeSpace)) free").foregroundStyle(.secondary) }
+                row("Drive") { Text("\(fileSize(list.freeSpace)) free") }
             }
             ForEach(store.problems.filter { $0.place == .server }) { problem in
-                row {
-                    Label(problem.name, systemImage: "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.multicolor)
-                } value: {
-                    Text(problem.state).foregroundStyle(Look.amber)
-                }
-                .help(problem.detail)
+                row(problem.name) { trouble(problem.state) }.help(problem.detail)
             }
             Divider()
             HStack {
@@ -246,6 +274,9 @@ private struct ServerPopover: View {
         }
         .padding(16)
         .frame(width: 320)
+        // Nearly solid, out to the popover's edges and into its arrow: its small words are lost on clear glass over a
+        // page's picture, most of all in light.
+        .background { Look.raised.opacity(0.88).padding(-60) }
         .task {
             async let vpn: Void = store.readVPN()
             async let services: Void = store.readServices()
@@ -260,8 +291,8 @@ private struct ServerPopover: View {
         return HStack(spacing: 6) {
             Text(Helper.serverName).font(.headline)
             Spacer()
-            Circle().fill(!Reach.shared.isOnline ? Color.secondary : isOnline ? .green : .red).frame(width: 6, height: 6)
-            Text(isOnline ? "Online" : "Offline").foregroundStyle(.secondary)
+            Circle().fill(isOnline ? .green : .red).frame(width: 6, height: 6)
+            Text(isOnline ? "Online" : "Offline")
         }
         .accessibilityElement(children: .combine)
     }
@@ -272,13 +303,13 @@ private struct ServerPopover: View {
         return HStack(alignment: .firstTextBaseline, spacing: 4) {
             if list.downloadSpeed > 0, parts.count == 2 {
                 Text("↓ " + parts[0]).font(.title.weight(.semibold))
-                Text(parts[1] + "/s").foregroundStyle(.secondary)
+                Text(parts[1] + "/s")
             } else {
                 Text(ServerParts.shared.resting).font(.title.weight(.semibold))
             }
             Spacer()
             if list.uploadSpeed > 0 {
-                Text("↑ " + speed(list.uploadSpeed)).foregroundStyle(.secondary)
+                Text("↑ " + speed(list.uploadSpeed))
             }
         }
         .monospacedDigit()
@@ -288,12 +319,8 @@ private struct ServerPopover: View {
     }
 
     private func row(_ title: String, @ViewBuilder value: () -> some View) -> some View {
-        row { Text(title) } value: { value() }
-    }
-
-    private func row(@ViewBuilder title: () -> some View, @ViewBuilder value: () -> some View) -> some View {
         HStack(spacing: 12) {
-            title()
+            Text(title)
             Spacer(minLength: 12)
             value()
         }
@@ -301,40 +328,45 @@ private struct ServerPopover: View {
         .frame(minHeight: 22)
     }
 
+    private func trouble(_ words: String) -> some View { Outcome(words).fontWeight(.semibold) }
+
     @ViewBuilder private var vpn: some View {
-        if let vpn = store.vpn {
-            if !vpn.healthy {
-                Text("Not connected").foregroundStyle(Look.amber)
-            } else if !vpn.protected {
-                Text("Needs checking").foregroundStyle(Look.amber)
-            } else {
-                Text(vpn.location.isEmpty ? vpn.country : vpn.location).foregroundStyle(.secondary)
-            }
+        if store.vpnIsUnknown {
+            Text("Unknown")
+        } else if let vpn = store.vpn {
+            if let words = vpn.trouble { trouble(words) } else { Text(vpn.place).help(vpn.place) }
         } else {
             ProgressView().controlSize(.small)
         }
     }
 }
 
-/// Server Details: the VPN, the speed limits, then every part of the stack and the indexers, in a window of its own.
+/// Server Details: the VPN, the speed limits, then every part of the stack and the indexers, in a window of its own. Out
+/// of reach it says only that: what the server last said would look current.
 struct ServerDetails: View {
     @Environment(Store.self) private var store
 
     var body: some View {
-        ScrollViewReader { scroller in
-            Form {
-                if ServerParts.shared.has("vpn") {
-                    VPNSettings()
-                    if let settings = store.settings {
-                        LimitSettings(settings: settings)
-                    } else if store.failure == nil {
-                        Section("Speed Limits") { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
+        Group {
+            if store.isAway {
+                ServerAway().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { scroller in
+                    Form {
+                        if ServerParts.shared.has("vpn") {
+                            VPNSettings()
+                            if let settings = store.settings {
+                                LimitSettings(settings: settings)
+                            } else if store.outage == nil {
+                                Section("Speed Limits") { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
+                            }
+                        }
+                        ServiceSections(scroller: scroller)
                     }
                 }
-                ServiceSections(scroller: scroller)
+                .formStyle(.grouped)
             }
         }
-        .formStyle(.grouped)
         .frame(minWidth: 460, idealWidth: 540, minHeight: 360, idealHeight: 720)
         .task(id: store.reloads) { await store.readSettings() }
         .onAppear {

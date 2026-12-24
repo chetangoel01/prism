@@ -1,3 +1,4 @@
+import dnssd
 import Network
 import SwiftUI
 import VisionKit
@@ -45,7 +46,7 @@ struct ConnectFlow: View {
                             ConnectScreen(server: server, useCode: useCode) { waiting = $0 }
                         }
                     }
-                    .animation(.smooth, value: waiting?.asking)
+                    .animation(Motion.layout, value: waiting?.asking)
                 }
         }
         .overlay {
@@ -112,7 +113,10 @@ private struct FindScreen: View {
     let scan: (() -> Void)?
     let enterAddress: () -> Void
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.scenePhase) private var phase
     @State private var nearby = Nearby()
+    /// Long enough that a server on this network would have answered.
+    @State private var hasLooked = false
 
     var body: some View {
         List {
@@ -138,8 +142,11 @@ private struct FindScreen: View {
                     // Grey, as the page is white over its glow.
                     .listRowBackground(Color(.secondarySystemBackground))
                 }
+                if nearby.servers.isEmpty {
+                    looking.listRowBackground(Color(.secondarySystemBackground))
+                }
             } header: {
-                if !nearby.servers.isEmpty { Text("Nearby") }
+                Text("Nearby")
             } footer: {
                 // The server can only be a Mac or a Linux computer, so the phone points there. README's own address,
                 // which local/scan.sh allows.
@@ -176,6 +183,45 @@ private struct FindScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { nearby.start() }
         .onDisappear { nearby.stop() }
+        // Back from Settings, where Local Network may be on now.
+        .onChange(of: phase) {
+            if phase == .active, nearby.isBlocked {
+                nearby.stop()
+                nearby.start()
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(Preview.isOn ? 3 : 8))
+            hasLooked = true
+        }
+    }
+
+    /// In place of the servers while there are none: that it's looking, after a while what to check, or that the system
+    /// keeps them from it.
+    @ViewBuilder private var looking: some View {
+        if nearby.isBlocked {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Local Network is off")
+                Text("Prism can’t see the servers near you until you turn it on in Settings.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Button("Open Settings") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .padding(.top, 4)
+            }
+        } else {
+            HStack(spacing: 14) {
+                ProgressView()
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Looking for servers")
+                    if hasLooked {
+                        Text("None yet. Check that yours is on, and on the same network as this \(Helper.device), or enter its address.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .animation(Motion.layout, value: hasLooked)
+        }
     }
 }
 
@@ -191,12 +237,21 @@ private struct FindScreen: View {
     }
 
     private(set) var servers: [Server] = []
+    /// Local Network is off for Prism, so the system tells it of none.
+    private(set) var isBlocked = false
     @ObservationIgnored private var browser: NWBrowser?
 
     func start() {
-        guard browser == nil else { return }
+        // "find:none" and "find:blocked" show the page with no server near it, and with Local Network off.
+        let shown = Preview.word("find")
+        isBlocked = shown == "blocked"
+        guard browser == nil, shown != "none", shown != "blocked" else { return }
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_mediamanager._tcp", domain: nil), using: .tcp)
         browser.browseResultsChangedHandler = { results, _ in Task { @MainActor in self.found(results) } }
+        browser.stateUpdateHandler = { state in
+            let isBlocked = if case .waiting(.dns(let code)) = state { Int(code) == kDNSServiceErr_PolicyDenied } else { false }
+            Task { @MainActor in self.isBlocked = isBlocked }
+        }
         browser.start(queue: .main)
         self.browser = browser
     }
@@ -242,21 +297,17 @@ private struct ConnectScreen: View {
     private var name: String? { hello?.name ?? connection.name(of: server) }
 
     var body: some View {
-        OnboardingPage(posters: trouble == nil ? hello?.posters ?? [] : []) {
+        OnboardingPage(posters: trouble == nil && connection.notice == nil ? hello?.posters ?? [] : []) {
             Header(subtitle: "Your movies, shows and books from \(serverName(name, server)), at home and away.")
-            Group {
-                if let trouble {
-                    TroubleCard(trouble: trouble, name: name, server: server)
-                } else if let hello {
-                    Online(hello: hello)
-                } else {
-                    ProgressView().frame(height: 40)
+            VStack(spacing: 12) {
+                if let trouble { TroubleCard(trouble: trouble, name: name, server: server) }
+                if let notice = connection.notice {
+                    Card(symbol: notice.symbol, title: notice.title, message: notice.message)
+                } else if trouble == nil {
+                    if let hello { Online(hello: hello) } else { ProgressView().frame(height: 40) }
                 }
             }
             .padding(.top, 28)
-            if let notice = connection.notice {
-                Text(notice).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top, 12)
-            }
         } actions: {
             switch trouble {
             case .tailscaleOff, .otherAccount:
@@ -369,15 +420,15 @@ private struct Online: View {
     }
 }
 
-private struct TroubleCard: View {
-    let trouble: ConnectScreen.Trouble
-    let name: String?
-    let server: URL
+/// What happened and what to do about it, beside a symbol.
+private struct Card: View {
+    let symbol, title, message: String
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: symbol)
                 .font(.title3)
+                .keepsToItsRoom()
                 .foregroundStyle(.orange)
                 .frame(width: 40, height: 40)
                 .background(.orange.opacity(0.14), in: .rect(cornerRadius: 10, style: .continuous))
@@ -392,6 +443,15 @@ private struct TroubleCard: View {
         .overlay { RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.quaternary, lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.05), radius: 10, y: 3)
     }
+}
+
+/// Why the server can't be reached or won't take this phone.
+private struct TroubleCard: View {
+    let trouble: ConnectScreen.Trouble
+    let name: String?
+    let server: URL
+
+    var body: some View { Card(symbol: symbol, title: title, message: message) }
 
     private var symbol: String {
         switch trouble {
@@ -507,7 +567,7 @@ private struct WaitingScreen: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.top, 28)
-                Text("Sent to your \(devices("and") ?? "other devices")").font(.subheadline).foregroundStyle(.tertiary)
+                Text("Sent to your \(devices("and") ?? "other devices")").font(.subheadline).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.top, 4)
             }
@@ -585,29 +645,33 @@ private struct WaitingScreen: View {
                 // No answer for now, as when the network changes: ask again until the request runs out.
                 unanswered += 1
                 if Date.now.timeIntervalSince1970 > asking.expires {
-                    return finish("\(serverName(name, waiting.server)) stopped answering. Ask again once it’s back.")
+                    return finish("wifi.exclamationmark", "\(serverName(name, waiting.server)) stopped answering", "Ask again once it’s back.")
                 }
                 try? await Task.sleep(for: .seconds(2))
                 continue
             }
             switch answer.state {
             case "allowed":
-                guard let key = answer.key, let id = answer.id, let device = answer.name else { return finish("That request expired. Ask again.") }
+                guard let key = answer.key, let id = answer.id, let device = answer.name else { return ranOut() }
                 Helper.keep(Helper.Pairing(server: waiting.server, key: key, id: id, name: device,
                                            serverName: waiting.hello?.name, owner: waiting.hello?.owner))
                 connection.paired(welcome: true)
                 return
             case "denied":
-                return finish(answer.by.map { "\($0) didn’t allow this \(Helper.device)." }
-                              ?? "This \(Helper.device) wasn’t allowed to connect to \(serverName(name, waiting.server)).")
-            case "expired": return finish("That request expired. Ask again.")
+                return finish("hand.raised", "This \(Helper.device) wasn’t allowed",
+                              "\(answer.by ?? "Another device") turned the request down. Choose Connect to ask again.")
+            case "expired": return ranOut()
             default: continue
             }
         }
     }
 
-    private func finish(_ notice: String) {
-        connection.notice = notice
+    private func ranOut() {
+        finish("clock.badge.exclamationmark", "The request ran out", "Nobody allowed it in time. Choose Connect to ask again.")
+    }
+
+    private func finish(_ symbol: String, _ title: String, _ message: String) {
+        connection.notice = Connection.Notice(symbol: symbol, title: title, message: message)
         done()
     }
 }
@@ -671,6 +735,7 @@ struct WelcomeScreen: View {
         HStack(alignment: .top, spacing: 16) {
             Image(systemName: symbol)
                 .font(.title3)
+                .keepsToItsRoom()
                 .foregroundStyle(.blue)
                 .frame(width: 44, height: 44)
                 .background(.blue.opacity(0.12), in: .rect(cornerRadius: 12, style: .continuous))
@@ -805,30 +870,13 @@ private struct Header: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            AppMark(size: 72).padding(.bottom, 22)
+            AppMark().padding(.bottom, 22)
             Text("Prism").font(.largeTitle.bold())
             // A server's name isn't broken at its hyphen.
             // Narrower than the page, so on an iPad its two lines are about as long as each other.
             Text(subtitle.replacing("-", with: "\u{2011}")).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .frame(maxWidth: 360).padding(.top, 8)
         }
-    }
-}
-
-/// The app's icon, drawn.
-private struct AppMark: View {
-    let size: CGFloat
-
-    var body: some View {
-        Image(systemName: "play.tv.fill")
-            .font(.system(size: size * 0.42, weight: .medium))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(LinearGradient(colors: [Color(red: 0.3, green: 0.62, blue: 1), Color(red: 0.05, green: 0.42, blue: 1)],
-                                       startPoint: .top, endPoint: .bottom),
-                        in: .rect(cornerRadius: size * 0.23, style: .continuous))
-            .shadow(color: .blue.opacity(0.3), radius: size * 0.22, y: size * 0.1)
-            .accessibilityHidden(true)
     }
 }
 
@@ -864,7 +912,7 @@ private struct PosterWall: View {
     @State private var shown: [String] = []
 
     private var ids: [String] { posters.prefix(24).map { "small:tmdb:" + $0 } }
-    private var loaded: [String] { ids.filter { pictures.images[$0] != nil } }
+    private var loaded: [String] { ids.filter { pictures[$0] != nil } }
 
     var body: some View {
         GeometryReader { space in
@@ -876,7 +924,7 @@ private struct PosterWall: View {
                 ForEach(0 ..< rows, id: \.self) { row in
                     HStack(spacing: gap) {
                         ForEach(0 ... columns, id: \.self) { column in
-                            if !shown.isEmpty, let image = pictures.images[shown[(row * (columns + 1) + column) % shown.count]] {
+                            if !shown.isEmpty, let image = pictures[shown[(row * (columns + 1) + column) % shown.count]] {
                                 Image(uiImage: image).resizable().scaledToFill()
                                     .frame(width: width, height: width * 1.5)
                                     .clipShape(.rect(cornerRadius: 12, style: .continuous))
@@ -902,7 +950,7 @@ private struct PosterWall: View {
                 .frame(height: 120)
         }
         .opacity(shown.isEmpty ? 0 : 1)
-        .animation(.easeOut(duration: 0.25), value: shown.isEmpty)
+        .animation(Motion.appear, value: shown.isEmpty)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: posters) {
@@ -943,8 +991,7 @@ private struct EnterAddress: View {
                         .onChange(of: text) { isRefused = false }
                 } footer: {
                     if isRefused {
-                        Text("Use the server’s Tailscale address and port, like 100.64.0.1:4172, or its ts.net name. Its home network address won’t work away from home.")
-                            .foregroundStyle(.red)
+                        Outcome("Use the server’s Tailscale address and port, like 100.64.0.1:4172, or its ts.net name. Its home network address won’t work away from home.")
                     } else {
                         Text("The server’s tailnet address and port, or its ts.net name.")
                     }

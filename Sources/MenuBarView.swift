@@ -4,18 +4,20 @@ import SwiftUI
 /// The menu bar draws only an image and a text, as a template, so each state has its own symbol.
 struct MenuBarLabel: View {
     @Environment(Store.self) private var store
+    @Environment(\.openWindow) private var openWindow
     @State private var setup = Setup.shared
 
     var body: some View {
         // While setup goes on, how far it has got.
-        let text = setup.isGoing ? setup.progress?.formatted(.percent.precision(.fractionLength(0))) ?? ""
-            : Self.text(list: store.list, failure: store.failure)
+        let text = setup.isGoing ? setup.progress.map(percentDone) ?? ""
+            : Self.text(list: store.list, failure: store.outage)
         HStack(spacing: 4) {
             Image(systemName: setup.isGoing ? "server.rack"
-                  : Self.symbol(list: store.list, server: store.server, failure: store.failure, alert: store.alert))
+                  : Self.symbol(list: store.list, server: store.serverNow, failure: store.outage, alert: store.alert))
             if !text.isEmpty { Text(text).monospacedDigit() }
         }
         .accessibilityLabel(["Prism", text].filter { !$0.isEmpty }.joined(separator: ", "))
+        .onAppear { store.open = openWindow }     // For a notification clicked while no window is open.
         // For the menu's speed limit. Again when the server answers after not answering.
         .task(id: store.reloads) { await store.readSettings() }
     }
@@ -30,7 +32,7 @@ struct MenuBarLabel: View {
     /// Dotted while the server is not answering, an exclamation mark while something needs attention, a change was
     /// refused or the list can't be read, filled while something downloads.
     static func symbol(list: DownloadList?, server: ServerState, failure: String?, alert: String?) -> String {
-        if server == .notAnswering, failure != nil { return "arrow.down.circle.dotted" }
+        if server == .notAnswering { return "arrow.down.circle.dotted" }
         guard let list, failure == nil else { return failure == nil ? "arrow.down.circle" : "exclamationmark.circle" }
         if alert != nil || !list.warnings.isEmpty || list.downloads.contains(where: { $0.group == .problem }) || !list.stoppedLooking.isEmpty {
             return "exclamationmark.circle"
@@ -51,7 +53,7 @@ struct MenuBarMenu: View {
     // may both be drawn.
     var body: some View {
         if setup.isGoing {
-            let percent = setup.progress.map { ": " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? ""
+            let percent = setup.progress.map { ": " + percentDone($0) } ?? ""
             Text("Setting up \(setup.name ?? "this Mac")" + percent)
             Button("Show Setup", action: showSetup)
             if setup.mode == "app" { Button("Stop Setup") { setup.stop() }.disabled(!setup.canStop) }
@@ -89,7 +91,7 @@ struct MenuBarMenu: View {
             Button("Dismiss") { store.alert = nil }
             Divider()
         }
-        if let failure = store.server == .dockerDown ? store.server.title : store.failure {
+        if let failure = store.outage {
             if !setup.isUnfinished { Text(failure) }     // No server yet, while setup makes this Mac one.
         } else if let list = store.list {
             let listed = Self.listed(list), here = Downloaded.shared.waiting.first
@@ -106,8 +108,8 @@ struct MenuBarMenu: View {
                 Button { show(.downloads) } label: {
                     Image(systemName: "laptopcomputer.and.arrow.down")
                     Text(Self.short(here.title))
-                    Text("To this Mac · " + (!Reach.shared.isOnline ? "Waiting for \(Helper.serverName)"
-                                             : Downloaded.shared.state(of: here.playable) == .waiting ? "Waiting" : Downloaded.shared.pace.words(short: true)))
+                    Text("To this Mac · " + (Downloaded.shared.state(of: here.playable) == .waiting
+                                             ? Downloaded.shared.waitingWords(for: here) : Downloaded.shared.pace.words(short: true)))
                 }
             }
             if list.warnings.isEmpty && listed.isEmpty && list.finding.isEmpty && here == nil { Text("Nothing Downloading") }
@@ -117,7 +119,7 @@ struct MenuBarMenu: View {
             }
         }
         Divider()
-        Button("Open Prism") { show(.downloads) }
+        Button("Open Prism") { show() }
         Button("Settings…") {
             openSettings()
             NSApp.activate()
@@ -149,13 +151,13 @@ struct MenuBarMenu: View {
             } label: {
                 Image(systemName: download.symbol)
                 Text(title)
-                Text(download.progress.formatted(.percent.precision(.fractionLength(0))) + " · " + download.status)
+                Text(download.percent + " · " + download.status)
             }
         } else {
             Button { show(.downloads) } label: {
                 Image(systemName: download.group == .problem ? "exclamationmark.triangle" : download.symbol)
                 Text(title)
-                Text(download.messages.first ?? download.detail)
+                Text(download.group == .problem ? download.problemWords : download.detail)
             }
         }
     }
@@ -173,8 +175,9 @@ struct MenuBarMenu: View {
         NSApp.activate()
     }
 
-    private func show(_ wanted: ContentView.Section) {
-        store.section = wanted
+    /// The window, on this screen or where it was left.
+    private func show(_ wanted: ContentView.Section? = nil) {
+        if let wanted { store.show(wanted) }
         openWindow(id: "main")
         NSApp.activate()     // The window may already be open behind another app.
     }

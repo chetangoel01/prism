@@ -197,7 +197,7 @@ func readAlongName(_ state: ReadAlong.State) -> String {
     case .ready: "Ready"
     case .aligning: "Matching the audiobook to the text"
     case .failed: "The audiobook couldn’t be matched to the text"
-    case .idle: "Not matched yet: Read, then Listen Along, matches it"
+    case .idle: "Open the book and choose Listen Along to match it"
     case .unavailable: "Needs an English audiobook in one file"
     }
 }
@@ -236,7 +236,10 @@ struct BooksView: View {
     @State private var results: [BookResults.Book]?
     @State private var tasksFailure: String?
     @State private var searchFailure: String?
-    @State private var isSearching = false
+    /// The words being looked for. Another search drops this one.
+    @State private var searching: String?
+    /// The words the results are for.
+    @State private var searched = ""
     /// Changes with the results, so each new list starts at the top.
     @State private var listID = 0
     @State private var chosen: Choice?
@@ -248,18 +251,14 @@ struct BooksView: View {
     @State private var height: CGFloat = 0
     @State private var openedForPreview = false
     @State private var position = ScrollPosition()
-    /// Scrolled past Discover's picture: the toolbar's edge effect comes back for the rows under it.
-    @State private var isPastHero = false
     /// How far down it is, followed only for tests/screens.py.
     @State private var scrolled: CGFloat = 0
 
     private var library: [BookLibrary.Book]? { shelf.books }
     private var libraryFailure: String? { shelf.failure }
 
-    /// Discover needs the server, and Hardcover or Shelfmark there. Offline, Library shows what is on this Mac.
-    private var canDiscover: Bool {
-        Reach.shared.isOnline && (ServerParts.shared.has("hardcover") || ServerParts.shared.has("bookDownloads"))
-    }
+    /// Discover needs Hardcover or Shelfmark on the server.
+    private var canDiscover: Bool { ServerParts.shared.has("hardcover") || ServerParts.shared.has("bookDownloads") }
     private var showing: Shown { canDiscover ? previewShown ?? savedShown : .library }
     private var choice: Binding<Shown> {
         Binding(get: { showing }, set: { if previewShown != nil { previewShown = $0 } else { savedShown = $0 } })
@@ -272,7 +271,6 @@ struct BooksView: View {
         // Every word typed, anywhere in the title, subtitle, author or series.
         let wanted = BookMatch.words(query).split(separator: " ")
         let books = (library ?? []).filter { book in
-            guard Downloaded.shared.isShown(book) else { return false }     // Offline, only what is on this Mac.
             let text = " " + BookMatch.words([book.title, book.subtitle, book.author, book.series].joined(separator: " "))
             return wanted.allSatisfy { text.contains(" " + $0) }
         }
@@ -284,20 +282,15 @@ struct BooksView: View {
         }
     }
 
-    /// Audiobooks the person is part way through, the last listened to first, as Apple's Books shows them. Offline,
-    /// those on this Mac, by where the person got to here.
+    /// Audiobooks the person is part way through, the last listened to first, as Apple's Books shows them.
     private var listening: [BookLibrary.Book] {
-        (library ?? []).filter { book in
-            book.audiobook.map { Downloaded.shared.resumeAt($0) != nil && (!Reach.shared.isOnline || ($0.heard ?? 0) > 0) } == true
-        }
+        (library ?? []).filter { $0.audiobook.map { $0.resumeAt != nil && ($0.heard ?? 0) > 0 } == true }
             .sorted { ($0.audiobook?.heard ?? 0) > ($1.audiobook?.heard ?? 0) }
             .prefix(12).map(\.self)
     }
 
-    /// Nothing offline: the list is as the server last said.
     private var downloading: [BookDownloads.Book] {
-        guard Reach.shared.isOnline else { return [] }
-        return (tasks ?? []).filter { task in
+        (tasks ?? []).filter { task in
             switch task.state {
             case nil: false
             case "complete": (finishedAt[task.id]?.timeIntervalSinceNow ?? -.infinity) > -600 && !isInLibrary(task)
@@ -310,11 +303,9 @@ struct BooksView: View {
         let heroed = featured != nil
         ScrollView {
             VStack(alignment: .leading, spacing: Look.section) {
-                OfflineNote()
                 if library?.isEmpty == false || canDiscover { titleRow }
                 ForEach(failures, id: \.self) { failure in
-                    Label(failure, systemImage: "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.multicolor)
+                    Outcome(failure)
                         .padding(.horizontal, Look.page)
                 }
                 if showing == .discover {
@@ -334,18 +325,14 @@ struct BooksView: View {
                 if let featured { Backdrop(picture: featured.card.picture).frame(height: 640) }
             }
             // While a new search runs, what is on show stays put but steps back.
-            .opacity(isSearching ? 0.3 : 1)
-            .allowsHitTesting(!isSearching)
+            .opacity(searching == nil ? 1 : 0.3)
+            .allowsHitTesting(searching == nil)
         }
         .scrollPosition($position)
         .scrollIndicators(heroed ? .never : .automatic)     // As Discover's: no stripe over the picture.
         .ignoresSafeArea(.container, edges: heroed ? .top : [])
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 320 } action: { isPastHero = $1 }
+        .pictureUnderToolbar(heroed, until: 320, on: .books)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { if Preview.isOn { scrolled = $1 } }
-        .scrollEdgeEffectHidden(heroed && !isPastHero, for: .top)
-        .onChange(of: heroed && !isPastHero, initial: true) { _, under in
-            if under { store.heroesUnderToolbar.insert(.books) } else { store.heroesUnderToolbar.remove(.books) }
-        }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .id(listID)
         .overlay { placeholder }
@@ -364,9 +351,10 @@ struct BooksView: View {
             .arrivesAsPage()
         }
         .onChange(of: query) {
-            if query.isEmpty, results != nil {
+            guard query.isEmpty else { return }
+            (searching, searchFailure) = (nil, nil)
+            if results != nil {
                 results = nil
-                searchFailure = nil
                 listID += 1
             }
         }
@@ -435,7 +423,7 @@ struct BooksView: View {
             ForEach(listening) { book in
                 Button { open(book) } label: {
                     PosterCard(picture: book.picture, symbol: "headphones", title: book.title, subtitle: book.author,
-                               note: book.audiobook.map(Downloaded.shared.left) ?? "") {
+                               note: book.audiobook?.left ?? "") {
                         EmptyView()
                     } actions: {
                         HoverCircle(title: "Resume", symbol: "play.fill", playable: book.audiobook.map { .book($0.item) }) { listen(book) }
@@ -449,25 +437,25 @@ struct BooksView: View {
     }
 
     /// Shelfmark's downloads still going, then those that failed or were cancelled, as Downloads keeps movies that
-    /// didn't import apart.
+    /// didn't import apart. A failed one has Try Again under the pointer.
     @ViewBuilder private var downloadingShelf: some View {
-        let (going, failed) = (downloading.filter { !Self.didntFinish($0) }, downloading.filter(Self.didntFinish))
+        let (going, failed) = (downloading.filter { !$0.didntFinish }, downloading.filter(\.didntFinish))
         if !going.isEmpty { downloadShelf("Downloading", going) }
         if !failed.isEmpty { downloadShelf("Didn’t Finish", failed) }
     }
-
-    private static func didntFinish(_ task: BookDownloads.Book) -> Bool { task.state == "error" || task.state == "cancelled" }
 
     private func downloadShelf(_ title: String, _ tasks: [BookDownloads.Book]) -> some View {
         Shelf(title: title, count: tasks.count) {
             ForEach(tasks) { task in
                 let format = BookFormat(rawValue: task.format ?? "") ?? .ebook
-                let failed = Self.didntFinish(task)
                 PosterCard(picture: task.picture, symbol: format.symbol, title: task.title, subtitle: task.author,
-                           note: note(task), lifts: false) {
-                    Badge(symbol: failed ? "exclamationmark" : format.symbol, tint: failed ? .orange : .primary)
+                           note: note(task), lifts: task.didntFinish && task.reason != nil) {
+                    Badge(symbol: task.didntFinish ? "exclamationmark" : format.symbol, tint: task.didntFinish ? .orange : .primary)
+                } actions: {
+                    if task.didntFinish { HoverCircle(title: "Try Again", symbol: "arrow.clockwise") { gets.tryAgain(task) } }
                 }
-                .help([task.title, format.name, note(task)].joined(separator: "\n"))
+                .modifier(FailedBook(task: task))
+                .help([task.title, format.name, note(task), task.reason ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
             }
         }
     }
@@ -482,9 +470,7 @@ struct BooksView: View {
                 ForEach(shown) { book in
                     Button { open(book) } label: {
                         PosterCard(picture: book.picture, symbol: "book.closed", title: book.title, subtitle: book.author,
-                                   progress: book.audiobook.flatMap { audio in
-                                       Downloaded.shared.resumeAt(audio).map { $0 / max(audio.duration, 1) }
-                                   }) {
+                                   progress: book.audiobook.flatMap { audio in audio.resumeAt.map { $0 / max(audio.duration, 1) } }) {
                             EmptyView()
                         } actions: {
                             if book.audiobook != nil {
@@ -508,15 +494,13 @@ struct BooksView: View {
         if book.audiobook != nil { Button(book.audiobook?.resumeAt == nil ? "Listen" : "Resume", systemImage: "play.fill") { listen(book) } }
         if book.ebook != nil { Button("Read", systemImage: "book") { read(book) } }
         Divider()
-        if Reach.shared.isOnline {
-            let missing = ServerParts.shared.has("bookDownloads")     // Shelfmark finds them.
-                ? BookFormat.allCases.filter { !book.formats.contains($0) } : []
-            ForEach(missing, id: \.self) { format in
-                Button("Get the \(format.name)…", systemImage: "arrow.down.circle") { get(format, of: book) }
-            }
-            if !missing.isEmpty { Divider() }
-            Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .book(id: book.id) }
+        let missing = ServerParts.shared.has("bookDownloads")     // Shelfmark finds them.
+            ? BookFormat.allCases.filter { !book.formats.contains($0) } : []
+        ForEach(missing, id: \.self) { format in
+            Button("Get the \(format.name)…", systemImage: "arrow.down.circle") { get(format, of: book) }
         }
+        if !missing.isEmpty { Divider() }
+        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .book(id: book.id) }
     }
 
     private func resultsGrid(_ results: [BookResults.Book]) -> some View {
@@ -550,38 +534,36 @@ struct BooksView: View {
 
     /// Something deliberate whenever there are no covers to show.
     @ViewBuilder private var placeholder: some View {
+        // Other words typed since are a search still to make.
+        let foundNothing = results?.isEmpty == true && query.trimmingCharacters(in: .whitespacesAndNewlines) == searched
         let nothing = shown.isEmpty && results?.isEmpty != false && (downloading.isEmpty || !query.isEmpty)
         if showing == .discover {
-            if isSearching {
+            if searching != nil {
                 ProgressView().controlSize(.large)
-            } else if results?.isEmpty == true {
-                ContentUnavailableView.search(text: query)
-            } else if !query.isEmpty, results == nil, ServerParts.shared.has("bookDownloads") {
+            } else if foundNothing {
+                ContentUnavailableView.search(text: searched)
+            } else if !query.isEmpty, results?.isEmpty != false, ServerParts.shared.has("bookDownloads") {
                 ContentUnavailableView("Search Every Book", systemImage: "magnifyingglass",
                                        description: Text("Press Return to look for “\(query)”."))
             } else if query.isEmpty, discovery.browse == nil {
                 Placeholder(isLoading: discovery.failure == nil, failure: discovery.failure)
             } else if query.isEmpty, let browse = discovery.browse, browse.requests.isEmpty, browse.trending.isEmpty,
                       browse.next.isEmpty, browse.lists.isEmpty {
-                ContentUnavailableView("No Requests", systemImage: "books.vertical",
-                                       description: Text("Search by title or author to get a book."))
-            }
-        } else if !Reach.shared.isOnline {
-            if shown.isEmpty {
-                if query.isEmpty {
-                    NothingDownloaded(message: "Download books from their pages to listen and read without \(Helper.serverName).")
-                } else {
-                    ContentUnavailableView.search(text: query)
+                ContentUnavailableView {
+                    Label("No Requests", systemImage: "books.vertical")
+                } description: {
+                    Text("Search by title or author to get a book.")
+                    if NeedsHardcover.applies { NeedsHardcover().padding(.top, 8).frame(maxWidth: 420) }
                 }
             }
-        } else if isSearching || (library == nil && tasks == nil && libraryFailure == nil && tasksFailure == nil) {
+        } else if searching != nil || (library == nil && tasks == nil && libraryFailure == nil && tasksFailure == nil) {
             ProgressView().controlSize(.large)
         } else if !nothing {
             EmptyView()
         } else if libraryFailed || (library == nil && tasks == nil) {
             Placeholder(isLoading: false, failure: libraryFailure ?? tasksFailure)
-        } else if results?.isEmpty == true {
-            ContentUnavailableView.search(text: query)
+        } else if foundNothing {
+            ContentUnavailableView.search(text: searched)
         } else if !query.isEmpty, library != nil {
             ContentUnavailableView("Not in Your Library", systemImage: "magnifyingglass",
                                    description: Text("Press Return to look for “\(query)”."))
@@ -608,7 +590,7 @@ struct BooksView: View {
         switch task.state {
         case "complete": "Adding to library"
         case "downloading" where (task.progress ?? 0) > 0:
-            "\(task.status) · \((task.progress ?? 0).formatted(.percent.precision(.fractionLength(0))))"
+            "\(task.status) · \(percentDone(task.progress ?? 0))"
         default: task.status
         }
     }
@@ -634,6 +616,7 @@ struct BooksView: View {
     /// Searches for the book, and opens its sheet when exactly one result is that book.
     private func get(_ format: BookFormat, of book: BookLibrary.Book) {
         query = [book.title, book.authors.first ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+        store.isSearching = true     // The toolbar doesn't notice words put in its field from here.
         Task {
             await search()
             let same = (results ?? []).filter { BookMatch.same(title: $0.title, authors: $0.authors, as: book) }
@@ -702,18 +685,15 @@ struct BooksView: View {
     private func search() async {
         let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
         // Without Shelfmark, the field only narrows the library.
-        guard !wanted.isEmpty, !isSearching, Reach.shared.isOnline, ServerParts.shared.has("bookDownloads") else { return }
-        isSearching = true
-        defer { isSearching = false }
+        guard !wanted.isEmpty, ServerParts.shared.has("bookDownloads") else { return }
+        searching = wanted
         do {
             let found: BookResults = try await Helper.call("bookSearch", ["query": wanted], timeout: 60)
-            if !query.isEmpty {
-                results = found.books
-                listID += 1
-            }
-            searchFailure = nil
+            guard searching == wanted else { return }
+            (results, searched, searching, searchFailure) = (found.books, wanted, nil, nil)
+            listID += 1
         } catch {
-            searchFailure = error.localizedDescription
+            if searching == wanted { (searching, searchFailure) = (nil, error.localizedDescription) }
         }
     }
 }
@@ -732,9 +712,9 @@ private struct FormatMarks: View {
 }
 
 /// A book's own page on the window's stack: its cover on a blur of itself, the title, the author, one quiet line of
-/// facts and Hardcover's score, Listen or Resume (Read for an ebook alone) and a "…" with the rest, Ratings & Reviews
-/// beside them (below them in a narrow window), then what Audiobookshelf has of it. It follows the shelf, so it shows
-/// where the person got to; a book deleted from its page leaves the stack.
+/// facts, Listen or Resume (Read for an ebook alone) and a "…" with the rest, Ratings & Reviews beside them (below them
+/// in a narrow window), then what Audiobookshelf has of it. It follows the shelf, so it shows where the person got to; a
+/// book deleted from its page leaves the stack.
 struct BookTitlePage: View {
     let id: String
     @Environment(Store.self) private var store
@@ -792,13 +772,12 @@ struct BookTitlePage: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .background(alignment: .top) { Backdrop(picture: book.picture).frame(height: 480) }
             if let audio = book.audiobook, let chapters = about?.chapters, chapters.count > 1 {
-                BookChapters(chapters: chapters, at: Downloaded.shared.resumeAt(audio), readTo: synced?.listenAt,
-                             play: Downloaded.shared.canListen(book) ? { listen(book, from: $0) } : nil)
+                BookChapters(chapters: chapters, at: audio.resumeAt, readTo: synced?.listenAt) { listen(book, from: $0) }
             }
             Information(rows: information(book, about))
         }
         .navigationTitle(book.title)
-        .animation(Motion.appear, value: Pictures.shared.images[book.picture ?? ""] != nil)
+        .animation(Motion.appear, value: Pictures.shared[book.picture ?? ""] != nil)
         .animation(Motion.appear, value: about?.description)
         .task {
             // tests/screens.py: "delete:ask" asks to delete it, as Delete… in the "…" menu does; "delete:yes" deletes it.
@@ -839,7 +818,7 @@ struct BookTitlePage: View {
         }
     }
 
-    /// The cover, then the title, author, facts, Hardcover's score, description and buttons beside it.
+    /// The cover, then the title, author, facts, description and buttons beside it.
     private func hero(_ book: BookLibrary.Book, _ about: BookAbout?) -> some View {
         HStack(alignment: .bottom, spacing: 32) {
             Picture(id: book.picture, title: book.title, symbol: "book.closed", width: 190)
@@ -847,34 +826,26 @@ struct BookTitlePage: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(book.title).font(.system(size: 34, weight: .bold)).lineLimit(3).textSelection(.enabled)
                 if !book.subtitle.isEmpty {
-                    Text(book.subtitle).font(.system(size: 17)).foregroundStyle(.secondary).lineLimit(2).padding(.top, 4)
+                    Text(book.subtitle).font(.system(size: 17)).foregroundStyle(Look.onBackdrop).lineLimit(2).padding(.top, 4)
                 }
                 if !book.author.isEmpty { Text(book.author).font(.system(size: 17, weight: .medium)).padding(.top, 10) }
                 let facts = facts(book, about)
                 if !facts.isEmpty {
-                    Text(facts).font(.system(size: 14)).foregroundStyle(.secondary).monospacedDigit().padding(.top, 12)
-                }
-                if let ratings = about?.ratings, ratings.scored {
-                    BookRatingLine(ratings: ratings) { reviewing = BookReviewing(ratings: ratings, source: $0) }.padding(.top, 10)
+                    Facts(facts).font(.system(size: 14)).foregroundStyle(Look.onBackdrop).monospacedDigit().padding(.top, 12)
                 }
                 if let description = about?.description, !description.isEmpty {
                     Overview(text: description, color: .primary.opacity(0.85), width: 560).padding(.top, 14)
                 }
-                // Offline, only a book on this Mac opens; the rest of the page stays as last read.
-                if Downloaded.shared.isShown(book) {
-                    HStack(spacing: 12) {
-                        primary(book)
-                        if canReadAlong(book, about) {
-                            Button { readAlong(book) } label: { Label("Read Along", systemImage: "book.pages") }
-                                .buttonStyle(GlassButton())
-                                .help("Opens the ebook at the sentence you’re at, and listens on from there")
-                        }
-                        MoreMenu { more(book, about) }
+                HStack(spacing: 12) {
+                    primary(book)
+                    if canReadAlong(book, about) {
+                        Button { readAlong(book) } label: { Label("Read Along", systemImage: "book.pages") }
+                            .buttonStyle(GlassButton())
+                            .help("Opens the ebook at the sentence you’re at, and listens on from there")
                     }
-                    .padding(.top, 24)
-                } else {
-                    NotOnThisMac().padding(.top, 24)
+                    MoreMenu { more(book, about) }
                 }
+                .padding(.top, 24)
                 if let place = synced?.place { placeCard(book, about, place).padding(.top, 16) }
             }
             .padding(.bottom, 2)
@@ -885,7 +856,7 @@ struct BookTitlePage: View {
     /// read to when that is ahead and the book has Read Along.
     private func placeCard(_ book: BookLibrary.Book, _ about: BookAbout?, _ place: SyncPlace.Place) -> some View {
         let chapters = about?.chapters ?? [], audio = book.audiobook
-        let heard = audio.flatMap { Downloaded.shared.resumeAt($0) }
+        let heard = audio?.resumeAt
         let readTo = synced?.listenAt.flatMap { at in canReadAlong(book, about) && at > (heard ?? 0) + 30 ? at : nil }
         let day = { (seconds: Double) in Date(timeIntervalSince1970: seconds).formatted(.dateTime.month(.abbreviated).day()) }
         let percent = { (fraction: Double) in min(fraction, 1).formatted(.percent.precision(.fractionLength(0))) }
@@ -894,7 +865,7 @@ struct BookTitlePage: View {
                      rest: [place.chapter, (place.mine ? "this Mac" : place.device) + ", " + day(place.at)]) {
                 Text("KOReader Sync")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Look.onBackdrop)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(.fill.tertiary, in: .capsule)
@@ -934,50 +905,46 @@ struct BookTitlePage: View {
     }
 
     @ViewBuilder private func primary(_ book: BookLibrary.Book) -> some View {
-        if let audio = book.audiobook, Downloaded.shared.canListen(book) {
-            let resumeAt = Downloaded.shared.resumeAt(audio)
+        if let audio = book.audiobook {
             Button { listen(book, fromStart: false) } label: {
-                PlayLabel(title: resumeAt == nil ? "Listen" : "Resume", left: resumeAt == nil ? "" : Downloaded.shared.left(audio))
+                PlayLabel(title: audio.resumeAt == nil ? "Listen" : "Resume", left: audio.resumeAt == nil ? "" : audio.left)
                     .waitsToPlay(.book(audio.item))
             }
             .buttonStyle(PrimaryButton())
             .disabled(Player.shared.isBusy(besides: .book(audio.item)))
-        } else if Downloaded.shared.canRead(book) {
+        } else if book.ebook != nil {
             Button { read(book) } label: { Label("Read", systemImage: "book.fill") }
                 .buttonStyle(PrimaryButton())
         }
     }
 
     @ViewBuilder private func more(_ book: BookLibrary.Book, _ about: BookAbout?) -> some View {
-        let downloads = Downloaded.shared
-        if let audio = book.audiobook, downloads.canListen(book), downloads.resumeAt(audio) != nil {
+        if book.audiobook?.resumeAt != nil {
             Button("Listen from Beginning", systemImage: "arrow.counterclockwise") { listen(book, fromStart: true) }
         }
-        if downloads.canListen(book), downloads.canRead(book) {
+        if book.audiobook != nil, book.ebook != nil {
             Button(canReadAlong(book, about) ? "Read Without Listening" : "Read", systemImage: "book") { read(book) }
         }
         Divider()
         BookDownloadItems(book: book)
-        if Reach.shared.isOnline {
-            Divider()
-            let missing = ServerParts.shared.has("bookDownloads")     // Shelfmark finds them.
-                ? BookFormat.allCases.filter { !book.formats.contains($0) } : []
-            ForEach(missing, id: \.self) { format in
-                Button("Get the \(format.name)…", systemImage: "arrow.down.circle") { get(format, of: book) }
-            }
-            if !missing.isEmpty { Divider() }
-            Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .book(id: book.id) }
+        Divider()
+        let missing = ServerParts.shared.has("bookDownloads")     // Shelfmark finds them.
+            ? BookFormat.allCases.filter { !book.formats.contains($0) } : []
+        ForEach(missing, id: \.self) { format in
+            Button("Get the \(format.name)…", systemImage: "arrow.down.circle") { get(format, of: book) }
         }
+        if !missing.isEmpty { Divider() }
+        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .book(id: book.id) }
     }
 
     private func information(_ book: BookLibrary.Book, _ about: BookAbout?) -> [(String, String)] {
-        let audio = book.audiobook, downloads = Downloaded.shared
+        let audio = book.audiobook
         let day = { (seconds: Double) in Date(timeIntervalSince1970: seconds).formatted(.dateTime.month().day().year()) }
         let progress: String = {
             guard let audio else { return "" }
             if audio.finished == true { return "Finished" }
-            guard let at = downloads.resumeAt(audio), audio.duration > 0 else { return "" }
-            return min(at / audio.duration, 0.99).formatted(.percent.precision(.fractionLength(0))) + " · " + downloads.left(audio)
+            guard let at = audio.resumeAt, audio.duration > 0 else { return "" }
+            return min(at / audio.duration, 0.99).formatted(.percent.precision(.fractionLength(0))) + " · " + audio.left
         }()
         let files = about.map { $0.audioFiles > 1 ? "\($0.audioFiles) files" : "" } ?? ""
         let format = about?.ebookFormat.uppercased() ?? ""
@@ -998,9 +965,9 @@ struct BookTitlePage: View {
                 ("Added", day(book.added))]
     }
 
-    /// Whether Read Along can open from here: matched, and both formats open on this Mac now.
+    /// Whether Read Along can open from here: the book has both formats, matched.
     private func canReadAlong(_ book: BookLibrary.Book, _ about: BookAbout?) -> Bool {
-        about?.readAlong == .ready && Downloaded.shared.canListen(book) && Downloaded.shared.canRead(book)
+        about?.readAlong == .ready && book.audiobook != nil && book.ebook != nil
     }
 
     /// From where the person left it, the start, or a chapter's start.
@@ -1020,7 +987,7 @@ struct BookTitlePage: View {
             dismissWindow(id: "player")
         }
         openWindow(id: "reader")
-        let time = (isPlaying ? player.time : nil) ?? Downloaded.shared.resumeAt(audio) ?? 0
+        let time = (isPlaying ? player.time : nil) ?? audio.resumeAt ?? 0
         Task { await Reader.shared.readAlong(Reader.Book(ebook: ebook.item, audio: audio.item, title: book.title), from: time) }
     }
 
@@ -1096,8 +1063,8 @@ private struct BookChapters: View {
     let at: Double?
     /// When the sentence the person read to is read in the audiobook, with KOReader sync and Read Along.
     let readTo: Double?
-    /// Nil while the audiobook can't play, as offline when it isn't on this Mac.
-    let play: ((Double) -> Void)?
+    /// From a chapter's start.
+    let play: (Double) -> Void
     @State private var showsAll = false
 
     private static let few = 6
@@ -1107,6 +1074,7 @@ private struct BookChapters: View {
         let read = readTo.flatMap { at in chapters.lastIndex { $0.start <= at } }
         let first = max(0, min((current ?? 0) - 1, chapters.count - Self.few))
         let rows = showsAll ? Array(chapters.indices) : Array(first..<min(first + Self.few, chapters.count))
+        let counts = !numberThemselves(chapters.map(\.title))
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 SectionHeader("Chapters", count: chapters.count)
@@ -1121,10 +1089,13 @@ private struct BookChapters: View {
             .frame(maxWidth: 720)
             VStack(spacing: 0) {
                 ForEach(rows, id: \.self) { index in
-                    ChapterRow(number: index + 1, chapter: chapters[index], at: index == current ? at : nil, isReadTo: index == read, play: play)
-                    if index != rows.last { Divider().padding(.leading, 48) }
+                    ChapterRow(number: index + 1, counts: counts, chapter: chapters[index], at: index == current ? at : nil,
+                               isReadTo: index == read, play: play)
+                    if index != rows.last { Divider().padding(counts ? .leading : .horizontal, counts ? 48 : 8) }
                 }
             }
+            // The names under the heading, where they begin their rows.
+            .padding(.horizontal, counts ? 0 : -8)
             .frame(maxWidth: 720, alignment: .leading)
         }
         .padding(.horizontal, Look.page)
@@ -1139,8 +1110,8 @@ private struct PlaceRow<End: View>: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 20)
-            Text("\(Text(lead).fontWeight(.semibold))\(Text(([""] + [rest.filter { !$0.isEmpty }.joined(separator: " · ")]).joined(separator: ", ")).foregroundStyle(.secondary))")
+            Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(Look.onBackdrop).frame(width: 20)
+            Text("\(Text(lead).fontWeight(.semibold))\(Text(([""] + [rest.filter { !$0.isEmpty }.joined(separator: " · ")]).joined(separator: ", ")).foregroundStyle(Look.onBackdrop))")
                 .font(.system(size: 14))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -1151,30 +1122,30 @@ private struct PlaceRow<End: View>: View {
 }
 
 /// One chapter: its number, or Play under the pointer, its title, and its length, or what is
-/// left of it where the person is.
+/// left of it where the person is. Where the names have their own numbers (`counts` is false), Play comes by the length.
 private struct ChapterRow: View {
     let number: Int
+    let counts: Bool
     let chapter: BookAbout.Chapter
     /// Where the person is, when that is in this chapter.
     let at: Double?
     /// Whether the person read to this chapter, on the KOReader sync server.
     let isReadTo: Bool
-    let play: ((Double) -> Void)?
+    let play: (Double) -> Void
     @State private var isHovered = false
 
     var body: some View {
         let length = max(chapter.end - chapter.start, 0)
-        let shows = isHovered && play != nil
-        Button { play?(chapter.start) } label: {
+        Button { play(chapter.start) } label: {
+            let playSymbol = Image(systemName: "play.fill").font(.system(size: 13)).foregroundStyle(.secondary).opacity(isHovered ? 1 : 0)
             HStack(spacing: 12) {
-                ZStack {
-                    Text("\(number)").opacity(shows ? 0 : 1)
-                    Image(systemName: "play.fill").opacity(shows ? 1 : 0)
+                if counts {
+                    ZStack {
+                        Text("\(number)").font(.system(size: 13)).foregroundStyle(.secondary).monospacedDigit().opacity(isHovered ? 0 : 1)
+                        playSymbol
+                    }
+                    .frame(width: 28)
                 }
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .frame(width: 28)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(chapter.title.isEmpty ? "Chapter \(number)" : chapter.title)
                         .font(.system(size: 13, weight: at == nil && !isReadTo ? .regular : .semibold))
@@ -1182,6 +1153,7 @@ private struct ChapterRow: View {
                     if let at, length > 0 { ThinBar(value: (at - chapter.start) / length).frame(maxWidth: 200) }
                 }
                 Spacer(minLength: 12)
+                if !counts { playSymbol }
                 if isReadTo, at == nil {
                     Text("You read to here").font(.system(size: 13, weight: .medium)).foregroundStyle(.tint)
                 } else {
@@ -1194,13 +1166,12 @@ private struct ChapterRow: View {
             .padding(.vertical, 9)
             .padding(.horizontal, 8)
             .contentShape(.rect)
-            .background(shows ? Color.primary.opacity(0.06) : .clear, in: .rect(cornerRadius: 8))
+            .background(isHovered ? Color.primary.opacity(0.06) : .clear, in: .rect(cornerRadius: 8))
         }
         .buttonStyle(.plain)
-        .disabled(play == nil)
         .onHover { isHovered = $0 }
         .animation(Motion.hover, value: isHovered)
-        .help(play == nil ? "" : "Listen from here")
+        .help("Listen from here")
         .accessibilityLabel("\(chapter.title.isEmpty ? "Chapter \(number)" : chapter.title), \(runtime(max(1, Int((length / 60).rounded()))))")
     }
 }
@@ -1237,7 +1208,7 @@ struct BookSheet: View {
                     .shadow(color: .black.opacity(0.3), radius: 14, y: 8)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(book.title).font(.title.bold()).lineLimit(3).textSelection(.enabled)
-                    if !book.byline.isEmpty { Text(book.byline).font(.title3).foregroundStyle(.secondary) }
+                    if !book.byline.isEmpty { Text(book.byline).font(.title3).foregroundStyle(Look.onBackdrop) }
                     HStack(spacing: 12) {
                         Picker("Format", selection: Binding(get: { format }, set: { choose($0) })) {
                             ForEach(BookFormat.allCases, id: \.self) { Text($0.name) }
@@ -1248,7 +1219,7 @@ struct BookSheet: View {
                         .disabled(isSending)
                         if owned.contains(format) {
                             Label("Already in your library", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Look.onBackdrop)
                                 .transition(.opacity)
                         }
                     }
@@ -1267,9 +1238,7 @@ struct BookSheet: View {
 
             HStack(spacing: 12) {
                 if added.contains(format) || sendFailure != nil {
-                    Label(added.contains(format) ? "Added" : sendFailure ?? "",
-                          systemImage: added.contains(format) ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.multicolor)
+                    Outcome(added.contains(format) ? "Added" : sendFailure ?? "", isDone: added.contains(format))
                         .fontWeight(.medium)
                         .transition(.opacity)
                 }
@@ -1292,7 +1261,7 @@ struct BookSheet: View {
         }
         .frame(width: 840)
         .background(alignment: .top) { Backdrop(picture: book.picture).frame(height: 240) }
-        .animation(Motion.appear, value: Pictures.shared.images[book.picture ?? ""] != nil)
+        .animation(Motion.appear, value: Pictures.shared[book.picture ?? ""] != nil)
         .animation(Motion.appear, value: format)
         .interactiveDismissDisabled(isSending)
         .task(id: "\(format) \(store.reloads)") { await load(format) }     // Try Again reads a failed one again.

@@ -1,15 +1,17 @@
 import SwiftUI
 
-/// Books on the iPad, as the Mac's: the page's title with the order and Library | Discover beside it, Continue
-/// Listening, then a wall of covers. A cover opens its book's page; holding it offers Listen, Read and Delete. Offline,
-/// only what is on this iPad. Discover (BookDiscover.swift) has books to get, pushed on this tab's stack.
+/// Books on the iPad, as the Mac's: a search field, the page's title with the order and Library | Discover beside it,
+/// Continue Listening, then a wall of covers. A cover opens its book's page; holding it offers Listen, Read and Delete.
+/// Discover (BookDiscover.swift) has books to get, pushed on this tab's stack.
 struct PadBooks: View {
     enum Sort: String, CaseIterable { case added = "Recently Added", title = "Title", author = "Author" }
 
     @Environment(Store.self) private var store
-    @State private var sort = Sort.added
+    /// What the library's covers are narrowed to.
+    @State private var search = Preview.word("search") ?? ""
+    @State private var finding = BookSearch()
+    @AppStorage("bookSort") private var sort = Sort.added
     @State private var path = NavigationPath()
-    @State private var deleting: Deletable?
     @State private var reading: Reader.Book?
     /// Library or Discover, as this iPad last showed it.
     @AppStorage("booksShown") private var savedShown = BooksScreen.Shown.library
@@ -17,16 +19,14 @@ struct PadBooks: View {
     @State private var previewShown = Preview.word("books").flatMap { BooksScreen.Shown(rawValue: $0.capitalized) }
     @State private var position = ScrollPosition()
 
-    private var canDiscover: Bool {
-        Reach.shared.isOnline && (ServerParts.shared.has("hardcover") || ServerParts.shared.has("bookDownloads"))
-    }
+    private var canDiscover: Bool { ServerParts.shared.has("hardcover") || ServerParts.shared.has("bookDownloads") }
     private var isDiscover: Bool { canDiscover && (previewShown ?? savedShown) == .discover }
     private var choice: Binding<BooksScreen.Shown> {
         Binding(get: { isDiscover ? .discover : .library }, set: { if previewShown != nil { previewShown = $0 } else { savedShown = $0 } })
     }
 
     private var books: [BookLibrary.Book] {
-        let all = (store.books?.books ?? []).filter { store.isShown($0) }
+        let all = (store.books?.books ?? []).filter { $0.matches(search) }
         let byTitle = { (a: BookLibrary.Book, b: BookLibrary.Book) in a.title.localizedStandardCompare(b.title) == .orderedAscending }
         return switch sort {
         case .added: all.sorted { $0.added > $1.added }
@@ -40,8 +40,7 @@ struct PadBooks: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: PadLook.section) {
-                    OfflineNote(margin: PadLook.page)
-                    if !books.isEmpty || canDiscover {
+                    if !books.isEmpty || canDiscover || !search.isEmpty {
                         HStack(alignment: .firstTextBaseline, spacing: 24) {
                             Text("Books").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                             Spacer(minLength: 12)
@@ -64,23 +63,23 @@ struct PadBooks: View {
                         .padding(.horizontal, PadLook.page)
                     }
                     if isDiscover {
-                        BookDiscover(position: $position)
-                    } else if !listening.isEmpty {
+                        BookDiscover(position: $position, search: finding)
+                    } else if !listening.isEmpty, search.isEmpty {
                         continueListening(listening)
                     }
                     if !isDiscover, !books.isEmpty {
                         VStack(alignment: .leading, spacing: 16) {
-                            if !listening.isEmpty { SectionTitle("All Books") }
+                            if !listening.isEmpty, search.isEmpty { SectionTitle("All Books") }
                             PadPosterGrid {
                                 ForEach(books) { book in
                                     NavigationLink(value: book) {
                                         PadPoster(picture: book.picture, title: book.title, subtitle: book.author, symbol: "book.closed",
                                                   progress: book.audiobook.flatMap { audio in
-                                                      Downloaded.shared.resumeAt(audio).map { $0 / max(audio.duration, 1) }
+                                                      audio.resumeAt.map { $0 / max(audio.duration, 1) }
                                                   })
                                     }
                                     .buttonStyle(Pressable())
-                                    .contextMenu { menu(book) }
+                                    .contextMenu(deleting: .book(id: book.id)) { menu(book) }
                                 }
                             }
                         }
@@ -88,6 +87,7 @@ struct PadBooks: View {
                 }
                 .padding(.vertical, 16)
             }
+            .searchesBooks(isDiscover ? .discover : .library, library: $search, any: finding)
             .scrollPosition($position)
             .overlay { if !isDiscover { placeholder(isEmpty: books.isEmpty) } }
             .overlay(alignment: .bottom) { if isDiscover { QuickRequestBar() } }
@@ -104,14 +104,13 @@ struct PadBooks: View {
                     path.append(book)
                 }
             }
-            .deletes($deleting)
             .fullScreenCover(item: $reading) { _ in ReaderScreen() }
             .onChange(of: reading) { if let reading { Task { await Reader.shared.open(reading) } } }
             .serverItem()
             .libraryDestinations()
             .bookPlaces()
         }
-        .environment(\.openTitle) { path.append($0) }
+        .opensTitles(on: $path)
         .pageHistory($path)
         .environment(\.openBook, OpenBookAction { place in
             if case .book(let card) = place, let book = store.books?.book(card) { path.append(book) } else { path.append(place) }
@@ -122,15 +121,14 @@ struct PadBooks: View {
         PadShelf(title: "Continue Listening") {
             ForEach(books) { book in
                 if let audiobook = book.audiobook {
-                    let downloads = Downloaded.shared
                     Button { listen(book, fromStart: false) } label: {
-                        PadPoster(picture: book.picture, title: book.title, subtitle: downloads.left(audiobook), symbol: "headphones",
-                                  progress: (downloads.resumeAt(audiobook) ?? 0) / max(audiobook.duration, 1), aspect: 1)
+                        PadPoster(picture: book.picture, title: book.title, subtitle: audiobook.left, symbol: "headphones",
+                                  progress: (audiobook.resumeAt ?? 0) / max(audiobook.duration, 1), aspect: 1)
                     }
                     .waitsToPlay(over: .book(audiobook.item))
                     .buttonStyle(Pressable())
                     .frame(width: PadLook.poster)
-                    .contextMenu {
+                    .contextMenu(deleting: .book(id: book.id)) {
                         Button("Go to Book", systemImage: "book.closed") { path.append(book) }
                         menu(book)
                     }
@@ -139,18 +137,14 @@ struct PadBooks: View {
         }
     }
 
-    /// A cover's menu: what its page's "…" has, with Listen and Read first.
+    /// A cover's menu: what its page's "…" has, with Listen and Read first, and Delete… after these.
     @ViewBuilder private func menu(_ book: BookLibrary.Book) -> some View {
-        if let audio = book.audiobook, store.canListen(book) {
-            Button(Downloaded.shared.resumeAt(audio) == nil ? "Listen" : "Resume", systemImage: "play.fill") { listen(book, fromStart: false) }
+        if let audio = book.audiobook {
+            Button(audio.resumeAt == nil ? "Listen" : "Resume", systemImage: "play.fill") { listen(book, fromStart: false) }
         }
-        if store.canRead(book) { Button("Read", systemImage: "book") { reading = Reader.Book(book) } }
+        if book.ebook != nil { Button("Read", systemImage: "book") { reading = Reader.Book(book) } }
         Divider()
         BookDownloadItems(book: book)
-        if Reach.shared.isOnline {
-            Divider()
-            Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .book(id: book.id) }
-        }
     }
 
     private func listen(_ book: BookLibrary.Book, fromStart: Bool) {
@@ -160,12 +154,12 @@ struct PadBooks: View {
 
     @ViewBuilder private func placeholder(isEmpty: Bool) -> some View {
         if isEmpty {
-            if !Reach.shared.isOnline {
-                NothingDownloaded(message: "Download books from their pages to listen and read without \(Helper.serverName).")
-            } else if let failure = store.booksFailure {
-                EmptyScreen(title: "Audiobookshelf Isn’t Answering", symbol: "exclamationmark.triangle", message: failure)
+            if let failure = store.booksFailure {
+                EmptyScreen(notAnswering: "Audiobookshelf", failure: failure, store: store)
             } else if store.books == nil {
                 ProgressView()
+            } else if !search.isEmpty {
+                ContentUnavailableView.search(text: search)
             } else {
                 EmptyScreen(title: "No Books Yet", symbol: "books.vertical", message: "Books you get show here.")
             }
@@ -174,9 +168,8 @@ struct PadBooks: View {
 }
 
 /// A book's page on the iPad: its cover over a blur of itself under the bars, the title, the author, one quiet line of
-/// facts and Hardcover's score, Listen or Resume (Read for an ebook alone) and a "…" with the rest, Ratings & Reviews
-/// beside them on a 13-inch iPad held sideways (below them otherwise), then what Audiobookshelf has of it. Offline, only a book on this iPad opens;
-/// the rest of the page stays as last read.
+/// facts, Listen or Resume (Read for an ebook alone) and a "…" with the rest, Ratings & Reviews beside them on a 13-inch
+/// iPad held sideways (below them otherwise), then what Audiobookshelf has of it.
 struct PadBook: View {
     let book: BookLibrary.Book
     @Environment(Store.self) private var store
@@ -202,6 +195,8 @@ struct PadBook: View {
             // Beside the cover and a column wide enough for the buttons, with room between them: so on a 13-inch iPad
             // held sideways, and below on an 11-inch one.
             let beside = width - 2 * PadLook.page >= 210 + 32 + 520 + 40 + 380
+            // On an 11-inch iPad held upright, an audiobook's hours, Read Along and "…" fit one line only this way.
+            let margin: CGFloat = width - 2 * PadLook.page < 210 + 32 + 520 ? 20 : 26
             VStack(alignment: .leading, spacing: 32) {
                 HStack(alignment: .top, spacing: 0) {
                     HStack(alignment: .bottom, spacing: 32) {
@@ -210,35 +205,31 @@ struct PadBook: View {
                             .frame(width: 210)
                             .shadow(color: .black.opacity(0.35), radius: 18, y: 10)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(book.title).font(.largeTitle.bold()).lineLimit(3).minimumScaleFactor(0.7).accessibilityAddTraits(.isHeader)
+                            Text(book.title).font(.largeTitle.bold()).lineLimit(3).minimumScaleFactor(0.7).readableOnPicture()
+                                .accessibilityAddTraits(.isHeader)
                             if !book.subtitle.isEmpty {
-                                Text(book.subtitle).font(.title3).foregroundStyle(.white.opacity(0.75)).lineLimit(2).padding(.top, 4)
+                                Text(book.subtitle).font(.title3).foregroundStyle(.white.opacity(0.75)).lineLimit(2).readableOnPicture()
+                                    .padding(.top, 4)
                             }
-                            if !book.author.isEmpty { Text(book.author).font(.headline).padding(.top, 10) }
+                            if !book.author.isEmpty { Text(book.author).font(.headline).readableOnPicture().padding(.top, 10) }
                             PadFacts(parts: [book.about, about?.genres.first ?? "",
                                              BookFormat.allCases.filter(book.formats.contains).map(\.name).joined(separator: " and "),
                                              runtime(Int((audio?.duration ?? 0) / 60)), audio?.finished == true ? "Finished" : "",
                                              Downloaded.shared.isKept(book) ? "On This iPad" : ""])
-                            if let ratings = about?.ratings, ratings.scored {
-                                BookRatingLine(ratings: ratings, font: .subheadline.weight(.semibold)) { reviewing = BookReviewing(ratings: ratings, source: $0) }
-                                    .padding(.top, 10)
-                            }
                             if let description = about?.description, !description.isEmpty {
                                 PadOverview(text: description).padding(.top, 14)
                             }
-                            if store.isShown(book) {
-                                HStack(spacing: 12) {
-                                    primary(book)
-                                    if canReadAlong(book, about) {
-                                        Button { readAlong(book) } label: { Label("Read Along", systemImage: "book.pages") }
-                                            .buttonStyle(PadGlassButton())
-                                    }
-                                    PadMoreButton { more(book, about) }
+                            // Onto a second line with the largest text.
+                            Flow(spacing: 12, lineSpacing: 12) {
+                                primary(book, margin: margin)
+                                if canReadAlong(book, about) {
+                                    Button { readAlong(book) } label: { Label("Read Along", systemImage: "book.pages") }
+                                        .buttonStyle(PadGlassButton(margin: margin))
                                 }
-                                .padding(.top, 26)
-                            } else {
-                                NotOnThisDevice(onPicture: true).padding(.top, 26)
+                                PadMoreButton { more(book, about) }
+                                    .deletes($deleting)
                             }
+                            .padding(.top, 26)
                             if let synced, let place = synced.place {
                                 BookPlaceCard(book: book, about: about, synced: synced, place: place, listen: canReadAlong(book, about) ? { start in
                                     Task { await Player.shared.play(.book(book.audiobook?.item ?? "", picture: book.picture), fromStart: false, at: start) }
@@ -264,16 +255,15 @@ struct PadBook: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .background { CoverBackdrop(picture: book.picture) }
             if let audio, let chapters = about?.chapters, chapters.count > 1 {
-                BookChapterList(chapters: chapters, at: Downloaded.shared.resumeAt(audio), readTo: synced?.listenAt, play: store.canListen(book) ? { start in
+                BookChapterList(chapters: chapters, at: audio.resumeAt, readTo: synced?.listenAt, play: { start in
                     Task { await Player.shared.play(.book(audio.item, picture: book.picture), fromStart: false, at: start) }
-                } : nil, isPad: true)
+                }, isPad: true)
                 .id("chapters")
             }
             PadInformation(rows: bookInformation(book, about))
         }
         .navigationBarTitleDisplayMode(.inline)
         .serverItem()
-        .deletes($deleting)
         .sheet(item: $reviewing) { BookReviewsSheet(reviewing: $0) }
         .fullScreenCover(item: $reading) { _ in ReaderScreen() }
         .onChange(of: reading) {
@@ -324,35 +314,31 @@ struct PadBook: View {
         }
     }
 
-    @ViewBuilder private func primary(_ book: BookLibrary.Book) -> some View {
-        let downloads = Downloaded.shared
-        if let audio = book.audiobook, store.canListen(book) {
-            let resumeAt = downloads.resumeAt(audio)
+    @ViewBuilder private func primary(_ book: BookLibrary.Book, margin: CGFloat) -> some View {
+        if let audio = book.audiobook {
             Button { listen(book, fromStart: false) } label: {
-                PadPlayLabel(title: resumeAt == nil ? "Listen" : "Resume", left: resumeAt == nil ? "" : downloads.left(audio))
+                PadPlayLabel(title: audio.resumeAt == nil ? "Listen" : "Resume", left: audio.resumeAt == nil ? "" : audio.left)
                     .waitsToPlay(.book(audio.item))
             }
-            .buttonStyle(PadPrimaryButton())
+            .buttonStyle(PadPrimaryButton(margin: margin))
             .disabled(Player.shared.isBusy(besides: .book(audio.item)))
-        } else if store.canRead(book) {
+        } else if book.ebook != nil {
             Button { reading = Reader.Book(book) } label: { Label("Read", systemImage: "book.fill") }
-                .buttonStyle(PadPrimaryButton())
+                .buttonStyle(PadPrimaryButton(margin: margin))
         }
     }
 
     @ViewBuilder private func more(_ book: BookLibrary.Book, _ about: BookAbout?) -> some View {
-        if let audio = book.audiobook, store.canListen(book), Downloaded.shared.resumeAt(audio) != nil {
+        if let audio = book.audiobook, audio.resumeAt != nil {
             Button("Listen from Beginning", systemImage: "arrow.counterclockwise") { listen(book, fromStart: true) }
         }
-        if store.canListen(book), store.canRead(book) {
+        if book.audiobook != nil, book.ebook != nil {
             Button(canReadAlong(book, about) ? "Read Without Listening" : "Read", systemImage: "book") { reading = Reader.Book(book) }
         }
         Divider()
         BookDownloadItems(book: book)
-        if Reach.shared.isOnline {
-            Divider()
-            Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .book(id: book.id) }
-        }
+        Divider()
+        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .book(id: book.id) }
     }
 
     private func listen(_ book: BookLibrary.Book, fromStart: Bool) {
@@ -361,7 +347,7 @@ struct PadBook: View {
     }
 
     private func canReadAlong(_ book: BookLibrary.Book, _ about: BookAbout?) -> Bool {
-        about?.readAlong == .ready && store.canListen(book) && store.canRead(book)
+        about?.readAlong == .ready && book.audiobook != nil && book.ebook != nil
     }
 
     /// The ebook at the sentence the person is at in the audiobook, which plays on from there under the text.
@@ -373,8 +359,8 @@ struct PadBook: View {
 }
 
 /// A book not in the library on the iPad, pushed as PadBook is: its cover over a blur of itself under the bars, the
-/// title, the author, one quiet line of facts and Hardcover's score, its description, Get Ebook and Get Audiobook with
-/// Choose a Copy under them, Ratings & Reviews beside them or below, then the other books of its series.
+/// title, the author, one quiet line of facts, its description, Get Ebook and Get Audiobook with Choose a Copy under
+/// them, Ratings & Reviews beside them or below, then the other books of its series.
 struct PadBookToGet: View {
     let card: BookCard
     @Environment(\.openBook) private var openBook
@@ -409,9 +395,9 @@ struct PadBookToGet: View {
                                 subtitle(card.subtitle)
                                 author(shown)
                             }
-                            // What the page's answer brings, in room kept from the first frame (the facts, the ratings
-                            // and three lines of description, drawn with the views that show them, so the room is as
-                            // tall as they are), so the title, the cover and the buttons stay put as it comes.
+                            // What the page's answer brings, in room kept from the first frame (the facts and three
+                            // lines of description, drawn with the views that show them, so the room is as tall as they
+                            // are), so the title, the cover and the buttons stay put as it comes.
                             ZStack(alignment: .topLeading) {
                                 VStack(alignment: .leading, spacing: 0) {
                                     if !known {
@@ -419,8 +405,6 @@ struct PadBookToGet: View {
                                         Text(" ").font(.headline).padding(.top, 10)
                                     }
                                     PadFacts(parts: [" "])
-                                    HStack(spacing: 7) { RatingMark(kind: .hardcover); Image(systemName: "star.fill").imageScale(.small); Text(" ") }
-                                        .font(.subheadline.weight(.semibold)).padding(.top, 10)
                                     PadOverview(text: " \n \n ").padding(.top, 14)
                                 }
                                 .hidden()
@@ -432,10 +416,6 @@ struct PadBookToGet: View {
                                         }
                                         PadFacts(parts: [shown.year.map(String.init) ?? "", details.genre ?? "",
                                                          details.pages.map { "\($0) pages" } ?? "", shown.place ?? ""])
-                                        if let ratings = details.ratings, ratings.scored {
-                                            BookRatingLine(ratings: ratings, font: .subheadline.weight(.semibold)) { reviewing = BookReviewing(ratings: ratings, source: $0) }
-                                                .padding(.top, 10)
-                                        }
                                         if let description = details.description, !description.isEmpty {
                                             PadOverview(text: description).padding(.top, 14)
                                         }
@@ -445,14 +425,14 @@ struct PadBookToGet: View {
                                     VStack(alignment: .leading, spacing: 0) {
                                         if !known { author(shown) }
                                         PadFacts(parts: [shown.year.map(String.init) ?? "", shown.place ?? ""])
-                                        if failure == nil { PendingLines(widths: [150, 520, 520, 340], tops: [10, 14, 0, 0], line: 20) }
+                                        if failure == nil { PendingLines(widths: [520, 520, 340], tops: [14, 0, 0], line: 20) }
                                     }
                                     .transition(.opacity)
                                 }
                             }
-                            .animation(.easeOut(duration: 0.2), value: details == nil)
+                            .animation(Motion.appear, value: details == nil)
                             PadBookGetButtons(card: shown).padding(.top, 26)
-                            if shown.library == nil, ServerParts.shared.has("bookDownloads"), Reach.shared.isOnline {
+                            if shown.library == nil, ServerParts.shared.has("bookDownloads") {
                                 ChooseACopy(copies: copies, card: shown, onPicture: true).padding(.top, 12)
                             }
                         }
@@ -488,13 +468,12 @@ struct PadBookToGet: View {
                 })
             }
             if details == nil, let failure {
-                Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                Outcome(failure)
                     .padding(.horizontal, PadLook.page)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
         .serverItem()
-        .overlay(alignment: .bottom) { QuickRequestBar() }
         .sheet(item: $reviewing) { BookReviewsSheet(reviewing: $0) }
         .sheet(item: $copies.found) { BookCopiesSheet(book: $0, opening: .ebook) }
         .task { await load() }
@@ -519,12 +498,12 @@ struct PadBookToGet: View {
 
     @ViewBuilder private func subtitle(_ subtitle: String?) -> some View {
         if let subtitle, !subtitle.isEmpty {
-            Text(subtitle).font(.title3).foregroundStyle(.white.opacity(0.75)).lineLimit(2).padding(.top, 4)
+            Text(subtitle).font(.title3).foregroundStyle(.white.opacity(0.75)).lineLimit(2).readableOnPicture().padding(.top, 4)
         }
     }
 
     @ViewBuilder private func author(_ card: BookCard) -> some View {
-        if !card.author.isEmpty { Text(card.author).font(.headline).padding(.top, 10) }
+        if !card.author.isEmpty { Text(card.author).font(.headline).readableOnPicture().padding(.top, 10) }
     }
 
     private func load() async {
@@ -561,18 +540,22 @@ struct PadFeaturedBook: View {
                         .textCase(.uppercase)
                         .tracking(1.2)
                         .foregroundStyle(.white.opacity(0.7))
+                        .readableOnPicture()
                         .padding(.bottom, 8)
                 }
                 Button { openBook(.book(card)) } label: {
                     Text(card.title).font(.largeTitle.bold()).lineLimit(2).minimumScaleFactor(0.7).multilineTextAlignment(.leading)
+                        .readableOnPicture()
                 }
                 .buttonStyle(.plain)
-                if !card.author.isEmpty { Text(card.author).font(.headline).padding(.top, 6) }
+                if !card.author.isEmpty { Text(card.author).font(.headline).readableOnPicture().padding(.top, 6) }
                 PadFacts(parts: [card.year.map(String.init) ?? "", details.genre ?? "", details.pages.map { "\($0) pages" } ?? "",
                                  card.place ?? ""])
                     .padding(.top, -6)
                 if let ratings = details.ratings, ratings.scored {
-                    BookRatingLine(ratings: ratings, font: .subheadline.weight(.semibold)) { reviewing = BookReviewing(ratings: ratings, source: $0) }.padding(.top, 10)
+                    BookRatingLine(ratings: ratings, font: .subheadline.weight(.semibold)) { reviewing = BookReviewing(ratings: ratings, source: $0) }
+                        .readableOnPicture()
+                        .padding(.top, 10)
                 }
                 if let description = details.description, !description.isEmpty {
                     // Hardcover's descriptions often run to several paragraphs; the first is enough here.
@@ -587,7 +570,7 @@ struct PadFeaturedBook: View {
         .padding(28)
         .background {
             Color.black.overlay {
-                if let image = card.picture.flatMap({ Pictures.shared.images[$0] }) {
+                if let image = card.picture.flatMap({ Pictures.shared[$0] }) {
                     Image(uiImage: image).resizable().scaledToFill().blur(radius: 60, opaque: true).opacity(0.7).transition(.opacity)
                 }
             }
@@ -596,7 +579,7 @@ struct PadFeaturedBook: View {
         }
         .clipShape(.rect(cornerRadius: 24, style: .continuous))
         .padding(.horizontal, PadLook.page)
-        .animation(.easeOut(duration: 0.25), value: card.picture.flatMap { Pictures.shared.images[$0] } != nil)
+        .animation(Motion.appear, value: card.picture.flatMap { Pictures.shared[$0] } != nil)
         .sheet(item: $reviewing) { BookReviewsSheet(reviewing: $0) }
     }
 }
@@ -609,12 +592,13 @@ private struct PadBookGetButtons: View {
     @State private var gets = BookGets.shared
 
     var body: some View {
-        HStack(spacing: 12) {
+        // Onto a second line with the largest text.
+        Flow(spacing: 12, lineSpacing: 12) {
             if card.library != nil {
                 PadStatus(state: "In your library")
                 Button { openBook(.book(card)) } label: { Label("Open in Library", systemImage: "books.vertical") }
                     .buttonStyle(PadGlassButton())
-            } else if ServerParts.shared.has("bookDownloads"), Reach.shared.isOnline {
+            } else if ServerParts.shared.has("bookDownloads") {
                 ForEach(BookFormat.allCases, id: \.self) { format in
                     if gets.isAsked(card, format) {
                         let waiting = gets.isWaiting(card, format) || gets.isSending(card, format)
@@ -633,7 +617,7 @@ private struct PadBookGetButtons: View {
                 }
             }
         }
-        .animation(.smooth, value: BookFormat.allCases.map { gets.isAsked(card, $0) })
+        .animation(Motion.layout, value: BookFormat.allCases.map { gets.isAsked(card, $0) })
     }
 }
 
@@ -642,7 +626,7 @@ private struct CoverBackdrop: View {
     let picture: String?
     @Environment(\.barsOverPicture) private var bars
 
-    private var image: UIImage? { picture.flatMap { Pictures.shared.images[$0] } }
+    private var image: UIImage? { picture.flatMap { Pictures.shared[$0] } }
 
     var body: some View {
         Color.black
@@ -652,14 +636,12 @@ private struct CoverBackdrop: View {
                     Image(uiImage: image).resizable().scaledToFill().blur(radius: 60, opaque: true).opacity(0.7).transition(.opacity)
                 }
             }
-            .overlay {
-                LinearGradient(stops: [.init(color: Color(.systemBackground).opacity(0), location: 0.55),
-                                       .init(color: Color(.systemBackground), location: 1)], startPoint: .top, endPoint: .bottom)
-            }
+            // Below the words, which end 40 points above the page's next part.
+            .overlay { PageFade(page: Color(.systemBackground), start: 0.55, foot: 40 + 60) }
             .clipped()
         .padding(.bottom, -60)     // On under the start of what follows.
         .stretchesOnPull(under: bars)
-        .animation(.easeOut(duration: 0.25), value: image != nil)
+        .animation(Motion.appear, value: image != nil)
         .accessibilityHidden(true)
     }
 }

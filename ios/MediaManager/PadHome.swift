@@ -10,8 +10,7 @@ enum PadLook {
 }
 
 /// Home on the iPad, as the Mac's: the newest additions as a picture under the tab bar, then what needs attention,
-/// what is part way through, what is downloading and what just arrived. Offline, the quiet line, what is part way
-/// through on this iPad and what it has.
+/// what is part way through, what is downloading and what just arrived.
 struct PadHome: View {
     /// A movie or a show, newest first.
     private enum Added: Identifiable {
@@ -47,56 +46,67 @@ struct PadHome: View {
         }
     }
 
-    /// A title part way through: a movie, or a show's next episode; offline, one on this iPad.
+    /// A title part way through: a movie, or a show's next episode.
     private enum Watching: Identifiable {
-        case movie(Library.Movie), episode(Store.UpNext), kept(Downloaded.Title)
+        case movie(Library.Movie), episode(Store.UpNext)
         var id: String {
             switch self {
             case .movie(let movie): "movie-\(movie.tmdbId)"
             case .episode(let next): "episode-\(next.id)"
-            case .kept(let title): "kept-\(title.id)"
+            }
+        }
+        /// When it was last played, for the row's order.
+        var last: Double {
+            switch self {
+            case .movie(let movie): movie.viewing?.last ?? 0
+            case .episode(let next): next.last
             }
         }
     }
 
     @Environment(Store.self) private var store
     @Environment(Pad.self) private var pad
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Which of the newest additions the picture shows.
     @State private var featured = 0
     @State private var isScrolling = false
+    @State private var heroIsHovered = false
+    /// The ones whose pictures and logos have been read.
+    @State private var heroesRead: [String] = []
     /// The movies whose logo the server has been asked for, whatever it answered.
     @State private var askedForLogos: Set<Int> = []
     @State private var path = NavigationPath()
 
     var body: some View {
         // Until the downloads list comes with the screen's reply, so Needs Attention is there first.
-        let waiting = Reach.shared.isOnline && store.isAwaitingDownloads
+        let waiting = store.isAwaitingDownloads
         let heroes = waiting ? [] : heroes, watching = waiting ? [] : watching, listening = waiting ? [] : listening, going = going
         NavigationStack(path: $path) {
             PadHeroPage(hasHero: !heroes.isEmpty, scrolling: { isScrolling = $0 }) { height in
-                if !heroes.isEmpty { hero(heroes[featured % heroes.count], height: height) }
-                if !Reach.shared.isOnline { OfflineNote(margin: PadLook.page) } else if !waiting { attention }
+                if !heroes.isEmpty {
+                    hero(heroes[featured % heroes.count], height: height)
+                        .overlay(alignment: .bottomTrailing) { PadDots(count: heroes.count, index: $featured) }
+                        .onHover { heroIsHovered = $0 }
+                        .turns($featured, among: heroes.count,
+                               isHeld: isScrolling || heroIsHovered || heroesRead != heroes.map(\.id))
+                }
+                if !waiting { attention }
                 if !watching.isEmpty { continueWatching(watching) }
-                if !Reach.shared.isOnline { OnThisIPad() }
                 if !listening.isEmpty { continueListening(listening) }
                 if !going.isEmpty { downloading(going) }
-                if Reach.shared.isOnline, !waiting { recentlyAdded }
+                if !waiting { recentlyAdded }
             }
             .overlay { placeholder }
             .refreshable { await store.pulled("home") { await store.refreshEverything() } }
-            .task(id: heroes.map(\.id)) { await turn(heroes) }
+            .task(id: heroes.map(\.id)) { await read(heroes) }
             .serverItem()
             .libraryDestinations()
         }
-        .environment(\.openTitle) { path.append($0) }
+        .opensTitles(on: $path)
         .pageHistory($path)
     }
 
     @ViewBuilder private var placeholder: some View {
-        if !Reach.shared.isOnline {
-            if watching.isEmpty, listening.isEmpty, OnThisIPad.isEmpty { NothingDownloaded() }
-        } else if store.isAwaitingDownloads || (store.library == nil && store.downloads == nil) {
+        if store.isAwaitingDownloads || (store.library == nil && store.downloads == nil) {
             if store.libraryFailure != nil, store.server == .notAnswering {
                 EmptyScreen(title: store.server.title, symbol: "wifi.exclamationmark",
                             message: "Check that Tailscale is on, on this iPad, and that \(Helper.serverName) is awake.",
@@ -113,12 +123,11 @@ struct PadHome: View {
         ((store.library?.movies ?? []).map(Added.movie) + (store.library?.shows ?? []).map(Added.show)).sorted { $0.added > $1.added }
     }
 
-    /// The five newest with a backdrop, shown one after another. None offline.
-    private var heroes: [Added] { Reach.shared.isOnline ? Array(added.filter { $0.backdrop != nil }.prefix(5)) : [] }
+    /// The five newest with a backdrop, shown one after another.
+    private var heroes: [Added] { Array(added.filter { $0.backdrop != nil }.prefix(5)) }
 
-    /// The next one every nine seconds while Home is on show, unless the person is scrolling or has Reduce Motion on.
-    /// Their pictures and logos load first, so each arrives whole.
-    private func turn(_ heroes: [Added]) async {
+    /// Their pictures and logos, before the picture turns to the next, so each arrives whole.
+    private func read(_ heroes: [Added]) async {
         for item in heroes {
             switch item {
             case .movie(let movie): await store.loadLogo(movie.tmdbId); askedForLogos.insert(movie.tmdbId)
@@ -126,13 +135,9 @@ struct PadHome: View {
             }
             if let backdrop = item.backdrop { await Pictures.shared.load("wide:" + backdrop) }
         }
-        // tests/phone-screens.py photographs the first.
-        guard heroes.count > 1, Preview.word("tab") == nil else { return }
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(9))
-            if Task.isCancelled { return }
-            if !isScrolling, !reduceMotion { withAnimation(.easeInOut(duration: 0.8)) { featured = (featured + 1) % heroes.count } }
-        }
+        if !Task.isCancelled { heroesRead = heroes.map(\.id) }
+        // Then each at its largest, so it is sharp a moment after the picture turns to it.
+        for backdrop in heroes.compactMap(\.backdrop) { await Pictures.shared.prefetch("largest:" + backdrop) }
     }
 
     /// The newest addition on its backdrop, with what it is, Play and Details.
@@ -143,16 +148,19 @@ struct PadHome: View {
                 .textCase(.uppercase)
                 .tracking(1.2)
                 .foregroundStyle(.white.opacity(0.7))
+                .readableOnPicture()
             heroMark(item).padding(.top, 12)
-            Text(facts(item)).font(.subheadline).foregroundStyle(.white.opacity(0.75)).monospacedDigit().padding(.top, 14)
+            Text(facts(item)).font(.subheadline).foregroundStyle(.white.opacity(0.75)).monospacedDigit().readableOnPicture().padding(.top, 14)
             let overview = firstSentence(summary(item))
             if !overview.isEmpty {
                 Text(overview).font(.callout).foregroundStyle(.white.opacity(0.92))
                     .lineLimit(3)
+                    .readableOnPicture()
                     .frame(maxWidth: 480, alignment: .leading)
                     .padding(.top, 10)
             }
             heroButtons(item).padding(.top, 24)
+            if case .movie(let movie) = item, !movie.canPlay { ReadySoon().readableOnPicture().padding(.top, 14) }
         }
         .id(item.id)
         .transition(.opacity)
@@ -161,7 +169,8 @@ struct PadHome: View {
     @ViewBuilder private func heroMark(_ item: Added) -> some View {
         switch item {
         case .movie(let movie):
-            HeroMark(logo: store.movieLogos[movie.tmdbId] ?? nil, asking: !askedForLogos.contains(movie.tmdbId), title: movie.title)
+            HeroMark(logo: store.movieLogos[movie.tmdbId] ?? nil,
+                     asking: !askedForLogos.contains(movie.tmdbId) && store.movieLogos[movie.tmdbId] == nil, title: movie.title)
         case .show(let show):
             HeroMark(logo: show.logo, asking: false, title: show.title)
         }
@@ -191,12 +200,16 @@ struct PadHome: View {
         HStack(spacing: 12) {
             switch item {
             case .movie(let movie):
-                Button { play(.movie(movie.tmdbId, picture: movie.picture)) } label: {
-                    Label(resumePoint(movie.viewing) == nil ? "Play" : "Resume", systemImage: "play.fill")
-                        .waitsToPlay(.movie(movie.tmdbId))
+                if movie.canPlay {
+                    Button { play(.movie(movie.tmdbId, picture: movie.picture)) } label: {
+                        Label(resumePoint(movie.viewing) == nil ? "Play" : "Resume", systemImage: "play.fill")
+                            .waitsToPlay(.movie(movie.tmdbId))
+                    }
+                    .buttonStyle(PadPrimaryButton())
+                    .disabled(Player.shared.isBusy(besides: .movie(movie.tmdbId)))
+                } else {
+                    PadGettingReady()
                 }
-                .buttonStyle(PadPrimaryButton())
-                .disabled(Player.shared.isBusy(besides: .movie(movie.tmdbId)))
                 Button("Details") { path.append(movie) }.buttonStyle(PadGlassButton())
             case .show(let show):
                 if show.owned > 0 {
@@ -220,21 +233,25 @@ struct PadHome: View {
     @ViewBuilder private var attention: some View {
         let problems = store.problems
         // Docker stopped is one of the problems.
-        let offline = store.server == .notAnswering && store.downloadsError != nil && (store.library != nil || store.downloads != nil)
-        if offline || !problems.isEmpty {
+        let isSilent = store.server == .notAnswering && (store.library != nil || store.downloads != nil)
+        if isSilent || !problems.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 SectionTitle("Needs Attention")
                 VStack(spacing: 0) {
-                    if offline {
+                    if isSilent {
                         attentionRow(symbol: "exclamationmark.triangle", title: store.server.title, detail: "", place: "",
                                      action: nil)
                     }
                     ForEach(problems) { problem in
-                        if problem.id != problems.first?.id || offline { Divider().padding(.leading, 36) }
-                        attentionRow(symbol: problem.symbol, title: problem.name, detail: problem.state.lowercased(),
-                                     place: problem.place == .downloads ? "Downloads" : "Settings") {
+                        if problem.id != problems.first?.id || isSilent { Divider().padding(.leading, 36) }
+                        attentionRow(symbol: problem.symbol, title: problem.name,
+                                     detail: problem.line.prefix(1).lowercased() + problem.line.dropFirst(),
+                                     place: problem.title != nil ? "Details" : problem.place == .downloads ? "Downloads" : "Settings") {
+                            if let title = problem.title { return path.append(title) }
                             switch problem.place {
-                            case .downloads: pad.section = .downloads
+                            case .downloads:
+                                pad.section = .downloads
+                                store.follow(.download(problem.id))
                             case .server: pad.settings = SettingsPage.services.path
                             }
                         }
@@ -249,9 +266,11 @@ struct PadHome: View {
     private func attentionRow(symbol: String, title: String, detail: String, place: String, action: (() -> Void)?) -> some View {
         Button { action?() } label: {
             HStack(spacing: 12) {
-                Image(systemName: symbol).foregroundStyle(.orange).frame(width: 24)
-                Text(title).lineLimit(1).layoutPriority(1)
-                if !detail.isEmpty { Text("· " + detail).foregroundStyle(.secondary).lineLimit(1) }
+                Image(systemName: symbol).keepsToItsRoom().foregroundStyle(.orange).frame(width: 24)
+                Text("\(Text(title))\(Text(detail.isEmpty ? "" : " · " + detail).foregroundStyle(.secondary))")
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .padding(.vertical, 6)
                 Spacer(minLength: 12)
                 HStack(spacing: 4) {
                     Text(place)
@@ -259,6 +278,7 @@ struct PadHome: View {
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .fixedSize()     // Larger text wraps the words before it, not the place.
             }
             .font(.body)
             .frame(minHeight: 44)
@@ -270,11 +290,11 @@ struct PadHome: View {
 
     // MARK: Continue
 
-    /// Offline, what is on this iPad part way through, by where the person got to here.
+    /// Movies and shows together, the last played first.
     private var watching: [Watching] {
-        guard Reach.shared.isOnline else { return Downloaded.shared.partWay.filter { $0.playable.kind != .book }.map(Watching.kept) }
-        let movies = (store.library?.movies ?? []).filter { resumePoint($0.viewing) != nil }.map(Watching.movie)
-        return movies + store.upNext.map(Watching.episode)
+        let movies = (store.library?.movies ?? []).filter { resumePoint($0.viewing) != nil && !Watched.shared.hides($0) }
+        let shows = store.upNext.filter { !Watched.shared.hides($0.show, played: $0.last) }
+        return (movies.map(Watching.movie) + shows.map(Watching.episode)).sorted { $0.last > $1.last }
     }
 
     private func continueWatching(_ items: [Watching]) -> some View {
@@ -296,6 +316,8 @@ struct PadHome: View {
                             play(.movie(movie.tmdbId, picture: movie.picture), fromStart: true)
                         }
                         Button("Go to Movie", systemImage: "film") { path.append(movie) }
+                        Divider()
+                        WatchedItems(playable: .movie(movie.tmdbId), viewing: movie.viewing) { Watched.shared.leave(movie: movie.tmdbId) }
                     }
                 case .episode(let next):
                     let episode = next.episode
@@ -314,23 +336,9 @@ struct PadHome: View {
                             play(.episode(episode.id, picture: next.show.picture), fromStart: true)
                         }
                         Button("Go to Show", systemImage: "tv") { path.append(next.show) }
-                    }
-                case .kept(let title):
-                    let (name, episode) = OnThisIPad.names(title.kept.title, title.kept.subtitle, title.playable.kind)
-                    let backdrop = title.playable.kind == .movie
-                        ? store.library?.movies?.first { String($0.tmdbId) == title.playable.id }?.backdrop
-                        : store.show(picture: title.playable.picture)?.backdrop
-                    Button { play(title.playable) } label: {
-                        WatchCard(backdrop: backdrop, poster: title.picture, title: name,
-                                  subtitle: [episode, timeLeft(title.kept.duration - title.place)].filter { !$0.isEmpty }
-                                      .joined(separator: " · "),
-                                  symbol: title.playable.kind.symbol, progress: title.place / max(title.kept.duration, 1))
-                    }
-                    .waitsToPlay(over: title.playable)
-                    .buttonStyle(Pressable())
-                    .frame(width: PadLook.wide)
-                    .contextMenu {
-                        Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(title.playable, fromStart: true) }
+                        Divider()
+                        WatchedItems(playable: .episode(episode.id), viewing: Viewing(position: episode.position, played: episode.played),
+                                     name: "S\(episode.season) E\(episode.number)") { Watched.shared.leave(show: next.show.tvdbId) }
                     }
                 }
             }
@@ -343,10 +351,9 @@ struct PadHome: View {
         PadShelf(title: "Continue Listening") {
             ForEach(books) { book in
                 if let audiobook = book.audiobook {
-                    let downloads = Downloaded.shared
                     Button { play(.book(audiobook.item, picture: book.picture)) } label: {
-                        PadPoster(picture: book.picture, title: book.title, subtitle: downloads.left(audiobook), symbol: "headphones",
-                                  progress: (downloads.resumeAt(audiobook) ?? 0) / max(audiobook.duration, 1), aspect: 1)
+                        PadPoster(picture: book.picture, title: book.title, subtitle: audiobook.left, symbol: "headphones",
+                                  progress: (audiobook.resumeAt ?? 0) / max(audiobook.duration, 1), aspect: 1)
                     }
                     .waitsToPlay(over: .book(audiobook.item))
                     .buttonStyle(Pressable())
@@ -360,9 +367,8 @@ struct PadHome: View {
     // MARK: Downloading
 
     /// The title the selector is busy finding a copy of, what is still downloading, what is moving first, then the titles
-    /// waiting their turn or for a copy to turn up. Nothing offline: the list is as the server last said.
+    /// waiting their turn or for a copy to turn up.
     private var going: [Coming] {
-        guard Reach.shared.isOnline else { return [] }
         let downloads = (store.downloads?.downloads ?? []).filter(\.isUnfinished)
             .sorted { ($0.group == .active ? 0 : 1, $0.queuePosition) < ($1.group == .active ? 0 : 1, $1.queuePosition) }
         let looking = store.downloads?.looking ?? []
@@ -406,7 +412,7 @@ struct PadHome: View {
                     case .movie(let movie):
                         NavigationLink(value: movie) {
                             PadPoster(picture: movie.picture, title: movie.title, subtitle: movie.year > 0 ? String(movie.year) : "",
-                                      symbol: "film")
+                                      symbol: "film", isWatched: movie.isWatched)
                         }
                         .buttonStyle(Pressable())
                         .frame(width: PadLook.poster)
@@ -435,30 +441,33 @@ extension Library.Movie {
     var qualityNote: String { pictureQuality(label: label, range: video?.range ?? "") }
 }
 
-/// A backdrop from edge to edge, darker at the leading edge for the words over it and fading into the page at the foot.
+/// A backdrop from edge to edge, darker at the lower left for the words over it and fading into the page at the foot.
 struct HeroBackdrop: View {
     let backdrop: String?
+    /// How tall PadHero's words are. They end 48 points above its foot.
+    let words: CGFloat
     @Environment(\.barsOverPicture) private var bars
 
     private var wide: String? { backdrop.map { "wide:" + $0 } }
 
     var body: some View {
-        ZStack {
-            Color.black
-            if let image = wide.flatMap({ Pictures.shared.images[$0] }) {
-                Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
+        // Each laid over the black, not beside it: a picture that fills the hero is larger than it, and the shade grew with
+        // it, turning into the page only under the rows on an iPad held sideways, and starting left of the page on one held
+        // upright.
+        Color.black
+            .overlay {
+                if let image = wide.flatMap({ Pictures.shared[$0] }) {
+                    Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
+                }
             }
-            LinearGradient(stops: [.init(color: .black.opacity(0.6), location: 0), .init(color: .black.opacity(0.25), location: 0.42),
-                                   .init(color: .clear, location: 0.7)], startPoint: .leading, endPoint: .trailing)
-            LinearGradient(stops: [.init(color: Color(.systemBackground).opacity(0), location: 0.6),
-                                   .init(color: Color(.systemBackground), location: 1)], startPoint: .top, endPoint: .bottom)
-        }
-        .clipped()
-        .padding(.bottom, -90)     // On under the start of the rows below.
-        .stretchesOnPull(under: bars)
-        .animation(.easeOut(duration: 0.25), value: wide.flatMap { Pictures.shared.images[$0] } != nil)
-        .accessibilityHidden(true)
-        .task(id: wide) { if let wide { await Pictures.shared.load(wide) } }
+            .overlay { LargestImage(id: backdrop) }
+            .overlay { HeroShade(page: Color(.systemBackground), foot: 48 + 90, words: words) }
+            .clipped()
+            .padding(.bottom, -90)     // On under the start of the rows below.
+            .stretchesOnPull(under: bars)
+            .animation(Motion.appear, value: wide.flatMap { Pictures.shared[$0] } != nil)
+            .accessibilityHidden(true)
+            .task(id: wide) { if let wide { await Pictures.shared.load(wide) } }
     }
 }
 
@@ -503,6 +512,7 @@ struct PadHeroPage<Content: View>: View {
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 20 } action: { isScrolled = $1 }
         .onScrollPhaseChange { _, phase in scrolling(phase != .idle) }
         .scrollEdgeEffectHidden(hasHero && !isScrolled, for: .top)
+        .overlay(alignment: .bottom) { QuickRequestBar() }     // For a poster's + under a pointer, on any of these pages.
     }
 }
 
@@ -512,21 +522,22 @@ struct PadHero<Content: View>: View {
     let backdrop: String?
     let height: CGFloat
     @ViewBuilder var content: () -> Content
+    @State private var words: CGFloat = 270
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) { content() }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { words = $0 }
             .environment(\.colorScheme, .dark)
             .padding(.horizontal, PadLook.page)
             .padding(.bottom, 48)
             .padding(.top, 120)
             .frame(maxWidth: .infinity, minHeight: height, alignment: .bottomLeading)
-            .background { HeroBackdrop(backdrop: backdrop) }
+            .background { HeroBackdrop(backdrop: backdrop, words: words) }
             .accessibilityElement(children: .contain)
     }
 }
 
-/// A title's logo on a hero, or its name in large type when it has none. Nothing shows while the logo is being asked
-/// for, so the name doesn't flash before it; after two seconds the name stands in.
+/// A title's logo on a hero, or its name in large type when it has none or the logo is slow to come (`waitsForLogo`).
 struct HeroMark: View {
     let logo: String?
     let asking: Bool
@@ -537,7 +548,7 @@ struct HeroMark: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            if let image = logo.flatMap({ Pictures.shared.images[$0] }) {
+            if let image = logo.flatMap({ Pictures.shared[$0] }) {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: width, maxHeight: height, alignment: .bottomLeading)
                     .transition(.opacity)
@@ -548,26 +559,16 @@ struct HeroMark: View {
                     .transition(.opacity)
             }
         }
-        .frame(minHeight: height, alignment: .bottomLeading)
+        // A logo's room is kept until it comes. A name takes only its own, so what is over it stays close.
+        .frame(minHeight: logo != nil || asking ? height : nil, alignment: .bottomLeading)
         .shadow(color: .black.opacity(0.3), radius: 10)
-        .animation(.easeOut(duration: 0.2), value: settled)
-        .animation(.easeOut(duration: 0.2), value: logo.flatMap { Pictures.shared.images[$0] } != nil)
+        .animation(Motion.appear, value: settled)
+        .animation(Motion.appear, value: logo.flatMap { Pictures.shared[$0] } != nil)
+        .animation(Motion.layout, value: logo != nil || asking)     // What is over it moves with its room.
         .accessibilityElement()
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isHeader)
-        .task(id: [logo ?? "", String(asking)]) {
-            settled = false
-            guard !asking else { return }
-            if let logo {
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { await Pictures.shared.load(logo) }
-                    group.addTask { try? await Task.sleep(for: .seconds(2)) }
-                    await group.next()
-                    group.cancelAll()
-                }
-            }
-            settled = true
-        }
+        .waitsForLogo(logo, asking: asking, of: title, settled: $settled)
     }
 }
 
@@ -594,33 +595,54 @@ struct PadShelf<Content: View>: View {
     }
 }
 
-/// The one white button: Play, Resume, Request or Listen.
+/// The one white button on a picture: Play, Resume, Request or Listen, and Up Next's Play on the phone too.
 struct PadPrimaryButton: ButtonStyle {
+    /// From the words to the button's ends.
+    var margin: CGFloat = 26
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
             .foregroundStyle(.black)
-            .padding(.horizontal, 26)
+            .padding(.horizontal, margin)
             .frame(minHeight: 48)
             .background(.white, in: .capsule)
             .contentShape(.capsule)
-            .opacity(configuration.isPressed ? 0.85 : 1)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.4)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.snappy(duration: 0.14), value: configuration.isPressed)
+            .animation(Motion.press, value: configuration.isPressed)
     }
 }
 
 /// Beside the white button on a picture: the same size, in glass.
 struct PadGlassButton: ButtonStyle {
+    var margin: CGFloat = 26
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
-            .padding(.horizontal, 26)
+            .padding(.horizontal, margin)
             .frame(minHeight: 48)
             .contentShape(.capsule)
             .glassEffect(.regular.interactive(), in: .capsule)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.snappy(duration: 0.14), value: configuration.isPressed)
+            .animation(Motion.press, value: configuration.isPressed)
+    }
+}
+
+/// On a picture in place of the white button, for a movie that has just downloaded, until Jellyfin has added it.
+struct PadGettingReady: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            Text("Getting Ready")
+        }
+        .font(.headline)
+        .padding(.horizontal, 26)
+        .frame(minHeight: 48)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -629,7 +651,7 @@ struct Pressable: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.snappy(duration: 0.14), value: configuration.isPressed)
+            .animation(Motion.press, value: configuration.isPressed)
             .hoverEffect(.lift)
     }
 }
@@ -646,10 +668,10 @@ struct QuietDownloadRow: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(download.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     Spacer(minLength: 12)
-                    Text(download.progress, format: .percent.precision(.fractionLength(0)))
+                    Text(download.percent)
                         .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
                 }
-                Progress(fraction: download.progress, tint: download.paused ? .secondary : .primary)
+                Progress(fraction: download.progress, tint: download.paused ? .secondary : .primary, name: "Downloaded")
                 Text(download.paused ? "Paused" : download.detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
             }
         }

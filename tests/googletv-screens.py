@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Photographs the Google TV app in each state, on the stand-in for the server, into results/googletv-screens/.
+
+    tests/googletv-screens.py           every state
+    tests/googletv-screens.py movie     states whose names contain "movie"
+    tests/googletv-screens.py remote    only the walk-through with the remote's buttons
+
+Run it on a Mac with the Android SDK, after googletv/build.sh. The emulator is "Prism_Google_TV", Google's own Google TV
+system image at 1080p, made the first time, and runs without a window. As tests/tv-screens.py: the stand-in front door
+answers on 127.0.0.1:4178 while this runs and its test pattern streams from 127.0.0.1:4179; `adb reverse` makes those
+the emulator's own 127.0.0.1. The TV starts with no key, for Connect, then asks to connect and is allowed through the
+stand-in's own `allow`, as an iPhone would allow it. Nothing real changes. Look at the pictures: this is the check for
+how the app looks.
+"""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+APK = ROOT / 'googletv/app/build/outputs/apk/debug/app-debug.apk'
+OUT = Path(os.environ.get('MEDIA_MANAGER_SHOTS', ROOT / 'results/googletv-screens'))
+SDK = Path(os.environ.get('ANDROID_HOME', Path.home() / 'Library/Android/sdk'))
+ADB = SDK / 'platform-tools/adb'
+EMULATOR = SDK / 'emulator/emulator'
+AVD = 'Prism_Google_TV'
+PORT = 5580     # Its own emulator-5580, apart from googletv/try.sh's, which may be open beside it.
+SERIAL = f'emulator-{PORT}'
+IMAGE = 'system-images;android-36;google-tv;arm64-v8a'
+JAVA = '/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home'
+
+spec = importlib.util.spec_from_file_location('phone_screens', ROOT / 'tests/phone-screens.py')
+phone = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(phone)
+SERVER = phone.SERVER
+
+# Before the TV connects: the address to type, the server found, and the number to allow it by.
+UNPAIRED = {
+    'address': '',
+    'connect': f'connect:{SERVER}',
+    'waiting': f'connect:{SERVER} join:1',
+}
+# Once connected: name -> (preview words, seconds to wait). See googletv/app/src/main/java/prism/tv/Store.kt's Preview.
+SHOTS = {
+    'home': ('tab:home', 8),
+    'movies': ('tab:movies', 6),
+    'shows': ('tab:shows', 6),
+    'search': ('tab:search search:the', 6),
+    'settings': ('tab:settings', 5),
+    'movie': ('open:movie', 7),
+    'show': ('open:show', 8),
+    'player-movie': ('play:movie at:60', 14),
+    'player-episode': ('play:episode', 16),
+    # The stand-in's episodes have an intro from 10 to 40 seconds and credits from 560: Skip Intro, then Next Episode.
+    'player-intro': ('play:episode at:12', 16),
+    'player-credits': ('play:episode at:562', 16),
+}
+# The remote's walk: (picture, keys pressed before it, seconds to wait after them). HOLD_CENTER presses and holds OK.
+WALK = [
+    ('01-launch', [], 6),
+    ('02-down-to-play', ['DPAD_DOWN'], 2),
+    ('03-continue-watching', ['DPAD_DOWN'], 2),
+    ('04-hold-for-more', ['HOLD_CENTER'], 2),
+    ('05-hold-closed', ['BACK'], 2),
+    ('06-player', ['DPAD_CENTER'], 12),
+    ('07-player-controls', ['DPAD_CENTER'], 2),
+    ('08-player-next-button', ['DPAD_RIGHT'], 2),
+    ('09-controls-hidden', ['BACK'], 2),
+    ('10-back-home', ['BACK'], 4),
+    ('11-recently-added', ['DPAD_DOWN'], 2),
+    ('12-back-to-tabs', ['BACK'], 3),
+    ('13-movies-tab', ['DPAD_RIGHT'], 4),
+    ('14-movies-down', ['DPAD_DOWN', 'DPAD_RIGHT'], 2),
+    ('15-movies-scrolled', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
+    ('16-movie-page', ['DPAD_CENTER'], 5),
+    ('17-movie-information', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
+    ('18-movies-back', ['BACK'], 3),
+    ('19-shows-tab', ['BACK', 'DPAD_RIGHT'], 4),
+    ('20-show-page', ['DPAD_DOWN', 'DPAD_CENTER'], 6),
+    ('21-show-episodes', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
+    ('22-settings-tab', ['BACK', 'BACK', 'DPAD_RIGHT', 'DPAD_RIGHT'], 3),
+    ('23-quality', ['DPAD_DOWN', 'DPAD_CENTER'], 3),
+    ('24-quality-back', ['BACK'], 2),
+]
+
+
+def adb(*args, check=True, capture=True):
+    done = subprocess.run([str(ADB), '-s', SERIAL, *map(str, args)], capture_output=capture, text=capture, timeout=180)
+    if check and done.returncode:
+        raise SystemExit(f'adb {" ".join(map(str, args))} failed: {done.stderr if capture else ""}')
+    return done.stdout if capture else ''
+
+
+def emulator():
+    """The emulator kept for these pictures, made the first time, booted with no window, and the stand-in reachable.
+    True when this started it, so it's stopped at the end."""
+    env = dict(os.environ, ANDROID_HOME=str(SDK), JAVA_HOME=os.environ.get('JAVA_HOME', JAVA))
+    if AVD not in subprocess.run([str(EMULATOR), '-list-avds'], capture_output=True, text=True).stdout.split():
+        avdmanager = next(p for p in (SDK / 'cmdline-tools/latest/bin/avdmanager', SDK / 'cmdline-tools/legacy/bin/avdmanager') if p.exists())
+        subprocess.run([str(avdmanager), 'create', 'avd', '-n', AVD, '-k', IMAGE, '-d', 'tv_1080p'], input='no\n', text=True,
+                       env=env, check=True, capture_output=True)
+    started = SERIAL not in subprocess.run([str(ADB), 'devices'], capture_output=True, text=True).stdout
+    if started:
+        subprocess.Popen([str(EMULATOR), '-avd', AVD, '-port', str(PORT), '-no-window', '-no-audio', '-no-boot-anim', '-gpu', 'swiftshader_indirect',
+                          '-no-snapshot-save'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+    adb('wait-for-device')
+    for _ in range(180):
+        if adb('shell', 'getprop', 'sys.boot_completed', check=False).strip() == '1':
+            break
+        time.sleep(2)
+    else:
+        raise SystemExit('The emulator did not finish starting.')
+    for port in (phone.PORT, phone.STREAM):
+        adb('reverse', f'tcp:{port}', f'tcp:{port}')
+    return started
+
+
+def package():
+    metadata = json.loads((APK.parent / 'output-metadata.json').read_text())
+    return metadata['applicationId']
+
+
+def launch(app, words):
+    adb('shell', 'am', 'force-stop', app)
+    time.sleep(1)
+    command = ['shell', 'am', 'start', '-n', f'{app}/prism.tv.MainActivity']
+    if words:
+        command += ['--es', 'state', f"'{words}'"]
+    adb(*command)
+
+
+def picture(path):
+    with open(path, 'wb') as file:
+        subprocess.run([str(ADB), '-s', SERIAL, 'exec-out', 'screencap', '-p'], stdout=file, check=True, timeout=60)
+    print(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
+
+
+def shoot(app, path, words, wait):
+    launch(app, words)
+    time.sleep(wait)
+    picture(path)
+
+
+def walk(app):
+    """The remote's buttons through Home, the player, Movies, a show and Settings; pictures remote-NN-<step>.png."""
+    launch(app, '')
+    for name, keys, wait in WALK:
+        for key in keys:
+            if key == 'HOLD_CENTER':
+                adb('shell', 'input', 'keyevent', '--longpress', 'KEYCODE_DPAD_CENTER')
+            else:
+                adb('shell', 'input', 'keyevent', f'KEYCODE_{key}')
+            time.sleep(0.6)
+        time.sleep(wait)
+        picture(OUT / f'remote-{name}.png')
+
+
+def main():
+    if not APK.exists():
+        sys.exit('Build the app first: googletv/build.sh')
+    wanted = sys.argv[1:]
+    app = package()
+    servers = phone.front_door()
+    started = False
+    try:
+        started = emulator()
+        adb('install', '-r', APK)
+        adb('shell', 'pm', 'clear', app)
+        if OUT.exists() and not wanted:
+            shutil.rmtree(OUT)
+        OUT.mkdir(parents=True, exist_ok=True)
+        for name, words in UNPAIRED.items():
+            if not wanted or any(w in name for w in wanted):
+                shoot(app, OUT / f'{name}.png', words, 6)
+        # Connect, and the request allowed as an iPhone would: Home follows.
+        launch(app, f'connect:{SERVER} join:1')
+        time.sleep(6)
+        phone.answer_all('allow')
+        time.sleep(8)
+        picture(OUT / 'allowed.png')
+        for name, (words, wait) in SHOTS.items():
+            if not wanted or any(w in name for w in wanted):
+                shoot(app, OUT / f'{name}.png', words, wait)
+        if not wanted or 'remote' in wanted:
+            walk(app)
+        adb('shell', 'am', 'force-stop', app)
+    finally:
+        for server in servers:
+            server.terminate()
+        if started:
+            adb('emu', 'kill', check=False)
+
+
+if __name__ == '__main__':
+    main()

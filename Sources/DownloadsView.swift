@@ -1,16 +1,18 @@
 import SwiftUI
 
 /// The page's title over one quiet line on how the downloads are going, with Pause All. Then what is on the server:
-/// a row each, with pause and remove under the pointer and a failed one saying why, with Search Again, which opens the
-/// download's details on a click; and before a
-/// title is a download, what the selector is doing to find it a copy. Then what is on this Mac, and the finished
-/// downloads, folded away, as a list with columns. Everything else is in a row's right-click menu.
+/// a row each, which opens the download's details on a click, with pause and remove under the pointer, and a failed one
+/// saying why, with Find Another Copy; and before a title is a download, what the selector is doing to find it a copy.
+/// Then what is on this Mac, and the finished downloads, folded away, as a list with columns. Everything else is in a
+/// row's right-click menu.
 struct DownloadsView: View {
     @Environment(Store.self) private var store
     @State private var search = Preview.word("search") ?? ""
     @State private var requests = RequestStore.shared
     /// Fixed when Remove is chosen, so a refresh cannot change what gets removed.
     @State private var removing: Download?
+    /// The failed one that Find Another Copy asks about.
+    @State private var replacing: Download?
     @State private var deleting: Deletable?
     /// The download whose files and speed limits are open in a sheet.
     @State private var details: Download?
@@ -46,11 +48,7 @@ struct DownloadsView: View {
     }
 
     var body: some View {
-        // Offline, the server's part is the quiet line above, and only this Mac's downloads show.
-        let isOnline = Reach.shared.isOnline
-        let (problems, going, finished) = isOnline ? sorted : ([], [], [])
-        let (looking, stopped) = isOnline ? finding : ([], [])
-        let waiting = isOnline ? waiting : []
+        let (problems, going, finished) = sorted, (looking, stopped) = finding, waiting = waiting
         // What needs the person and what is moving first; titles waiting their turn, or for a copy
         // to turn up, after the downloads.
         let first = stopped + looking.filter(\.isWorking), later = looking.filter { !$0.isWorking }
@@ -58,8 +56,7 @@ struct DownloadsView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Look.section) {
-                    OfflineNote().padding(.horizontal, -Look.page)
-                    if store.list != nil, isOnline { header(going, looking: looking) }
+                    if store.list != nil { header(going, looking: looking) }
                     if !problems.isEmpty || !found.isEmpty || !going.isEmpty || !waiting.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             SectionHeader("On \(Helper.serverName)")
@@ -70,15 +67,14 @@ struct DownloadsView: View {
                                     row(download, first: index == 0, hovered: false)
                                 }
                                 ForEach(Array(first.enumerated()), id: \.element.id) { index, title in
-                                    FindingRow(finding: title)
-                                        .overlay(alignment: .top) { if index > 0 || !problems.isEmpty { RowDivider() } }
+                                    row(title, first: index == 0 && problems.isEmpty)
                                 }
                                 ForEach(Array(going.enumerated()), id: \.element.hash) { index, download in
                                     row(download, first: index == 0 && problems.isEmpty && first.isEmpty,
                                         hovered: Preview.number("hover") == problems.count + index + 1)
                                 }
-                                ForEach(later) { title in
-                                    FindingRow(finding: title).overlay(alignment: .top) { RowDivider() }
+                                ForEach(Array(later.enumerated()), id: \.element.id) { index, title in
+                                    row(title, first: index == 0 && problems.isEmpty && first.isEmpty && going.isEmpty)
                                 }
                                 if !waiting.isEmpty {
                                     WaitingRow(jobs: waiting).overlay(alignment: .top) {
@@ -98,7 +94,7 @@ struct DownloadsView: View {
                                 if let days = store.settings?.clearFinishedDays, days > 0 {
                                     Text("Cleared \(days) days after they finish")
                                         .font(.system(size: 13))
-                                        .foregroundStyle(.tertiary)
+                                        .foregroundStyle(.secondary)
                                         .help("Change this in Settings")
                                 }
                                 Button(showsFinished ? "Hide" : "Show") {
@@ -132,21 +128,22 @@ struct DownloadsView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { StatusBanner(showsListAge: true) }
         .overlay {
-            if !isOnline, OnThisMac.isEmpty {
-                NothingDownloaded()
-            } else if store.list == nil, OnThisMac.isEmpty {
+            if store.list == nil, OnThisMac.isEmpty {
                 Placeholder(isLoading: true, failure: store.failure)
             } else if !search.isEmpty, problems.isEmpty, going.isEmpty, finished.isEmpty, waiting.isEmpty, found.isEmpty {
                 ContentUnavailableView.search(text: search)
             }
         }
         .findable($search, prompt: "Search downloads")
-        .confirmationDialog(removing.map { "Remove “\($0.title)” from Downloads?" } ?? "",
-                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                            presenting: removing) { download in
+        .confirmationDialog(removing?.removalQuestion ?? "", item: $removing) { download in
             Button("Remove from Downloads", role: .destructive) { send("remove", [download]) }
         } message: { download in
             Text(download.removalMessage)
+        }
+        .confirmationDialog(replacing?.findAnotherQuestion ?? "", item: $replacing) { download in
+            Button("Find Another Copy", role: .destructive) { Task { await store.change("searchAgain", ["hash": download.hash]) } }
+        } message: { download in
+            Text(download.findAnotherMessage(nil))
         }
         .deletes($deleting)
         .sheet(item: $details) { shown in
@@ -155,7 +152,9 @@ struct DownloadsView: View {
             DownloadDetails(download: listed ?? shown, isListed: store.list == nil || listed != nil, windowHeight: height)
         }
         .whileOnShow(id: store.reloads) { await requests.load(for: [store.reloads], unlessReadIn: 30) }
+        .onChange(of: store.toShow, initial: true) { showWanted() }
         .onChange(of: store.list == nil) {
+            showWanted()
             // tests/screens.py: "select:2" opens the second download's details, as Show Details does; "delete:ask" asks
             // to delete the first, as Delete… does, and "delete:yes" deletes it.
             let (problems, going, finished) = sorted
@@ -163,6 +162,13 @@ struct DownloadsView: View {
             if let n = Preview.number("select"), all.indices.contains(n - 1) { details = all[n - 1] }
             if Preview.word("delete") != nil, let first = all.first { deleting = .download(hash: first.hash) }
         }
+    }
+
+    /// The details of the download that Home or a clicked notification leads to, once there is a list to find it in.
+    private func showWanted() {
+        guard let hash = store.toShow, let list = store.list else { return }
+        store.toShow = nil
+        if let wanted = list.downloads.first(where: { $0.hash == hash }) { details = wanted }
     }
 
     /// The title, how many are downloading and about when they will all be done, how many the selector is finding a
@@ -210,17 +216,23 @@ struct DownloadsView: View {
     private func row(_ download: Download, first: Bool, hovered: Bool) -> some View {
         ServerRow(download: download, picture: store.pictures[download.hash], isBusy: store.isChanging, startsHovered: hovered,
                   toggle: { send(download.paused ? "resume" : "pause", [download]) },
-                  remove: { askToRemove(download) },
-                  searchAgain: { Task { await store.change("searchAgain", ["hash": download.hash]) } },
+                  remove: { remove(download) },
+                  findAnother: { replacing = download },
                   open: { details = download })
             .overlay(alignment: .top) { if !first { RowDivider() } }
             .contextMenu { actions(for: download) }
             .id(download.hash)
     }
 
+    /// A title the selector is finding a copy of, which opens its page, as Home's do.
+    private func row(_ title: Finding, first: Bool) -> some View {
+        FindingRow(finding: title, open: title.listed.map { listed in { store.pages.append(TitleLink.title(listed)) } })
+            .overlay(alignment: .top) { if !first { RowDivider() } }
+    }
+
     /// The finished downloads with a column each for what it is, its size, when it finished and where it is. A column's
-    /// title sorts by it, and again the other way. Remove shows under the pointer, a double click shows the details,
-    /// and the rest is in the right-click menu, as on every row.
+    /// title sorts by it, and again the other way. A click opens the details, Remove shows under the pointer, and the rest
+    /// is in the right-click menu, as on every row.
     private func finishedList(_ finished: [Download]) -> some View {
         let shown = Download.sorted(finished, by: finishedOrder.column, reversed: finishedOrder.reversed)
         return VStack(spacing: 0) {
@@ -228,7 +240,7 @@ struct DownloadsView: View {
             ForEach(Array(shown.enumerated()), id: \.element.hash) { index, download in
                 FinishedRow(download: download, picture: store.pictures[download.hash], isStriped: index % 2 == 1,
                             isBusy: store.isChanging, startsHovered: Preview.number("finishedHover") == index + 1,
-                            remove: { askToRemove(download) }, open: { details = download })
+                            remove: { remove(download) }, open: { details = download })
                     .contextMenu { actions(for: download) }
                     .id(download.hash)
             }
@@ -253,7 +265,7 @@ struct DownloadsView: View {
             Divider()
             Button("Show Details", systemImage: "info.circle") { details = download }
             Divider()
-            Button("Remove from Downloads…", systemImage: "minus.circle") { askToRemove(download) }
+            Button(download.removeTitle, systemImage: "minus.circle") { remove(download) }
             Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .download(hash: download.hash) }
         }
         .disabled(store.isChanging)
@@ -264,26 +276,27 @@ struct DownloadsView: View {
         Task { await store.change(action, more.merging(["hashes": downloads.map(\.hash)]) { $1 }) }
     }
 
-    private func askToRemove(_ download: Download) {
+    /// A finished one at once, and any other once the person has said so.
+    private func remove(_ download: Download) {
         guard !store.isChanging else { return }
-        removing = download
+        if download.asksToRemove { removing = download } else { send("remove", [download]) }
     }
 }
 
-/// A download on the server: its picture, its name, what it is, a thin bar and how far along. Pause and remove show
-/// under the pointer, beside how far along; a failed one says why in amber, with its one button, Search Again. A click
-/// anywhere else opens its details.
+/// A download on the server: its picture, its name, what it is, a thin bar and how far along, as one button that opens
+/// its details. Pause and remove show beside it under the pointer; a failed one says why in amber, with Find Another
+/// Copy there. The keyboard and VoiceOver, which have no pointer, reach pause and remove as the row's own actions.
 private struct ServerRow: View {
     let download: Download
     let picture: String?
     let isBusy: Bool
-    let toggle, remove, searchAgain, open: () -> Void
+    let toggle, remove, findAnother, open: () -> Void
     @State private var isHovered: Bool
 
     init(download: Download, picture: String?, isBusy: Bool, startsHovered: Bool, toggle: @escaping () -> Void,
-         remove: @escaping () -> Void, searchAgain: @escaping () -> Void, open: @escaping () -> Void) {
+         remove: @escaping () -> Void, findAnother: @escaping () -> Void, open: @escaping () -> Void) {
         (self.download, self.picture, self.isBusy) = (download, picture, isBusy)
-        (self.toggle, self.remove, self.searchAgain, self.open) = (toggle, remove, searchAgain, open)
+        (self.toggle, self.remove, self.findAnother, self.open) = (toggle, remove, findAnother, open)
         _isHovered = State(initialValue: startsHovered)
     }
 
@@ -296,26 +309,45 @@ private struct ServerRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 16) {
-            Thumbnail(picture: picture, title: download.title, symbol: download.symbol)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(download.shortTitle).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                Text(line)
-                    .font(.system(size: 13))
-                    .foregroundStyle(isProblem ? AnyShapeStyle(Look.amber) : AnyShapeStyle(.secondary))
-                    .lineLimit(1)
-                    .monospacedDigit()
-                if !download.isComplete, !isProblem {
-                    ThinBar(value: max(download.progress, 0.01), isMoving: download.isMoving)
-                        .frame(maxWidth: 560)
-                        .padding(.top, 9)
+        HStack(spacing: 18) {
+            Button(action: open) {
+                HStack(spacing: 16) {
+                    Thumbnail(picture: picture, title: download.title, symbol: download.symbol)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(download.shortTitle).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                        Text(line)
+                            .font(.system(size: 13))
+                            .foregroundStyle(isProblem ? AnyShapeStyle(Look.amber) : AnyShapeStyle(.secondary))
+                            .lineLimit(1)
+                            .monospacedDigit()
+                        if !download.isComplete, !isProblem {
+                            ThinBar(value: max(download.progress, 0.01), isMoving: download.isMoving)
+                                .frame(maxWidth: 560)
+                                .padding(.top, 9)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if !download.isComplete, !isProblem {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(download.percent).font(.system(size: 15, weight: .semibold))
+                            Text(download.left).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .monospacedDigit()
+                    }
                 }
+                .padding(.vertical, 10)
+                .frame(minHeight: 74)
+                .contentShape(.rect)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            trailing
+            .buttonStyle(.plain)
+            .help(isProblem ? ([download.name] + download.reasons).joined(separator: "\n") : download.name)
+            .accessibilityHint("Shows its details")
+            .accessibilityActions {
+                if !download.isComplete, !isProblem { Button(download.paused ? "Resume" : "Pause", action: toggle) }
+                Button(download.removeTitle, action: remove)
+            }
+            beside
         }
-        .padding(.vertical, 10)
-        .frame(minHeight: 74)
         .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(.primary.opacity(isHovered ? 0.05 : 0))
@@ -323,41 +355,27 @@ private struct ServerRow: View {
         }
         .contentShape(.rect)
         .onHover { isHovered = $0 }
-        .onTapGesture(perform: open)
         .animation(Motion.hover, value: isHovered)
-        .help(isProblem ? ([download.name] + download.messages).joined(separator: "\n") : download.name)
-        .accessibilityAction(named: "Show Details", open)
     }
 
-    @ViewBuilder private var trailing: some View {
+    @ViewBuilder private var beside: some View {
         if isProblem {
-            if download.kind == .movie || download.kind == .tv {
-                Button("Search Again", action: searchAgain)
+            if download.isMovieOrShow {
+                Button("Find Another Copy…", action: findAnother)
                     .buttonStyle(GlassButton(height: 32))
+                    .fixedSize()
                     .disabled(isBusy)
                     .help("Drop this download, never take this copy again, and look for another")
             }
-        } else {
-            HStack(spacing: 18) {
+        } else if isHovered {
+            HStack(spacing: 10) {
                 if !download.isComplete {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(download.progress, format: .percent.precision(.fractionLength(0)).rounded(rule: .down))
-                            .font(.system(size: 15, weight: .semibold))
-                        Text(download.left).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    .monospacedDigit()
+                    round(download.paused ? "Resume" : "Pause", symbol: download.paused ? "play.fill" : "pause.fill", action: toggle)
                 }
-                if isHovered {
-                    HStack(spacing: 10) {
-                        if !download.isComplete {
-                            round(download.paused ? "Resume" : "Pause", symbol: download.paused ? "play.fill" : "pause.fill", action: toggle)
-                        }
-                        round("Remove from Downloads…", symbol: "xmark", action: remove)
-                    }
-                    .disabled(isBusy)
-                    .transition(.opacity)
-                }
+                round(download.removeTitle, symbol: "xmark", action: remove)
             }
+            .disabled(isBusy)
+            .transition(.opacity)
         }
     }
 
@@ -429,7 +447,8 @@ private struct FinishedHeader: View {
 }
 
 /// A finished download on one line: a small picture and the name, what it is, its size, when it finished and where it
-/// is ("In your library", "Sharing"). Every other row is shaded, as a list view's are.
+/// is ("In your library", "Sharing"), as one button that opens its details. Every other row is shaded, as a list view's
+/// are.
 private struct FinishedRow: View {
     let download: Download
     let picture: String?
@@ -447,42 +466,52 @@ private struct FinishedRow: View {
 
     var body: some View {
         HStack(spacing: FinishedColumns.gap) {
-            HStack(spacing: 12) {
-                Thumbnail(picture: picture, title: download.title, symbol: download.symbol, width: FinishedColumns.picture)
-                Text(download.title).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+            Button(action: open) {
+                HStack(spacing: FinishedColumns.gap) {
+                    HStack(spacing: 12) {
+                        Thumbnail(picture: picture, title: download.title, symbol: download.symbol, width: FinishedColumns.picture)
+                        Text(download.title).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    cell(download.kindName, .kind)
+                    cell(fileSize(download.size), .size)
+                    cell(download.finishedAt.formatted(.dateTime.month(.abbreviated).day().year()), .finished)
+                    cell(download.detail, .status)
+                }
+                .padding(.leading, 8)
+                .frame(height: 38)
+                .contentShape(.rect)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            cell(download.kindName, .kind)
-            cell(fileSize(download.size), .size)
-            cell(download.finishedAt.formatted(.dateTime.month(.abbreviated).day().year()), .finished)
-            cell(download.detail, .status)
+            .buttonStyle(.plain)
+            .help(download.name)
+            .accessibilityHint("Shows its details")
+            .accessibilityAction(named: download.removeTitle, remove)
             ZStack {
                 if isHovered {
                     Button(action: remove) {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 15)).foregroundStyle(.secondary)
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.secondary)
+                            .frame(width: FinishedColumns.remove, height: 38)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .disabled(isBusy)
-                    .help("Remove from Downloads…")
-                    .accessibilityLabel("Remove from Downloads…")
+                    .help(download.removeTitle)
+                    .accessibilityLabel(download.removeTitle)
                     .transition(.opacity)
                 }
             }
             .frame(width: FinishedColumns.remove)
         }
-        .padding(.horizontal, 8)
-        .frame(height: 38)
+        .padding(.trailing, 8)
         .background {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(.primary.opacity(isHovered ? 0.07 : isStriped ? 0.035 : 0))
         }
         .contentShape(.rect)
         .onHover { isHovered = $0 }
-        .onTapGesture(count: 2, perform: open)
         .animation(Motion.hover, value: isHovered)
-        .help(download.name)
-        .accessibilityElement(children: .combine)
-        .accessibilityAction(named: "Show Details", open)
     }
 
     private func cell(_ words: String, _ column: Download.Column) -> some View {
@@ -498,11 +527,32 @@ private struct FinishedRow: View {
 /// A title the selector is finding a copy of, before it is a download: its picture, its name, the episodes, and what
 /// the selector is doing: "Trying 3 copies · 12 MB/s", "Waiting its turn". It works on one title at a time, and tries
 /// each one's copies for a few minutes to pick the best; a small spinner shows while it works on this one. One it
-/// stopped looking for says so in amber, with the selector's reason.
+/// stopped looking for says so in amber, with the selector's reason. It opens the title's page, unless the selector
+/// couldn't say which title it is.
 private struct FindingRow: View {
     let finding: Finding
+    let open: (() -> Void)?
+    @State private var isHovered = false
 
     var body: some View {
+        Group {
+            if let open {
+                Button(action: open) { row }.buttonStyle(.plain)
+            } else {
+                row.accessibilityElement(children: .combine)
+            }
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.primary.opacity(isHovered && open != nil ? 0.05 : 0))
+                .padding(.horizontal, -12)
+        }
+        .onHover { isHovered = $0 }
+        .animation(Motion.hover, value: isHovered)
+        .help([finding.title, finding.facts, finding.words, finding.reason].filter { !$0.isEmpty }.joined(separator: "\n"))
+    }
+
+    private var row: some View {
         HStack(spacing: 16) {
             Thumbnail(picture: finding.picture, title: finding.title, symbol: finding.symbol)
             VStack(alignment: .leading, spacing: 3) {
@@ -524,8 +574,6 @@ private struct FindingRow: View {
         .padding(.vertical, 10)
         .frame(minHeight: 74)
         .contentShape(.rect)
-        .accessibilityElement(children: .combine)
-        .help([finding.title, finding.facts, finding.words, finding.reason].filter { !$0.isEmpty }.joined(separator: "\n"))
     }
 }
 
@@ -565,7 +613,7 @@ struct Thumbnail: View {
     var width = Self.width
 
     var body: some View {
-        let loaded = picture.flatMap { Pictures.shared.images[$0] } != nil
+        let loaded = picture.flatMap { Pictures.shared[$0] } != nil
         Rectangle().fill(.quaternary)
             .overlay {
                 // Blurred only once it has loaded: a blurred grey comes out white or black.
@@ -600,8 +648,7 @@ private struct SectionTitle: View {
     var body: some View { Text(title).font(.headline).foregroundStyle(.primary) }
 }
 
-/// One download's details, in a sheet: from a click on its row, Show Details in its menu, or a double click in the
-/// Finished list. How it is going, with Pause or Resume; its place in the queue; its own speed limits; its files, each
+/// One download's details, in a sheet: from a click on its row, or Show Details in its menu. How it is going, with Pause or Resume; its place in the queue; its own speed limits; its files, each
 /// of which can be left out; what is known about it: its peers and how much of the file they have, its trackers, what
 /// Radarr or Sonarr downloaded it as, the release's name; and Look for More Peers, Find Another Copy, Remove and Delete.
 /// Its details are read every 3 seconds while it is open, and it closes once the list no longer has the download.
@@ -630,7 +677,7 @@ struct DownloadDetails: View {
     var body: some View {
         Form {
             Section {
-                ForEach(download.messages, id: \.self) {
+                ForEach(download.reasons, id: \.self) {
                     Label($0, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Look.amber).textSelection(.enabled)
                 }
             } header: {
@@ -673,7 +720,7 @@ struct DownloadDetails: View {
                     }
                     Spacer(minLength: 0)
                     Menu("More") {
-                        Button("Remove from Downloads…") { askingToRemove = true }
+                        Button(download.removeTitle) { if download.asksToRemove { askingToRemove = true } else { remove() } }
                         Button("Delete…", role: .destructive) { deleting = .download(hash: download.hash) }
                     }
                     .fixedSize()
@@ -685,14 +732,14 @@ struct DownloadDetails: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .animation(Motion.appear, value: Pictures.shared.images[picture ?? ""] != nil)
+        .animation(Motion.appear, value: Pictures.shared[picture ?? ""] != nil)
         // As tall as the window it is over allows, scrolling inside.
         .frame(minWidth: 480, idealWidth: 540, minHeight: 300, idealHeight: min(680, windowHeight - 80))
         .toolbar {
             ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
         }
-        .confirmationDialog("Remove “\(download.shortTitle)” from Downloads?", isPresented: $askingToRemove) {
-            Button("Remove from Downloads", role: .destructive) { Task { await store.change("remove", ["hashes": [download.hash]]) } }
+        .confirmationDialog(download.removalQuestion, isPresented: $askingToRemove) {
+            Button("Remove from Downloads", role: .destructive, action: remove)
         } message: {
             Text(download.removalMessage)
         }
@@ -722,7 +769,7 @@ struct DownloadDetails: View {
                 .padding(.top, 8)
             Text(download.shortTitle).font(.title3.bold()).multilineTextAlignment(.center).textSelection(.enabled)
             let facts = [download.year, download.facts].filter { !$0.isEmpty }.joined(separator: " · ")
-            if !facts.isEmpty { Text(facts).foregroundStyle(.secondary) }
+            if !facts.isEmpty { Text(facts).foregroundStyle(Look.onBackdrop) }
             if download.isUnfinished {
                 VStack(spacing: 6) {
                     ProgressView(value: min(max(download.progress, 0), 1)).tint(download.isMoving ? .accentColor : .secondary)
@@ -731,7 +778,7 @@ struct DownloadDetails: View {
                         Spacer()
                         Text(download.left)
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Look.onBackdrop)
                     .monospacedDigit()
                 }
                 .padding(.horizontal, 40)
@@ -750,7 +797,7 @@ struct DownloadDetails: View {
                         .padding(.top, 4)
                 }
             } else {
-                Text(download.status).foregroundStyle(.secondary).monospacedDigit()
+                Text(download.status).foregroundStyle(Look.onBackdrop).monospacedDigit()
             }
         }
         .frame(maxWidth: .infinity)
@@ -837,15 +884,25 @@ struct DownloadDetails: View {
         Section(files.map { $0.count == 1 ? "File" : "\($0.count) Files" } ?? "Files") {
             if let files {
                 ForEach(files) { file in
-                    let state = file.progress >= 1 ? "Downloaded" : !file.wanted ? "Skipped"
-                        : file.progress.formatted(.percent.precision(.fractionLength(0)).rounded(rule: .down))
-                    if files.count > 1 {
+                    let state = file.progress >= 1 ? "Downloaded" : !file.wanted ? "Skipped" : percentDone(file.progress)
+                    if files.count > 1, file.wanted, file.progress >= 1 {
+                        // It's here, so it can't be skipped any more: no box to tick, which would gray its words out.
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(file.shortName).help(file.name)
+                                Text(fileSize(file.size) + (download.isComplete ? "" : " · " + state))
+                                    .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        } icon: {
+                            Image(systemName: "doc").foregroundStyle(.secondary)
+                        }
+                    } else if files.count > 1 {
                         Toggle(isOn: Binding(get: { file.wanted }, set: { choose(file, $0) })) {
                             Text(file.shortName).help(file.name)
                             Text(fileSize(file.size) + " · " + state).monospacedDigit()
                         }
                         .toggleStyle(.checkbox)
-                        .disabled(store.isChanging || (file.wanted && file.progress >= 1))
+                        .disabled(store.isChanging)
                     } else {
                         LabeledContent {
                             Text(fileSize(file.size)).monospacedDigit()
@@ -879,6 +936,9 @@ struct DownloadDetails: View {
             }
         }
     }
+
+    /// The sheet closes once the list no longer has it.
+    private func remove() { Task { await store.change("remove", ["hashes": [download.hash]]) } }
 
     private var canLookForPeers: Bool { download.isUnfinished && !download.paused && info != nil }
     /// Radarr or Sonarr still lists it. Before its details have come, only a failed one is offered, as its row offers it.

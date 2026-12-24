@@ -42,10 +42,13 @@ struct MediaManagerApp: App {
                     connection.link = (server, "AAAA-AAAA")
                 }
             }
-            .animation(.smooth, value: connection.pairing == nil)
-            .animation(.smooth, value: connection.isWelcoming)
+            .animation(Motion.layout, value: connection.pairing == nil)
+            .animation(Motion.layout, value: connection.isWelcoming)
         }
-        .commands { CommandGroup(replacing: .appSettings) { SettingsCommand() } }
+        .commands {
+            CommandGroup(replacing: .appSettings) { SettingsCommand() }
+            CommandGroup(after: .toolbar) { ViewCommands() }
+        }
     }
 }
 
@@ -57,6 +60,23 @@ private struct SettingsCommand: View {
         Button("Settings…") { pad?.settings = [] }
             .keyboardShortcut(",")
             .disabled(pad == nil)
+    }
+}
+
+/// Refresh, ⌘R, and the iPad's tabs, ⌘1 to ⌘6, in the View menu as on the Mac. Not under the offline screen.
+private struct ViewCommands: View {
+    @FocusedValue(\.pad) private var pad
+
+    var body: some View {
+        Group {
+            Button("Refresh") { Task { await Store.shared.refreshEverything() } }.keyboardShortcut("r")
+            Divider()
+            ForEach(Array(PadTabs.Section.numbered.enumerated()), id: \.element) { index, section in
+                Button(section.name) { pad?.section = section }
+                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
+            }
+        }
+        .disabled(pad == nil || !Reach.shared.isOnline)
     }
 }
 
@@ -95,8 +115,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     var link: (server: URL, code: String)?
     /// The server Connect shows: one found nearby, typed, or the last one, as a preview's "connect:" names.
     var server = Preview.word("connect").flatMap(Connection.serverAddress) ?? Connection.last?.server
-    /// Why this phone isn't connected any more, said quietly on Connect.
-    var notice: String?
+    /// Why this phone isn't connected any more, or wasn't let in, on a card on Connect.
+    struct Notice: Equatable {
+        let symbol, title, message: String
+    }
+    var notice: Notice?
     /// Welcome shows once, right after Connect.
     var isWelcoming = Preview.word("welcome") != nil
 
@@ -116,8 +139,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     func paired(welcome: Bool = false) {
         pairing = Helper.pairing
-        if welcome { isWelcoming = true }
         notice = nil
+        guard welcome else { return }
+        isWelcoming = true
+        Reach.shared.answered()     // The server just did, or the tabs would wait for the next ping.
     }
 
     /// The person disconnected this phone, or it was removed on another device.
@@ -126,12 +151,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         server = pairing?.server ?? server
         Helper.keep(nil)
         pairing = nil
+        Remembered.forgetAll()
     }
 
     /// The server refused this phone's key: another device removed it (`by`, when the server knows).
     func removed(by: String? = nil) {
         guard pairing != nil else { return }
-        notice = by.map { "\($0) removed this \(Helper.device)." } ?? "This \(Helper.device) was removed from \(Helper.serverName)."
+        notice = Notice(symbol: "minus.circle", title: "This \(Helper.device) was removed",
+                        message: (by.map { "\($0) took it" } ?? "It was taken") + " off \(Helper.serverName). Choose Connect to ask again.")
         forget()
     }
 
@@ -155,8 +182,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         let text = text.trimmingCharacters(in: .whitespaces)
         guard var parts = URLComponents(string: text.contains("://") ? text : "//" + text), let host = parts.host?.lowercased()
         else { return nil }
-        let octets = host.split(separator: ".").compactMap { UInt8($0) }
-        let isTailnet = octets.count == 4 && octets[0] == 100 && (64 ... 127).contains(octets[1]) && parts.port != nil
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false), octets = labels.compactMap { UInt8($0) }
+        // Four numbers and nothing else: not a name that starts with them, such as 100.64.0.1.example.com.
+        let isTailnet = labels.count == 4 && octets.count == 4 && octets[0] == 100 && (64 ... 127).contains(octets[1]) && parts.port != nil
         let scheme = host.hasSuffix(".ts.net") ? "https" : isTailnet || host == "127.0.0.1" ? "http" : nil
         guard let scheme, parts.scheme == nil || parts.scheme == scheme else { return nil }
         parts.scheme = scheme
@@ -164,12 +192,23 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-/// The phone's tabs, or on an iPad wide enough for them the Mac's (PadTabs), with what both show over them.
+/// The phone's tabs, or on an iPad wide enough for them the Mac's (PadTabs), with what both show over them. While the
+/// server can’t be reached, one screen of what is on this phone covers them (OfflineScreen). They stay under it as they
+/// were, so once the server answers the person is back on their page, at its place, with its search and its sheet.
 struct AppTabs: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var store = Store.shared
     @State private var player = Player.shared
     @State private var downloads = Downloaded.shared
+    /// The ebook opened offline: shown from here, over whichever screen, so the server answering doesn't close it.
+    @State private var reading: Reader.Book?
+    @State private var isOffline = !Reach.shared.isOnline
+    /// The tabs are there: from launch, or opened while away, once the server first answers.
+    @State private var hasTabs = Reach.shared.isOnline
+    @State private var places = Places()
+    /// For tests/phone-screens.py: "narrow:6" shows the iPad's window as narrow as a phone after 6 seconds, and "wide:6" as
+    /// it was 6 seconds after that.
+    @State private var isNarrowed = false
 
     init() {
         // Every screen's answers in one reply, asked for before the screens' own calls, which wait for it.
@@ -177,9 +216,24 @@ struct AppTabs: View {
     }
 
     var body: some View {
-        Group {
-            // A phone is regular width too, held sideways while the player is up.
-            if UIDevice.current.userInterfaceIdiom == .pad, sizeClass == .regular { PadTabs() } else { MainTabs() }
+        ZStack {
+            if hasTabs {
+                tabs
+                    .opacity(isOffline ? 0 : 1)
+                    .allowsHitTesting(!isOffline)
+                    .accessibilityHidden(isOffline)
+            }
+            if isOffline { OfflineScreen(reading: $reading).accessibilityAddTraits(.isModal) }
+        }
+        .followsSystemMargin()
+        .onChange(of: Reach.shared.isOnline) { _, isOnline in
+            if isOnline {
+                hasTabs = true
+            } else {
+                // The keyboard of a search under the offline screen, which keeps its words.
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
+            withAnimation(Motion.layout) { isOffline = !isOnline }
         }
         .environment(store)
         .modifier(AllowsRequests())
@@ -194,6 +248,11 @@ struct AppTabs: View {
         } message: {
             Text(downloads.failure ?? "")
         }
+        .alert("Can’t Read Downloads", isPresented: Bindable(downloads).isSayingUnreadable) {
+            Button("OK") {}
+        } message: {
+            Text(Downloaded.unreadable)
+        }
         .alert("Couldn’t Play This", isPresented: Binding(get: { player.unstarted != nil }, set: { if !$0 { player.unstarted = nil } })) {
             Button("OK") {}
         } message: {
@@ -202,9 +261,29 @@ struct AppTabs: View {
         .sheet(isPresented: Binding(get: { player.isShowingBook }, set: { player.isShowingBook = $0 })) {
             NowPlayingScreen()
         }
+        .fullScreenCover(item: $reading) { _ in ReaderScreen() }
+        .onChange(of: reading) { if let reading { Task { await Reader.shared.open(reading) } } }
         .task { await Preview.play(store) }
+        .task { await Preview.notice(store) }
+        .task {
+            for (word, narrows) in [("narrow", true), ("wide", false)] {
+                guard let seconds = Preview.number(word) else { return }
+                try? await Task.sleep(for: .seconds(seconds))
+                isNarrowed = narrows
+            }
+        }
     }
 
+    /// Each layout opens where the other was (`Places`).
+    @ViewBuilder private var tabs: some View {
+        // A phone is regular width too, held sideways while the player is up.
+        let isWide = UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular && !isNarrowed
+        Group {
+            if isWide { PadTabs(places: places) } else { MainTabs(places: places) }
+        }
+        .environment(\.places, places)
+        .frame(maxWidth: isNarrowed ? 402 : .infinity)
+    }
 }
 
 /// A device asking to connect, as the downloads poll found it: the Allow sheet, from the top-most screen that shows it,
@@ -244,10 +323,16 @@ struct AllowsRequests: ViewModifier {
 struct MainTabs: View {
     enum Section: String { case home, library, books, downloads, requests }
 
-    @State private var section = MainTabs.opening()
+    let places: Places
+    @State private var section: Section
     @State private var player = Player.shared
     @Environment(Store.self) private var store
     @Environment(\.scenePhase) private var phase
+
+    init(places: Places) {
+        self.places = places
+        _section = State(initialValue: places.isWide == true ? Self.carried(places.tab) : Self.opening())
+    }
 
     var body: some View {
         TabView(selection: $section) {
@@ -257,14 +342,32 @@ struct MainTabs: View {
                 Tab("Books", systemImage: "books.vertical", value: Section.books) { BooksScreen() }
             }
             Tab("Downloads", systemImage: "arrow.down.circle", value: Section.downloads) { DownloadsScreen() }
+                .needsYou(store.problems)
             Tab("Discover", systemImage: "sparkle.magnifyingglass", value: Section.requests, role: .search) { RequestsScreen() }
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory(isEnabled: player.book != nil) { MiniPlayer() }
+        .onChange(of: section, initial: true) {
+            places.tab = switch section {
+            case .home: .home
+            case .library: .movies     // Or the shows, as Library's own switch has it: the iPad's tabs ask it.
+            case .books: .books
+            case .downloads: .downloads
+            case .requests: .requests
+            }
+        }
         // Books on show, and the server turns out to have none.
         .onChange(of: ServerParts.shared.has("books")) { _, has in
             if !has, section == .books { section = .home }
+        }
+        // A tapped notification about a download, or about the server, whose settings are behind Home's gear.
+        .onChange(of: store.following, initial: true) {
+            switch store.following {
+            case .download: section = .downloads
+            case .server: section = .home
+            default: break
+            }
         }
         .task(id: phase) {
             // A device asking to connect shows on every tab. Home and Downloads read the downloads, which carry the
@@ -277,10 +380,23 @@ struct MainTabs: View {
         }
     }
 
+    /// The phone's tab for the iPad's, which has the movies and the shows apart, and a tab of its own for the search.
+    private static func carried(_ tab: PadTabs.Section) -> Section {
+        switch tab {
+        case .home: return .home
+        case .movies, .shows:
+            UserDefaults.standard.set(tab.rawValue, forKey: LibraryScreen.segment)
+            return .library
+        case .books: return .books
+        case .downloads: return .downloads
+        case .requests, .search: return .requests
+        }
+    }
+
     /// The tab "tab:" names; "tab:movies" and "tab:shows" open Library on that one, settled before Library opens.
     private static func opening() -> Section {
         guard let word = Preview.word("tab") else { return .home }
-        if LibraryScreen.Kind(rawValue: word) != nil {
+        if LibraryKind(rawValue: word) != nil {
             UserDefaults.standard.set(word, forKey: LibraryScreen.segment)
             return .library
         }

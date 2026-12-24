@@ -199,10 +199,15 @@ def removed(port, pairing, phone):
     app, window = mac('Home', f'connect:http://127.0.0.1:{port}')
     try:
         time.sleep(4)
+        remembered = SCRATCH / 'media-manager-remembered/Remembered'     # The replies it keeps for offline.
+        had = remembered.is_dir() and any(remembered.iterdir())
         status, left = ask(port, 'POST', '/call', {'action': 'removeDevice', 'id': pairing['id']}, key=phone['key'])
         check('The phone removes the Mac', status == 200 and pairing['id'] not in [d['id'] for d in left['data']['devices']])
         # Its next call comes within 5 seconds while its window is on show, and within 30 while another covers it.
         check('The Mac’s next call is refused and it forgets its key', until(lambda: not PAIRING.exists(), 40))
+        # 653: the server it connects to next may be another.
+        check('And it forgets the replies it kept from that server', had and until(lambda: not remembered.exists(), 5),
+              'had some before' if had else 'had none before')
         time.sleep(4)
         shoot(window, 'mac-removed')
     finally:

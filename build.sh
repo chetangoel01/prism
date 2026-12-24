@@ -28,5 +28,17 @@ xcrun actool "$PWD/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" \
   --output-partial-info-plist "$PWD/build/AppIcon.plist" --errors --warnings > build/actool.log ||
   { cat build/actool.log; exit 1; }
 touch "$APP"     # Or macOS keeps showing the icon it remembers.
-codesign --force --sign - "$APP"
+# Signed with the team's Apple Development certificate when this Mac's keychain has it, so the Keychain item that keeps
+# its pairing (Helper.swift) trusts every build by the team: one signed ad hoc is trusted by that build alone, and macOS
+# asks each new one whether it may read it, which the app waits on. Otherwise, as on a Mac without it, ad hoc.
+team=$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Signing.xcconfig local/Signing.xcconfig 2>/dev/null | tail -n 1)
+signed=
+if [ -n "$team" ]; then
+  for identity in $(security find-identity -v -p codesigning 2>/dev/null | grep -v REVOKED | grep '"Apple Development' | awk '{print $2}'); do
+    if codesign --force --timestamp=none --sign "$identity" "$APP" 2>/dev/null &&
+       codesign -dv "$APP" 2>&1 | grep -qx "TeamIdentifier=$team"; then signed=$identity; break; fi
+  done
+  [ -n "$signed" ] || echo "No Apple Development certificate of team $team could sign it: signed ad hoc." >&2
+fi
+[ -n "$signed" ] || codesign --force --sign - "$APP"
 printf '%s\n' "$PWD/$APP"

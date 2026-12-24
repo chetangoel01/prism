@@ -1,0 +1,184 @@
+package prism.tv
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+// The helper's replies the TV reads, as the iPhone has them (ios/MediaManager/Replies.swift). Only the fields the TV
+// shows; anything else in a reply is left alone.
+
+internal fun JSONObject.text(key: String): String? = if (has(key) && !isNull(key)) optString(key) else null
+internal fun JSONObject.number(key: String): Double? = if (has(key) && !isNull(key)) optDouble(key).takeUnless { it.isNaN() } else null
+internal fun JSONObject.flag(key: String): Boolean? = if (has(key) && !isNull(key)) optBoolean(key) else null
+internal fun JSONObject.texts(key: String): List<String> = optJSONArray(key)?.let { list -> List(list.length()) { list.optString(it) } } ?: emptyList()
+internal fun <T> JSONArray?.each(make: (JSONObject) -> T): List<T> =
+    if (this == null) emptyList() else List(length()) { index -> optJSONObject(index) }.filterNotNull().map(make)
+
+/** Who the server is and its newest posters, for Connect. `kinds` lists the devices that may ask to connect. */
+data class Hello(val name: String, val owner: String, val version: Int?, val kinds: List<String>?, val posters: List<String>) {
+    companion object {
+        fun from(o: JSONObject) = Hello(o.optString("name"), o.optString("owner"), o.number("version")?.toInt(),
+            if (o.has("kinds")) o.texts("kinds") else null, o.texts("posters"))
+    }
+}
+
+/** The number this TV shows while it waits, and how many of each kind of device can allow it. */
+data class Asking(val id: String, val number: String, val expires: Double, val devices: Map<String, Int>) {
+    companion object {
+        fun from(o: JSONObject): Asking {
+            val devices = o.optJSONObject("devices")
+            return Asking(o.optString("id"), o.optString("number"), o.optDouble("expires"),
+                devices?.keys()?.asSequence()?.associateWith { devices.optInt(it) } ?: emptyMap())
+        }
+    }
+}
+
+/** Where the person is in a movie or an episode, as Jellyfin keeps it. */
+data class Viewing(val position: Double, val played: Boolean, val last: Double?) {
+    /** Where Play picks up: nowhere for one not started or finished. */
+    val resumeAt: Double? get() = if (position > 0 && !played) position else null
+
+    companion object {
+        fun from(o: JSONObject?) = o?.let { Viewing(it.optDouble("position", 0.0), it.optBoolean("played"), it.number("last")) }
+    }
+}
+
+data class Movie(
+    val tmdbId: Int, val year: Int, val size: Long, val runtime: Int, val title: String, val certification: String,
+    val overview: String, val picture: String?, val backdrop: String?, val added: Double, val video: List<String>,
+    val audio: List<String>, val audioLanguages: List<String>, val subtitles: List<String>, val genres: List<String>,
+    val viewing: Viewing?, val ready: Boolean?, val left: Boolean?,
+) {
+    /** False while Jellyfin is still adding its file, in the first minutes after it downloaded. */
+    val canPlay: Boolean get() = ready != false
+
+    companion object {
+        fun from(o: JSONObject): Movie {
+            val video = o.optJSONObject("video")
+            val audio = o.optJSONObject("audio")
+            return Movie(o.optInt("tmdbId"), o.optInt("year"), o.optLong("size"), o.optInt("runtime"), o.optString("title"),
+                o.optString("certification"), o.optString("overview"), o.text("picture"), o.text("backdrop"),
+                o.number("added") ?: 0.0,
+                listOfNotNull(video?.text("resolution"), video?.text("range"), video?.text("codec")).filter { it.isNotEmpty() },
+                listOfNotNull(audio?.text("codec"), audio?.text("channels")).filter { it.isNotEmpty() },
+                audio?.texts("languages") ?: emptyList(), o.texts("subtitles"), o.texts("genres"),
+                Viewing.from(o.optJSONObject("viewing")), o.flag("ready"), o.flag("left"))
+        }
+    }
+}
+
+data class Show(
+    val tvdbId: Int, val year: Int, val owned: Int, val total: Int, val title: String, val status: String,
+    val overview: String, val picture: String?, val backdrop: String?, val logo: String?, val added: Double,
+    val genres: List<String>, val seasons: Int,
+) {
+    companion object {
+        fun from(o: JSONObject) = Show(o.optInt("tvdbId"), o.optInt("year"), o.optInt("owned"), o.optInt("total"),
+            o.optString("title"), o.optString("status"), o.optString("overview"), o.text("picture"), o.text("backdrop"),
+            o.text("logo"), o.number("added") ?: 0.0, o.texts("genres"),
+            o.optJSONArray("seasons").each { it.optInt("number") }.count { it > 0 })
+    }
+}
+
+/** The helper's `library` reply: what Radarr and Sonarr have files for. */
+data class Library(val movies: List<Movie>, val shows: List<Show>, val errors: List<String>) {
+    companion object {
+        fun from(o: JSONObject) = Library(o.optJSONArray("movies").each(Movie::from), o.optJSONArray("shows").each(Show::from),
+            o.texts("errors"))
+    }
+}
+
+data class Episode(
+    val id: String, val title: String, val season: Int, val number: Int, val runtime: Int, val position: Double,
+    val played: Boolean, val still: String?, val overview: String?,
+) {
+    companion object {
+        fun from(o: JSONObject) = Episode(o.optString("id"), o.optString("title"), o.optInt("season"), o.optInt("number"),
+            o.optInt("runtime"), o.optDouble("position", 0.0), o.optBoolean("played"), o.text("still"), o.text("overview"))
+    }
+}
+
+/** The helper's `episodes` reply: what Jellyfin has of one show, in order, and the one to play next. */
+data class Episodes(val episodes: List<Episode>, val next: String?, val last: Double?, val left: Boolean?) {
+    companion object {
+        fun from(o: JSONObject) = Episodes(o.optJSONArray("episodes").each(Episode::from), o.text("next"), o.number("last"),
+            o.flag("left"))
+    }
+}
+
+/** The helper's `play` reply: what to stream and where the person left off. */
+data class Playback(
+    val what: String, val id: String, val session: String, val source: String, val title: String, val subtitle: String,
+    val url: String, val master: String?, val position: Double, val duration: Double, val next: Next?,
+    val segments: List<Segment>, val picture: String?, val stream: String?,
+) {
+    data class Next(val id: String, val title: String, val subtitle: String)
+    /** An intro, a recap or the credits, as Intro Skipper found them on the server. */
+    data class Segment(val kind: String, val start: Double, val end: Double)
+
+    val credits: Segment? get() = segments.firstOrNull { it.kind == "credits" }
+
+    companion object {
+        fun from(o: JSONObject) = Playback(o.optString("what"), o.optString("id"), o.optString("session"),
+            o.optString("source"), o.optString("title"), o.optString("subtitle"), o.optString("url"), o.text("master"),
+            o.optDouble("position", 0.0), o.optDouble("duration", 0.0),
+            o.optJSONObject("next")?.let { Next(it.optString("id"), it.optString("title"), it.optString("subtitle")) },
+            o.optJSONArray("segments").each { Segment(it.optString("kind"), it.optDouble("start"), it.optDouble("end")) },
+            o.text("picture"), o.text("stream"))
+    }
+}
+
+/** A movie, or a show's next episode, part way through or up next: Home's Continue Watching. */
+sealed class Watching {
+    abstract val key: String
+    abstract val last: Double
+
+    data class InMovie(val movie: Movie) : Watching() {
+        override val key get() = "movie-${movie.tmdbId}"
+        override val last get() = movie.viewing?.last ?: 0.0
+    }
+
+    data class InShow(val show: Show, val episode: Episode, override val last: Double) : Watching() {
+        override val key get() = "episode-${episode.id}"
+    }
+}
+
+/** "tmdb:/abc.jpg" as an address; "wide:" first for a backdrop's size, and "small:" for a poster on Connect's wall. */
+fun pictureUrl(id: String?): String? {
+    if (id == null) return null
+    val wide = id.startsWith("wide:")
+    val small = id.startsWith("small:")
+    val rest = id.removePrefix("wide:").removePrefix("small:")
+    val colon = rest.indexOf(':').takeIf { it > 0 } ?: return null
+    val name = rest.substring(colon + 1)
+    val isPath = Regex("""(/[A-Za-z0-9_\-]+)+\.(jpg|png)""").matches(name)
+    return when (rest.substring(0, colon)) {
+        "tmdb" -> if (isPath) "https://image.tmdb.org/t/p/${if (wide) "w1280" else if (small) "w185" else "w500"}$name" else null
+        "tvdb" -> if (isPath) "https://artworks.thetvdb.com$name" else null
+        else -> null
+    }
+}
+
+/** "2 hr 6 min". */
+fun runtime(minutes: Int): String = when {
+    minutes <= 0 -> ""
+    minutes < 60 -> "$minutes min"
+    minutes % 60 == 0 -> "${minutes / 60} hr"
+    else -> "${minutes / 60} hr ${minutes % 60} min"
+}
+
+fun timeLeft(seconds: Double): String = runtime((maxOf(seconds, 60.0) / 60).toInt()) + " left"
+
+/** "2024 · Drama · 2 hr 6 min", leaving out what's empty. */
+fun facts(vararg parts: String): String = parts.filter { it.isNotEmpty() }.joinToString(" · ")
+
+/** "27.2 GB". */
+fun fileSize(bytes: Long): String = when {
+    bytes >= 1_000_000_000 -> "%.2f GB".format(bytes / 1e9)
+    bytes >= 1_000_000 -> "%.0f MB".format(bytes / 1e6)
+    else -> "${bytes / 1000} KB"
+}
+
+/** "eng" as English. */
+fun languageNames(codes: List<String>): String = codes.filter { it != "und" }.joinToString(", ") { code ->
+    java.util.Locale.forLanguageTag(code).getDisplayLanguage(java.util.Locale.getDefault()).ifEmpty { code.uppercase() }
+}

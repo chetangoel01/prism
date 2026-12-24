@@ -4,11 +4,13 @@ import SwiftUI
 /// out; the sites' ratings; and the seasons a show's request starts with.
 struct DiscoverSettings: View {
     @State private var services: [StreamingService] = []
+    @State private var failure: String?
 
     var body: some View {
         let prefs = Preferences.shared.values
         List {
             Section {
+                if services.isEmpty { NotLoaded("the services", because: failure) { await loadServices() } }
                 ForEach(services) { service in
                     Toggle(isOn: Binding(get: { prefs.services.contains(service.id) }, set: { _ in toggle(service) })) {
                         Label { Text(service.name) } icon: { ServiceLogo(service: service) }
@@ -47,7 +49,7 @@ struct DiscoverSettings: View {
         }
         .navigationTitle("Discover")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await loadServices() }
+        .task(id: Reach.shared.isOnline) { if services.isEmpty { await loadServices() } }
     }
 
     private func rating(_ name: String, _ site: String) -> some View {
@@ -63,15 +65,9 @@ struct DiscoverSettings: View {
         }
     }
 
-    /// The services Discover's Streaming Services lists: as Discover last read them, else from Explore's first page.
     private func loadServices() async {
-        if let read: Discovery = Remembered.value("browse"), let listed = read.services, !listed.isEmpty {
-            services = listed
-            return
-        }
-        var fields = ExploreChoice().fields
-        fields["page"] = 1
-        if let found: Explored = try? await Helper.call("explore", fields, timeout: 40) { services = found.services ?? [] }
+        failure = nil
+        do { services = try await StreamingService.all() } catch { if !Task.isCancelled { failure = error.localizedDescription } }
     }
 }
 
@@ -82,7 +78,7 @@ private struct ServiceLogo: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.quaternary)
             .overlay {
-                if let image = service.picture.flatMap({ Pictures.shared.images[$0] }) {
+                if let image = service.picture.flatMap({ Pictures.shared[$0] }) {
                     Image(uiImage: image).resizable().scaledToFill()
                 }
             }

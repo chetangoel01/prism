@@ -13,9 +13,14 @@ nonisolated enum Helper {
         /// The front door's 403: this Mac is on the tailnet under someone else's login.
         case otherAccount(String)
         case noAnswer
+        /// It answered with what this app can't read, as an app and a server of different ages can.
+        case unreadable
         case missing
         /// The front door refused this Mac's key, or it has none.
         case notPaired
+
+        /// Nothing came back, or it was cut off part way: worth asking again, unlike a refusal.
+        var isNoAnswer: Bool { if case .noAnswer = self { true } else { false } }
 
         var errorDescription: String? {
             switch self {
@@ -23,6 +28,7 @@ nonisolated enum Helper {
             // A Mac with no server yet (not connected, not set up) has nothing to name.
             case .noAnswer where knownServer == nil, .notPaired where knownServer == nil: "This Mac isn’t connected to a server."
             case .noAnswer: "\(serverName) is not answering."
+            case .unreadable: "This Mac can’t read what \(serverName) sent. Update Prism here and on the server."
             case .missing: "The helper is not installed on \(serverName)."
             case .notPaired: "This Mac isn’t connected to \(serverName)."
             }
@@ -61,6 +67,8 @@ nonisolated enum Helper {
         return FileManager.default.isExecutableFile(atPath: path) ? (nil, path) : nil
     }
     static var isLocal: Bool { route.map { $0.host == nil } ?? false }
+    /// This Mac has a helper to run: its own, or one over ssh. Without one, only a key from Connect reaches a server.
+    static var hasRoute: Bool { route != nil }
     static var usesFrontDoor: Bool { !isLocal && pairing != nil }
     /// This Mac reaches the server over ssh with its own key (not the tests' stand-in): it pairs itself with the front
     /// door (Connection.pairOverSSH), and its ssh stays for when the front door doesn't answer.
@@ -76,41 +84,6 @@ nonisolated enum Helper {
 
     /// Whether the server can be reached, so a downloaded title plays at once, without waiting on it.
     @MainActor static var isAnswering: Bool { Reach.shared.isOnline }
-
-    @MainActor static func call<Value: Decodable>(_ action: String, _ fields: [String: Any] = [:],
-                                       timeout: TimeInterval = 25) async throws -> Value {
-        // What a screen opens with comes in one reply, for all its calls at once.
-        // One that doesn't decode is asked for again, so the screen still fills in.
-        if action != "screen", Reach.shared.isOnline, let ready = await Screens.shared.reply(action, fields),
-           let value: Value = try? decode(ready) { return value }
-        let body = try JSONSerialization.data(withJSONObject: fields.merging(["action": action]) { $1 })
-        let output: Data
-        do {
-            // Offline, only the ping goes to the server; the rest answer at once, from
-            // what was last read if it is kept.
-            guard action == "ping" || Reach.shared.isOnline else { throw Failure.noAnswer }
-            let asked = Date.now
-            do {
-                output = try await send(body, timeout: timeout, ping: action == "ping")
-                Reach.shared.answered()
-            } catch Failure.noAnswer {
-                Reach.shared.unanswered(action, asked: asked)
-                throw Failure.noAnswer
-            } catch Failure.notPaired {
-                throw Failure.notPaired     // Its key was taken away: Connection.removed has said so.
-            } catch {
-                Reach.shared.answered()
-                throw error
-            }
-        } catch Failure.noAnswer {
-            guard let kept = Remembered.reply(action, fields) else { throw Failure.noAnswer }
-            return try decode(kept)
-        }
-        let value: Value = try decode(output)
-        Remembered.keep(output, action, fields)
-        Downloaded.shared.follow(action, output)
-        return value
-    }
 
     /// A subtitle track as WebVTT, read by Jellyfin through the helper: the first time, out of the whole file, which
     /// takes minutes for a large one. A failure is logged and asked again once, two seconds later, after checking
@@ -165,7 +138,7 @@ nonisolated enum Helper {
             }
         }
         let (executable, arguments) = try command()
-        let (output, status) = try await run(executable, arguments, input: body, timeout: timeout)
+        let (output, status) = try await run(executable, arguments, input: body, timeout: timeout, endsWithTask: !isLocal)
         if status == 126 || status == 127 { throw Failure.missing }
         guard status == 0 else { throw Failure.noAnswer }
         return output
@@ -174,11 +147,17 @@ nonisolated enum Helper {
     /// The helper's `download`: its reply's line, then a file, which goes into `file`. `start` sees the reply before
     /// any of the file is kept, and throws to stop it; `progress` hears the bytes kept so far, four times a second at
     /// most. The helper is ended when nothing has come for a minute, or when the task is cancelled. Throws unless the
-    /// helper sent the whole file.
-    static func save<Value: Decodable & Sendable>(_ fields: [String: Any], into file: URL,
+    /// helper sent the whole file. Through the front door, what is already in `file` is kept and only the rest asked
+    /// for, when `tag` (the front door's name for that making of it, which `tagged` hears) is still the one it has;
+    /// else the file starts again from nothing. Over ssh it always does.
+    static func save<Value: Decodable & Sendable>(_ fields: [String: Any], into file: URL, tag: String? = nil,
+                                                  tagged: @escaping @Sendable (String?) -> Void = { _ in },
                                                   start: @escaping @Sendable (Value) throws -> Void,
                                                   progress: @escaping @Sendable (Int) -> Void) async throws -> Value {
-        if usesFrontDoor { return try await download(fields, into: file, start: start, progress: progress) }
+        if usesFrontDoor {
+            return try await download(fields, into: file, tag: tag, tagged: tagged, start: start, progress: progress)
+        }
+        tagged(nil)
         let body = try JSONSerialization.data(withJSONObject: fields.merging(["action": "download"]) { $1 })
         let (executable, arguments) = try command()
         let running = OSAllocatedUnfairLock<(pid: pid_t?, cancelled: Bool)>(initialState: (nil, false))
@@ -260,31 +239,47 @@ nonisolated enum Helper {
     }
 
     /// The front door's /save, as `copy` takes the helper's download over ssh: the reply (in a header), then the file.
-    /// A minute without a byte ends it, as over ssh.
-    private static func download<Value: Decodable>(_ fields: [String: Any], into file: URL, start: (Value) throws -> Void,
+    /// A minute without a byte ends it, as over ssh. With part of the file already here and the tag it came under, only
+    /// the rest is asked for (Range, If-Range): a 206 adds to the file, and a 200 (the front door made it anew, or
+    /// keeps it no longer) writes it from the start. What came before a cut is kept, for the next try.
+    private static func download<Value: Decodable>(_ fields: [String: Any], into file: URL, tag: String?,
+                                                   tagged: (String?) -> Void, start: (Value) throws -> Void,
                                                    progress: (Int) -> Void) async throws -> Value {
         var request = try saveRequest(fields)
         request.timeoutInterval = 60
+        let have = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        if let tag, have > 0 {
+            request.setValue("bytes=\(have)-", forHTTPHeaderField: "Range")
+            request.setValue(tag, forHTTPHeaderField: "If-Range")
+        }
         let bytes: URLSession.AsyncBytes, response: URLResponse
         do { (bytes, response) = try await session.bytes(for: request) } catch { throw unanswered(error, request) }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+        let answer = response as? HTTPURLResponse
+        guard answer?.statusCode == 200 || answer?.statusCode == 206 else {
             var body = Data()
             for try await byte in bytes.prefix(100_000) { body.append(byte) }
             try await check(response, body)
             throw Failure.noAnswer
         }
-        guard let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Media-Manager-Reply"),
+        // A 206 goes on from the end of what is here, and nowhere else.
+        let from = answer?.statusCode == 206 ? have : 0
+        if from > 0, answer?.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes \(have)-") != true { throw Failure.noAnswer }
+        guard let header = answer?.value(forHTTPHeaderField: "Media-Manager-Reply"),
               let line = Data(base64Encoded: header.replacing("-", with: "+").replacing("_", with: "/")
                                 .padding(toLength: (header.count + 3) / 4 * 4, withPad: "=", startingAt: 0)) else {
             throw Failure.noAnswer
         }
         let reply: Value = try decode(line)
+        tagged(answer?.value(forHTTPHeaderField: "ETag"))     // Before `start`, which keeps it with the reply's size.
         try start(reply)
-        FileManager.default.createFile(atPath: file.path, contents: nil)
+        if from == 0 { FileManager.default.createFile(atPath: file.path, contents: nil) }
         let out = try FileHandle(forWritingTo: file)
         defer { try? out.close() }
+        try out.seek(toOffset: UInt64(from))
+        try out.truncate(atOffset: UInt64(from))
         // Written a megabyte at a time: one byte at a time would be far too many writes.
-        var piece = Data(capacity: 1 << 20), kept = 0, told = Date.distantPast
+        var piece = Data(capacity: 1 << 20), kept = from, told = Date.distantPast
+        progress(kept)
         do {
             for try await byte in bytes {
                 piece.append(byte)
@@ -298,6 +293,7 @@ nonisolated enum Helper {
                 }
             }
         } catch {
+            try? out.write(contentsOf: piece)     // What came is kept for the next try.
             throw unanswered(error, request)
         }
         try out.write(contentsOf: piece)
@@ -305,29 +301,54 @@ nonisolated enum Helper {
         return reply
     }
 
-    static func run(_ executable: String, _ arguments: [String], input: Data,
-                    timeout: TimeInterval) async throws -> (Data, Int32) {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process(), stdin = Pipe(), stdout = Pipe()
-                process.executableURL = URL(filePath: executable)
-                process.arguments = arguments
-                process.standardInput = stdin
-                process.standardOutput = stdout
-                process.standardError = FileHandle.nullDevice
-                do { try process.run() } catch {
-                    continuation.resume(throwing: Failure.noAnswer)
-                    return
+    /// `endsWithTask` ends the process when the task is cancelled, as ssh's once the server is found to be away
+    /// (`untilAway`), which ssh itself can take most of a minute to notice. Not a helper on this Mac, which may be in the
+    /// middle of a change.
+    static func run(_ executable: String, _ arguments: [String], input: Data, timeout: TimeInterval,
+                    endsWithTask: Bool = false) async throws -> (Data, Int32) {
+        let running = OSAllocatedUnfairLock<(pid: pid_t?, cancelled: Bool)>(initialState: (nil, false))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let process = Process(), stdin = Pipe(), stdout = Pipe()
+                    process.executableURL = URL(filePath: executable)
+                    process.arguments = arguments
+                    process.standardInput = stdin
+                    process.standardOutput = stdout
+                    process.standardError = FileHandle.nullDevice
+                    do { try process.run() } catch {
+                        continuation.resume(throwing: Failure.noAnswer)
+                        return
+                    }
+                    let pid = process.processIdentifier
+                    let isLate = running.withLock {
+                        $0.pid = pid
+                        return $0.cancelled
+                    }
+                    if isLate { kill(pid, SIGTERM) }
+                    let stop = DispatchWorkItem { kill(pid, SIGKILL) }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: stop)
+                    try? stdin.fileHandleForWriting.write(contentsOf: input)
+                    try? stdin.fileHandleForWriting.close()
+                    let output = (try? stdout.fileHandleForReading.readToEnd()) ?? Data()
+                    process.waitUntilExit()
+                    stop.cancel()
+                    let wasCancelled = running.withLock {
+                        $0.pid = nil
+                        return $0.cancelled
+                    }
+                    if wasCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        continuation.resume(returning: (output, process.terminationStatus))
+                    }
                 }
-                let pid = process.processIdentifier
-                let stop = DispatchWorkItem { kill(pid, SIGKILL) }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: stop)
-                try? stdin.fileHandleForWriting.write(contentsOf: input)
-                try? stdin.fileHandleForWriting.close()
-                let output = (try? stdout.fileHandleForReading.readToEnd()) ?? Data()
-                process.waitUntilExit()
-                stop.cancel()
-                continuation.resume(returning: (output, process.terminationStatus))
+            }
+        } onCancel: {
+            guard endsWithTask else { return }
+            running.withLock {
+                $0.cancelled = true
+                if let pid = $0.pid { kill(pid, SIGTERM) }
             }
         }
     }
@@ -344,11 +365,23 @@ private nonisolated enum Keychain {
                                                kSecAttrService as String: AppID.name + ".pairing",
                                                kSecAttrAccount as String: "server"] }
 
+    /// Read without asking first. An item saved by a build that isn't this one's kind (signed ad hoc, which trusts that
+    /// build alone, or the first build signed by the team over one signed ad hoc) can't be read unless macOS asks whether
+    /// it may, and the app would wait on the answer, unseen where nobody is at the Mac. A Mac with ssh needn't ask: it
+    /// pairs itself again over ssh (Connection.pairOverSSH), and the new item trusts this build; nor does the server
+    /// itself. One paired with Connect has no other way back, so macOS asks.
     static func read() -> Helper.Pairing? {
         if let file { return (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Helper.Pairing.self, from: $0) } }
+        let asked = query.merging([kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]) { $1 } as CFDictionary
         var found: AnyObject?
-        let status = SecItemCopyMatching(query.merging([kSecReturnData as String: true,
-                                                        kSecMatchLimit as String: kSecMatchLimitOne]) { $1 } as CFDictionary, &found)
+        // kSecUseAuthenticationUISkip doesn't stop the file keychain asking; this does (Dec 12, 2026).
+        SecKeychainSetUserInteractionAllowed(false)
+        var status = SecItemCopyMatching(asked, &found)
+        SecKeychainSetUserInteractionAllowed(true)
+        if status == errSecAuthFailed || status == errSecInteractionNotAllowed {
+            if Helper.hasSSH || Helper.isLocal { return nil }     // The server itself has no use for it.
+            status = SecItemCopyMatching(asked, &found)
+        }
         guard status == errSecSuccess, let data = found as? Data else { return nil }
         return try? JSONDecoder().decode(Helper.Pairing.self, from: data)
     }
@@ -359,7 +392,11 @@ private nonisolated enum Keychain {
             if let data { try? data.write(to: file, options: .atomic) } else { try? FileManager.default.removeItem(at: file) }
             return
         }
+        // The one before goes, even one this build couldn't read (a build signed by the team deletes one saved ad hoc
+        // without asking), so the new one is saved trusting this build.
+        SecKeychainSetUserInteractionAllowed(false)
         SecItemDelete(query as CFDictionary)
+        SecKeychainSetUserInteractionAllowed(true)
         guard let data else { return }
         SecItemAdd(query.merging([kSecValueData as String: data]) { $1 } as CFDictionary, nil)
     }

@@ -3,44 +3,84 @@ import SwiftUI
 /// The Mac's tabs on an iPad at regular width, in the system's floating tab bar that turns into a sidebar. Each tab's
 /// toolbar has the server button at its trailing end. The phone and a narrow iPad keep MainTabs.
 struct PadTabs: View {
-    enum Section: String { case home, requests, movies, shows, books, downloads, search }
+    enum Section: String {
+        case home, requests, movies, shows, books, downloads, search
 
+        /// The Mac's six, in its order, which ⌘1 to ⌘6 follow; five where the server has no books.
+        static var numbered: [Section] {
+            [.home, .requests, .movies, .shows, .books, .downloads].filter { $0 != .books || ServerParts.shared.has("books") }
+        }
+
+        var name: String {
+            switch self {
+            case .home: "Home"
+            case .requests: "Discover"
+            case .movies: "Movies"
+            case .shows: "TV Shows"
+            case .books: "Books"
+            case .downloads: "Downloads"
+            case .search: "Search"
+            }
+        }
+    }
+
+    let places: Places
     @Environment(Store.self) private var store
-    @State private var pad = Pad()
+    @Environment(\.colorScheme) private var scheme
+    @State private var pad: Pad
     @State private var player = Player.shared
+
+    init(places: Places) {
+        self.places = places
+        _pad = State(initialValue: Pad(places))
+    }
 
     var body: some View {
         TabView(selection: $pad.section) {
-            Tab("Home", systemImage: "house", value: Section.home) { PadHome() }
-            Tab("Discover", systemImage: "sparkles", value: Section.requests) { PadDiscover() }
-            Tab("Movies", systemImage: "film", value: Section.movies) { PadLibrary(kind: .movies) }
-            Tab("TV Shows", systemImage: "tv", value: Section.shows) { PadLibrary(kind: .shows) }
+            Tab(Section.home.name, systemImage: "house", value: Section.home) { PadHome().isPageOfTab() }
+            Tab(Section.requests.name, systemImage: "sparkles", value: Section.requests) { PadDiscover().isPageOfTab() }
+            Tab(Section.movies.name, systemImage: "film", value: Section.movies) { PadLibrary(kind: .movies).isPageOfTab() }
+            Tab(Section.shows.name, systemImage: "tv", value: Section.shows) { PadLibrary(kind: .shows).isPageOfTab() }
             if ServerParts.shared.has("books") {
-                Tab("Books", systemImage: "books.vertical", value: Section.books) { PadBooks() }
+                Tab(Section.books.name, systemImage: "books.vertical", value: Section.books) { PadBooks().isPageOfTab() }
             }
-            Tab("Downloads", systemImage: "arrow.down.circle", value: Section.downloads) { PadDownloads() }
-                .badge(store.problems.count(where: \.badges))
-            Tab(value: Section.search, role: .search) { PadSearch() }
+            Tab(Section.downloads.name, systemImage: "arrow.down.circle", value: Section.downloads) { PadDownloads().isPageOfTab() }
+                .needsYou(store.problems, counted: pad.showsSidebar)
+            Tab(value: Section.search, role: .search) { PadSearch().isPageOfTab() }
         }
         .tabViewStyle(.sidebarAdaptable)
-        .defaultAdaptableTabBarPlacement(.tabBar)
+        .defaultAdaptableTabBarPlacement(Preview.word("sidebar") == nil ? .tabBar : .sidebar)
         // What scrolls under the bars softens there, on every page: the pages draw their own titles, which leaves the
         // system's choice with nothing to soften.
         .scrollEdgeEffectStyle(.soft, for: .top)
         .tabViewSearchActivation(.searchTabSelection)     // Choosing the search tab starts typing.
-        .tabViewBottomAccessory(isEnabled: player.book != nil) { MiniPlayer() }
+        .tabViewBottomAccessory(isEnabled: player.book != nil) { MiniPlayer().tint(nil) }
+        // The name of the tab on show: black, or white in dark, as on the Mac. Blue is hard to read on the bar's glass
+        // over a page's picture. The sidebar fills its row with the colour instead, under a name that is always white: so
+        // a grey in dark, on which that reads, and which reads on the sidebar itself, for the other tabs' symbols. The
+        // pages keep the app's own colour (isPageOfTab).
+        .tint(pad.showsSidebar && scheme == .dark ? Color(white: 0.46) : .primary)
+        .onChange(of: pad.section, initial: true) { places.tab = pad.section }
         // Books on show, and the server turns out to have none.
         .onChange(of: ServerParts.shared.has("books")) { _, has in
             if !has, pad.section == .books { pad.section = .home }
         }
+        // A tapped notification about a download, or about the server.
+        .onChange(of: store.following, initial: true) {
+            switch store.following {
+            case .download: pad.section = .downloads
+            case .server:
+                store.followed()
+                pad.settings = SettingsPage.server.path
+            default: break
+            }
+        }
         .environment(pad)
         .onGeometryChange(for: Bool.self) { $0.size.width < 1000 } action: { pad.isNarrow = $0 }
         .sheet(isPresented: Binding(get: { pad.settings != nil }, set: { if !$0 { pad.settings = nil } })) {
-            SettingsScreen(opening: pad.settings)
-                .tint(.primary)     // No blue, as on the iPad's pages.
-                .presentationSizing(.page)
+            SettingsScreen(opening: pad.settings).presentationSizing(.page)
         }
-        .focusedSceneValue(\.pad, pad)     // For Settings…, ⌘, with a keyboard.
+        .focusedSceneValue(\.pad, pad)     // For the keyboard's shortcuts.
         .task { await store.refreshEverything() }
         .task {
             // Downloads move quickly, and the server button shows their speed on every tab, as a device asking to
@@ -59,9 +99,18 @@ struct PadTabs: View {
 /// What the iPad's tabs share: the tab on show, whether Settings is open (on which page), and whether the window is too narrow
 /// for the server button's speed.
 @Observable final class Pad {
-    var section = Pad.opening()
+    var section: PadTabs.Section
     var settings: [SettingsPage]? = Preview.word("settings").map { SettingsPage(rawValue: $0)?.path ?? [] }
     var isNarrow = false
+    /// The tabs are down the side, in iPadOS's sidebar, instead of across the top.
+    var showsSidebar = false
+
+    /// On the tab the phone's layout had on show, when this one takes over from it.
+    init(_ places: Places) {
+        section = places.isWide == false ? places.tab : Pad.opening()
+        let isShows = UserDefaults.standard.string(forKey: LibraryScreen.segment) == LibraryKind.shows.rawValue
+        if places.isWide == false, section == .movies, isShows { section = .shows }
+    }
 
     /// The tab "tab:" names, for tests/phone-screens.py; the search tab for "search:", which searches Discover too,
     /// unless it is Books' search.
@@ -75,17 +124,30 @@ struct PadTabs: View {
     }
 }
 
+private extension View {
+    /// A tab's page, in the app's own colour. Only a page can see whether the tabs are in the sidebar, so it tells them.
+    func isPageOfTab() -> some View { modifier(PageOfTab()) }
+}
+
+private struct PageOfTab: ViewModifier {
+    @Environment(\.tabBarPlacement) private var placement
+    @Environment(Pad.self) private var pad
+
+    func body(content: Content) -> some View {
+        content
+            .tint(nil)
+            .onChange(of: placement, initial: true) { if let placement { pad.showsSidebar = placement == .sidebar } }
+    }
+}
+
 extension EnvironmentValues {
-    /// Opens a Discover title on the stack of the iPad's tab on show, which each tab sets: its library page when it is
-    /// in the library, else its page to ask for it.
-    @Entry var openTitle: (SearchResults.Title) -> Void = { _ in }
     /// How far the bars reach down over a page's picture, which PadHeroPage puts up under them: so the picture knows
     /// how far it is pulled down.
     @Entry var barsOverPicture: CGFloat = 0
 }
 
 extension FocusedValues {
-    /// The iPad's tabs, for the app's Settings… command.
+    /// The iPad's tabs, for the app's commands: Settings… and the View menu's.
     @Entry var pad: Pad?
 }
 
@@ -114,7 +176,7 @@ private struct PageHistory: ViewModifier {
             // The shortcuts only: the system's back button and edge swipe are what show.
             .background {
                 Group {
-                    if isOnShow {
+                    if isOnShow, Reach.shared.isOnline {     // Not under the offline screen.
                         Button("Back") { path.removeLast() }.keyboardShortcut("[").disabled(path.isEmpty)
                         Button("Forward") {
                             guard let next = ahead.popLast() else { return }
@@ -150,8 +212,8 @@ private struct ServerItem: ViewModifier {
     }
 }
 
-/// A green dot and how fast the server downloads, "Idle", or "Offline" in red; just the dot when the window is narrow.
-/// It opens what the Mac's capsule opens.
+/// A dot and how fast the server downloads, "Idle", or "Offline" in red; just the dot when the window is narrow. The dot
+/// is green, and orange while something needs attention. It opens what the Mac's capsule opens.
 private struct ServerButton: View {
     let pad: Pad
     @Environment(Store.self) private var store
@@ -166,15 +228,15 @@ private struct ServerButton: View {
                     Text(words)
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(store.server != .notAnswering || !Reach.shared.isOnline ? AnyShapeStyle(.primary) : AnyShapeStyle(.red))
+                        .foregroundStyle(store.server != .notAnswering ? AnyShapeStyle(.primary) : AnyShapeStyle(.red))
                         .contentTransition(.numericText())
                 }
             }
             .padding(.horizontal, pad.isNarrow ? 0 : 4)
-            .animation(.smooth, value: words)
+            .animation(Motion.layout, value: words)
         }
         .accessibilityLabel(Helper.serverName)
-        .accessibilityValue(words ?? "")
+        .accessibilityValue([words ?? "", needsYou ? "Needs attention" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
         .task {
             // "popover:1" opens it for tests/phone-screens.py, once the button has its place.
             guard Preview.word("popover") != nil else { return }
@@ -182,10 +244,13 @@ private struct ServerButton: View {
             isShowingPopover = true
         }
         .popover(isPresented: $isShowingPopover) {
-            ServerPopover {
+            ServerPopover(openDownloads: {
+                isShowingPopover = false
+                pad.section = .downloads
+            }, openDetails: {
                 wantsDetails = true
                 isShowingPopover = false
-            }
+            })
             // Settings opens once the popover has gone: a sheet asked for while it is still closing never shows.
             .onDisappear {
                 if wantsDetails {
@@ -197,10 +262,13 @@ private struct ServerButton: View {
     }
 
     private var tint: Color {
-        // Offline is calm: what is on this iPad still plays.
-        !Reach.shared.isOnline ? .secondary : store.server == .notAnswering ? .red : store.server == .dockerDown ? .orange
+        store.server == .notAnswering ? .red : store.server == .dockerDown || needsYou ? .orange
             : store.downloads == nil || store.downloadsError != nil ? .secondary : .green
     }
+
+    /// Something on the server, or a download while the window is too narrow for the Downloads tab, whose own mark says it
+    /// otherwise.
+    private var needsYou: Bool { store.problems.contains { $0.place == .server || pad.isNarrow && $0.badges } }
 
     private var words: String? {
         if let status = store.server.status { return status }
@@ -213,7 +281,7 @@ private struct ServerButton: View {
 /// As the Mac's: the speeds and the last ten minutes of them, the speed limit, where the VPN comes out, the free space,
 /// and only what is wrong, then Settings.
 private struct ServerPopover: View {
-    let openDetails: () -> Void
+    let openDownloads, openDetails: () -> Void
     @Environment(Store.self) private var store
 
     private static let limits = [1, 2, 5, 10, 25].map { $0 * 1_000_000 }
@@ -231,14 +299,15 @@ private struct ServerPopover: View {
     }
 
     var body: some View {
+        let isAway = !Reach.shared.isOnline     // It went away with this open.
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Text(Helper.serverName).font(.headline)
-                let isOnline = store.server != .notAnswering
-                Circle().fill(!Reach.shared.isOnline ? Color.secondary : isOnline ? .green : .red).frame(width: 7, height: 7)
-                Text(isOnline ? "Online" : "Offline").font(.subheadline).foregroundStyle(.secondary)
+                // Out of reach is calm: what is on this iPad still plays.
+                Circle().fill(isAway ? Color.secondary : store.server != .notAnswering ? .green : .red).frame(width: 7, height: 7)
+                Text(isAway || store.server == .notAnswering ? "Offline" : "Online").font(.subheadline).foregroundStyle(.secondary)
             }
-            if !Reach.shared.isOnline {
+            if isAway {
                 if let since = Reach.shared.since {
                     Text(lastAnswered(since)).font(.subheadline).foregroundStyle(.secondary).padding(.top, 8)
                 }
@@ -259,20 +328,32 @@ private struct ServerPopover: View {
                 VStack(spacing: 0) {
                     if downloads {
                         row("gauge.with.needle", "Speed limit") { limitMenu }
-                        row("lock.shield", "VPN") { vpn }
+                        row(vpnTrouble == nil ? "lock.shield" : "exclamationmark.shield", "VPN",
+                            tint: vpnTrouble == nil ? .secondary : .orange) { vpn }
                     }
                     row("internaldrive", "Drive") { Text("\(fileSize(list.freeSpace)) free").foregroundStyle(.secondary) }
                 }
                 .padding(.top, 10)
             }
+            let problems = isAway ? [] : store.problems.filter { $0.place == .server }
             VStack(spacing: 0) {
-                ForEach(store.problems.filter { $0.place == .server }) { problem in
-                    row("exclamationmark.triangle", problem.name, tint: .orange) {
-                        Text(problem.state).foregroundStyle(.orange)
+                ForEach(problems) { problem in
+                    // In the ordinary colour: orange words are lost on the popover's glass over a page's picture.
+                    row("exclamationmark.triangle", problem.name, tint: .orange) { Text(problem.state).fontWeight(.semibold) }
+                }
+                let downloads = isAway ? 0 : store.problems.count { $0.place != .server && $0.badges }
+                if downloads > 0 {
+                    Button(action: openDownloads) {
+                        row("exclamationmark.triangle", "Downloads", tint: .orange) {
+                            Text(downloads == 1 ? "1 needs attention" : "\(downloads) need attention").fontWeight(.semibold)
+                            Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                        .contentShape(.rect)
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.top, store.downloadsError != nil && !store.problems.isEmpty ? 10 : 0)
+            .padding(.top, store.downloadsError != nil && !problems.isEmpty ? 10 : 0)
             Divider().padding(.vertical, 10)
             Button(action: openDetails) {
                 Text("Settings…").frame(maxWidth: .infinity, minHeight: 36, alignment: .leading).contentShape(.rect)
@@ -282,6 +363,7 @@ private struct ServerPopover: View {
         }
         .padding(20)
         .frame(width: 360)
+        .keepsToItsRoom()
         .task {
             async let vpn: Void = store.loadVPN()
             async let services: Void = store.loadServices()
@@ -307,19 +389,20 @@ private struct ServerPopover: View {
         }
         .monospacedDigit()
         .contentTransition(.numericText())
-        .animation(.smooth, value: list.downloadSpeed)
+        .animation(Motion.layout, value: list.downloadSpeed)
         .accessibilityElement(children: .combine)
     }
 
     private func row(_ symbol: String, _ title: String, tint: Color = .secondary, @ViewBuilder value: () -> some View) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(tint).frame(width: 22)
+            Image(systemName: symbol).keepsToItsRoom().foregroundStyle(tint).frame(width: 22)
             Text(title)
             Spacer(minLength: 12)
             value()
         }
         .font(.callout)
         .lineLimit(1)
+        .minimumScaleFactor(0.6)
         .frame(height: 44)
     }
 
@@ -332,7 +415,7 @@ private struct ServerPopover: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text(limit > 0 ? speed(limit) : "None")
+                Text(limit > 0 ? speed(limit) : "Unlimited")
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }
         }
@@ -340,15 +423,15 @@ private struct ServerPopover: View {
         .disabled(store.settings == nil || store.isChangingLimit)
     }
 
+    private var vpnTrouble: String? { store.vpnIsUnknown ? nil : store.vpn?.trouble }
+
     @ViewBuilder private var vpn: some View {
-        if let vpn = store.vpn {
-            if !vpn.healthy {
-                Text("Not connected").foregroundStyle(.orange)
-            } else if !vpn.protected {
-                Text("Needs checking").foregroundStyle(.orange)
-            } else {
-                Text(vpn.location.isEmpty ? vpn.country : vpn.location).foregroundStyle(.secondary)
-            }
+        if store.vpnIsUnknown {
+            Text("Unknown").foregroundStyle(.secondary)
+        } else if let vpnTrouble {
+            Text(vpnTrouble).fontWeight(.semibold)
+        } else if let vpn = store.vpn {
+            Text(vpn.place).foregroundStyle(.secondary)
         } else {
             ProgressView().controlSize(.small)
         }

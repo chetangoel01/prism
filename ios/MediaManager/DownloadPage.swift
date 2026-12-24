@@ -22,6 +22,7 @@ struct DownloadPage: View {
     var open: ((DownloadTitle) -> Void)?
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var info: DownloadInfo?
     @State private var files: [TorrentFiles.File]?
     @State private var showsAllFiles = false
@@ -58,28 +59,13 @@ struct DownloadPage: View {
                 }
             }
         }
-        .navigationBarTitleDisplayMode(.inline)
+        // Its name ends under its picture, which is square for an audiobook.
+        .nameInBar(download?.shortTitle ?? "", after: download?.kind == .audiobook ? 300 : 360, solid: Color(.systemGroupedBackground))
         .toolbar {
             if open != nil {
                 ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } }
             }
         }
-        .confirmationDialog("Remove “\(download?.shortTitle ?? "")” from Downloads?", isPresented: $askingToRemove,
-                            titleVisibility: .visible) {
-            Button("Remove from Downloads", role: .destructive) {
-                Task { if await change("remove", ["hashes": [hash]]) { dismiss() } }
-            }
-        } message: {
-            Text(download?.removalMessage ?? "")
-        }
-        .confirmationDialog(download?.findAnotherQuestion ?? "", isPresented: $askingToFindAnother, titleVisibility: .visible) {
-            Button("Find Another Copy", role: .destructive) {
-                Task { if await change("searchAgain", ["hash": hash]) { dismiss() } }
-            }
-        } message: {
-            Text(download?.findAnotherMessage(info) ?? "")
-        }
-        .deletes($deleting)
         .task(id: hash) {
             while !Task.isCancelled {
                 await store.loadDownloads()
@@ -111,8 +97,18 @@ struct DownloadPage: View {
         about(download)
         actions(download)
         Section {
-            Button("Remove from Downloads…", systemImage: "minus.circle", role: .destructive) { askingToRemove = true }
+            Button(download.removeTitle, systemImage: "minus.circle", role: .destructive) {
+                if download.asksToRemove { askingToRemove = true } else { remove() }
+            }
+            .tint(.red)     // Its symbol too.
+            .confirmationDialog(download.removalQuestion, isPresented: $askingToRemove, titleVisibility: .visible) {
+                Button("Remove from Downloads", role: .destructive, action: remove)
+            } message: {
+                Text(download.removalMessage)
+            }
             Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .download(hash: download.hash) }
+                .tint(.red)
+                .deletes($deleting)
                 .id("end")
         }
         .disabled(isSending)
@@ -125,20 +121,18 @@ struct DownloadPage: View {
     @ViewBuilder private func top(_ download: Download) -> some View {
         VStack(spacing: 18) {
             if download.group == .problem {
-                Text(download.problemWords).font(.subheadline).foregroundStyle(.orange).multilineTextAlignment(.center)
-                if download.isMovieOrShow, canFindAnother(download) {
-                    Button("Find Another Copy…", systemImage: "arrow.triangle.2.circlepath") { askingToFindAnother = true }
-                        .buttonStyle(MainButtonStyle())
-                }
+                Text(download.problemWords).font(.subheadline).foregroundStyle(Color.amber).multilineTextAlignment(.center)
+                if download.isMovieOrShow, canFindAnother(download) { findAnother(download).buttonStyle(MainButtonStyle()) }
             } else if download.isUnfinished {
                 VStack(spacing: 8) {
                     ProgressView(value: min(max(download.progress, 0), 1))
                         .tint(download.isMoving ? .primary : .secondary)
                         .accessibilityLabel("Downloaded")
                         .accessibilityValue(download.percent)
-                    HStack {
-                        Text(download.amount)
-                        Spacer(minLength: 12)
+                    // Side by side, or one above the other at the largest text sizes.
+                    let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 12))
+                    layout {
+                        Text(download.amount).frame(maxWidth: .infinity, alignment: textSize.isAccessibilitySize ? .center : .leading)
                         Text(download.left).lineLimit(1)
                     }
                     .font(.subheadline)
@@ -150,7 +144,7 @@ struct DownloadPage: View {
                 }
                 .buttonStyle(MainButtonStyle())
             } else {
-                Text([download.detail, fileSize(download.size)].joined(separator: " · "))
+                Facts([download.detail, fileSize(download.size)])
                     .font(.subheadline).foregroundStyle(.secondary)
             }
         }
@@ -272,7 +266,7 @@ struct DownloadPage: View {
                     fileRow(file, choosable: files.count > 1).id(number == 0 ? "files" : "file \(file.index)")
                 }
                 if shown.count < files.count {
-                    Button("Show All \(files.count) Files") { withAnimation(.smooth) { showsAllFiles = true } }
+                    Button("Show All \(files.count) Files") { withAnimation(Motion.layout) { showsAllFiles = true } }
                 }
             } header: {
                 Text(files.count == 1 ? "File" : "\(files.count) Files")
@@ -335,13 +329,23 @@ struct DownloadPage: View {
                     }
                     .disabled(asked)
                 }
-                if another {
-                    Button("Find Another Copy…", systemImage: "arrow.triangle.2.circlepath") { askingToFindAnother = true }
-                }
+                if another { findAnother(download) }
                 if let title { titleLink(title) }
             }
             .disabled(isSending)
         }
+    }
+
+    /// Find Another Copy, which asks first: at the top of a failed download's page, and lower on any other's.
+    private func findAnother(_ download: Download) -> some View {
+        Button("Find Another Copy…", systemImage: "arrow.triangle.2.circlepath") { askingToFindAnother = true }
+            .confirmationDialog(download.findAnotherQuestion, isPresented: $askingToFindAnother, titleVisibility: .visible) {
+                Button("Find Another Copy", role: .destructive) {
+                    Task { if await change("searchAgain", ["hash": hash]) { dismiss() } }
+                }
+            } message: {
+                Text(download.findAnotherMessage(info))
+            }
     }
 
     /// Radarr or Sonarr still lists it. Before its details have come, only a failed one is offered, as its row offers it.
@@ -393,5 +397,9 @@ struct DownloadPage: View {
 
     private func send(_ action: String, _ fields: [String: Any]) {
         Task { _ = await change(action, fields) }
+    }
+
+    private func remove() {
+        Task { if await change("remove", ["hashes": [hash]]) { dismiss() } }
     }
 }

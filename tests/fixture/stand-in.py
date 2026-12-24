@@ -12,13 +12,17 @@ runs) fails every call after 5 seconds, as ssh does with the server asleep or Ta
 named <state>-drop, holding actions with spaces between, fails the next call of the first at once, as a dropped ssh
 connection does, then the next call of the second, and so on;
 =trouble adds the settings warnings and a failed VPN change, a stopped and an unhealthy service, a failing
-and a switched-off indexer and a blocked selector, and only a failed and a cancelled book download; =empty has no
-books in the library; =down has Docker not answering, so every container's calls fail as the helper's do (downloads,
-the library, requests and books), while Discover's rows still come from the kept copies; =changing has a VPN change running. Restart takes a
-service down and brings it back over about ten seconds.
+and a switched-off indexer and a blocked selector, and only a failed and a cancelled book download, and Seerr takes no
+request; =empty has no books in the library; =down has Docker not answering, so every container's calls fail as the
+helper's do (downloads, requests and books), while Discover's rows still come from the kept copies and the library is as
+last read; =changing has a VPN change running; =adding has Jellyfin still adding the newest movie, which can't play yet;
+=odd sends the newest movie without its certification, as a server of another age could, and =apart every movie; =alone has one
+show, which comes without its title.
+Restart takes a service down and brings it back over about ten seconds.
 MEDIA_MANAGER_FIXTURE_CLEAR=<days> starts with finished downloads cleared that many days after they finish (0, never, by default).
 Play waits a second, as the server does, then streams a test pattern or a tone it makes with ffmpeg, the first time, into the temporary folder; where
-playback stops is kept in the state file and read back by the library and the episode list. =trouble refuses to play.
+playback stops is kept in the state file and read back by the library and the episode list, as is what was marked as
+watched (markWatched) or taken off Continue Watching (leaveWatching). =trouble refuses to play.
 With MEDIA_MANAGER_FIXTURE_HLS=<port>, a movie or episode's reply also names the test pattern as Jellyfin streams it to a phone ("master"):
 HLS with English and French WebVTT subtitles, made in a folder of the temporary folder's hls/, which tests/phone-screens.py serves on 127.0.0.1:<port>.
 Battleship Potemkin and Twin Peaks have the audio and subtitles tracks.json gives them, a dub as each file's default, and
@@ -37,11 +41,14 @@ each call, as the helper's are: The War of the Worlds, made up into the rows in 
 Next in Your Series is The Valley of Fear (a made-up Sherlock Holmes series of the four novels), and Your Requests is the
 book downloads. bookFind gives a made-up Open Library book;
 bookGet waits a second and a half, then adds the book to the downloads as queued, refuses one already on its way, and
-finds no English audiobook of The Stranger. =trouble finds Hardcover not answering: no rows but the lists, and a
+finds no English audiobook of The Stranger. bookRetry queues a failed book again, but a cancelled one can't be tried
+again, and bookRemove takes either off the list. =trouble finds Hardcover not answering: no rows but the lists, and a
 book's page, a genre, bookFind and bookGet are refused. A Study in Scarlet's is matched to its audiobook (the tone), Walden's is
 matched 20 seconds after it is first asked for, and =trouble's matching failed. Each play and report is kept in the
 state file's "log", for tests, and each call's action, with whether it was answered (and a place's id and position),
 is a line of <state>-calls.txt.
+Choose a Copy's `copies` makes up seven copies of a title still looked for, each turned down for something, as the helper
+words it; allowOnce keeps the rules let go, which `requests` then lists for the title, and takeCopy only answers.
 Joining is as the helper's, kept in <state>-joining.json under a lock of its own (every call rewrites the state file):
 the front door's /hello, /join and /join/<id> run it with --hello, --join, --join-wait and --join-cancel, and its actions joining,
 allow, deny, devices, removeDevice, serverInfo and rename answer from it; downloads carries `joining` while a device
@@ -96,6 +103,7 @@ AWAY = STATE.with_name(STATE.stem + '-unreachable')
 DROP = STATE.with_name(STATE.stem + '-drop')
 CALLS = STATE.with_name(STATE.stem + '-calls.txt')
 JOINING = STATE.with_name(STATE.stem + '-joining.json')
+RELEASE = 8     # The helper's (server/helper.py) that it answers as.
 PREFERENCES = STATE.with_name(STATE.stem + '-preferences.json')
 ALLOW = os.environ.get('MEDIA_MANAGER_STAND_IN_ALLOW', '')
 NAME, OWNER = os.environ.get('MEDIA_MANAGER_STAND_IN_NAME', 'Media Server'), 'person@github'
@@ -112,7 +120,7 @@ NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'do
          'goodreadsReviews': 'hardcover',
          'bookChart': 'hardcover', 'bookGenre': 'hardcover', 'bookDetails': 'hardcover', 'bookDetailsAhead': 'hardcover',
          'bookFind': 'bookDownloads',
-         'bookGet': 'bookDownloads', 'bookSyncPlace': 'koreaderSync', 'setBookSyncPlace': 'koreaderSync',
+         'bookGet': 'bookDownloads', 'bookRetry': 'bookDownloads', 'bookRemove': 'bookDownloads', 'bookSyncPlace': 'koreaderSync', 'setBookSyncPlace': 'koreaderSync',
          'bookSyncState': 'koreaderSync'}
 SERVICE_PARTS = {'audiobookshelf': 'books', 'shelfmark': 'bookDownloads', 'gluetun': 'vpn', 'qbittorrent': 'vpn',
                  'port-sync': 'vpn', 'selector': 'selector'}
@@ -175,7 +183,7 @@ def fresh():
             'state': 'failed', 'message': 'Netherlands did not connect. The VPN is back on United States.', 'time': time.time()})
     if MODE == 'changing':
         vpn.update(healthy=False, protected=False, change={
-            'state': 'running', 'message': 'Changing the VPN. Downloads are stopped.', 'time': time.time() + 3600})
+            'state': 'running', 'message': 'Changing to Netherlands', 'time': time.time() + 3600})
     services = captured('services')
     for indexer in services['indexers']:
         indexer['disabledUntil'] = None     # The capture caught one failing.
@@ -288,7 +296,7 @@ def joined(way, argument):
     if way == '--hello':     # The library's newest posters and backdrops, as TMDB paths.
         library = captured('library')
         titles = sorted(library['movies'] + library['shows'], key=lambda t: -(t.get('added') or 0))
-        return {'name': NAME, 'owner': OWNER, 'version': 1, 'parts': PARTS,
+        return {'name': NAME, 'owner': OWNER, 'version': 1, 'parts': PARTS, 'kinds': ['iphone', 'ipad', 'mac', 'appletv', 'googletv'],
                 'posters': [t['picture'][5:] for t in titles if (t.get('picture') or '').startswith('tmdb:')][:24],
                 'backdrops': [t['backdrop'][5:] for t in titles if (t.get('backdrop') or '').startswith('tmdb:')][:12]}
     if way == '--join-cancel':
@@ -350,10 +358,9 @@ def joining_action(action, fields):
             kept['devices'] = [d for d in kept['devices'] if d['id'] != fields['id']]
         if action in ('devices', 'removeDevice'):
             return server_devices(kept)
-        if action == 'rename':
-            return {'name': fields['name'], 'owner': OWNER, 'address': '127.0.0.1', 'version': 1, 'parts': PARTS}
-        if action == 'serverInfo':
-            return {'name': NAME, 'owner': OWNER, 'address': '127.0.0.1', 'version': 1, 'parts': PARTS}
+        if action in ('rename', 'serverInfo'):
+            return {'name': fields.get('name', NAME), 'owner': OWNER, 'address': '127.0.0.1', 'version': 1, 'release': RELEASE,
+                    'parts': PARTS}
         return {'joining': asking(kept)}
 
 
@@ -565,12 +572,22 @@ def hls(audio=None, texts=(('eng', False), ('fre', False))):
 
 
 def viewing(state, id, default=None):
-    return state.get('viewing', {}).get(id) or default or {'position': 0, 'played': False}
+    return {'last': None, **(state.get('viewing', {}).get(id) or default or {'position': 0, 'played': False})}
+
+
+def days_ago(state, days):
+    """A time this long before the stand-in was started, the same at each call."""
+    return round(state['started'] - days * 86400)
+
+
+def is_left(state, key, last):
+    """As the helper's: whether this was taken off Continue Watching (leaveWatching) and not played since."""
+    return key in state.get('left', {}) and state['left'][key] >= (last or 0)
 
 
 def choices(size):
     """What the helper offers to download of a 4K Dolby Vision file this large: the original, then smaller HDR10 copies."""
-    return [{'height': 0, 'label': 'Original · 4K · Dolby Vision', 'size': size}] + [
+    return [{'height': 0, 'own': 2160, 'label': 'Original · 4K · Dolby Vision', 'size': size}] + [
         {'height': height, 'label': f'{height}p · HDR10', 'size': round(size * share)} for height, share in ((1440, 0.58), (1080, 0.4), (720, 0.24))
         if 'smallerCopies' in PARTS]
 
@@ -582,26 +599,38 @@ OVERVIEWS = ['An old debt comes due.',
              'been keeping a record of everything said in the room since the first day.']
 
 
+def up_next(episodes):
+    """As the helper's: the one played last while it is part way through, else the first after it not watched yet."""
+    begun = [i for i, e in enumerate(episodes) if e['played'] or e['position'] > 0]
+    if not begun:
+        return next(iter(episodes), None)
+    at = max(begun, key=lambda i: (episodes[i]['last'] or 0, i))
+    after = episodes[at + 1:]
+    return next((e for e in after if not e['played']), (after or episodes)[0]) if episodes[at]['played'] else episodes[at]
+
+
 def episodes(state, tvdb):
-    """Each owned episode of the show, the first two of its first season watched and the third started."""
-    show = next((s for s in captured('library')['shows'] if s['tvdbId'] == tvdb), None)
+    """Each owned episode of the show, the first two of its first season watched and the third started: a day ago in the
+    library's first show, two in its second and so on."""
+    shows = captured('library')['shows']
+    show = next((s for s in shows if s['tvdbId'] == tvdb), None)
     rows = []
     for season in (show or {}).get('seasons', []):
         for number in range(1, season['owned'] + 1):
             id = an_id(tvdb, season['number'], number)
             first = season is next(s for s in show['seasons'] if s['number'] and s['owned'])
-            start = {'position': 250.0 if first and number == 3 else 0, 'played': first and number < 3}
+            start = {'position': 250.0 if first and number == 3 else 0, 'played': first and number < 3,
+                     'last': days_ago(state, shows.index(show) + 1) if first and number <= 3 else None}
             rows.append({'id': id, 'season': season['number'], 'number': number, 'runtime': 600, 'size': 412_000_000,
                          'choices': choices(412_000_000), 'title': 'Pilot' if number == 1 else f'Episode {number}',
                          'overview': OVERVIEWS[(number - 1) % len(OVERVIEWS)], **viewing(state, id, start)})
     for row in rows:     # The show's backdrop stands in for each episode's still.
         row['still'] = (show or {}).get('backdrop')
     rows.sort(key=lambda e: (e['season'] == 0, e['season'], e['number']))
-    regular = [e for e in rows if e['season']]
-    started = [e for e in regular if e['position'] > 0 and not e['played']]
-    last = max((i for i, e in enumerate(regular) if e['played']), default=-1)
-    up = started[0] if started else regular[last + 1] if last + 1 < len(regular) else regular[0] if regular else None
-    return {'episodes': rows, 'next': up and up['id'], 'show': str(tvdb) if show else None}
+    up = up_next([e for e in rows if e['season']])
+    played = max((e['last'] for e in rows if e['last']), default=None)
+    return {'episodes': rows, 'next': up and up['id'], 'show': str(tvdb) if show else None, 'last': played,
+            'left': is_left(state, f'show:{tvdb}', played)}
 
 
 def tracks(what, id, show=None):
@@ -835,11 +864,18 @@ def book_tasks(state):
                          ('Cymbeline', 'audiobook', 'cancelled', 0, 'openlibrary:8997203')]}.get(MODE, [])
     names = {'queued': 'Queued', 'downloading': 'Downloading', 'complete': 'In your library', 'error': 'Failed',
              'cancelled': 'Cancelled'}
+    made = []
+    for title, kind, group, progress, picture in tasks + [('Macbeth', 'ebook', 'complete', 1, 'openlibrary:872432')]:
+        id = hashlib.sha256(title.encode()).hexdigest()
+        if id in state.get('booksRemoved', []):
+            continue
+        group = 'queued' if id in state.get('booksRetried', []) else group
+        made.append({'id': id, 'title': title, 'author': 'William Shakespeare', 'status': names[group], 'picture': picture,
+                     'state': group, 'format': kind, 'progress': progress, 'added': time.time() - 600 * (len(made) + 1),
+                     'reason': 'No seeders answered for two hours.' if group == 'error' else ''})
     return [{'id': get['id'], 'title': get['title'], 'author': get['author'], 'status': 'Queued', 'picture': get['picture'],
-             'state': 'queued', 'format': get['format'], 'progress': 0, 'added': get['added']} for get in state.get('gets', [])] + [
-        {'id': str(i), 'title': t, 'author': 'William Shakespeare', 'status': names[state_], 'picture': picture,
-         'state': state_, 'format': kind, 'progress': progress, 'added': time.time() - 600 * (i + 1)}
-        for i, (t, kind, state_, progress, picture) in enumerate(tasks + [('Macbeth', 'ebook', 'complete', 1, 'openlibrary:872432')])]
+             'state': 'queued', 'format': get['format'], 'progress': 0, 'added': get['added'], 'reason': ''}
+            for get in state.get('gets', [])] + made
 
 
 # Discover inside Books, from Hardcover's answers of Dec 8 put through the helper's own code (the lists by its weekly
@@ -983,12 +1019,44 @@ def book_sync_place(state, id):
             'listenAt': round(percentage * audio['duration'], 1) if audio and matched(state, id) else None, 'state': 'ok'}
 
 
+def copies(state, fields):
+    """A title's copies for Choose a Copy, made up from its name, turned down as Radarr and the selector turn copies down."""
+    looking = captured('requests')['looking']
+    name = next((j['title'] for j in looking if j.get('tmdbId') == fields['id']), 'Made-Up Title')
+    esub = 'Tagged ESub, which Radarr reads as burned in'
+    made = [(f'{name} 1931 1080p BluRay x265 HEVC 10bit DD 5.1 ESub ~ TombDoc', 'Bluray-1080p', 1080, 3.6, 27, 'TombDoc', '1337x', [('subtitles', esub)]),
+            (f'{name} 1931 2160p WEB-DL DV HDR x265 [Musafirboy]', 'WEBDL-2160p', 2160, 6.2, 7, 'Musafirboy', 'Knaben',
+             [('size', '6.2 GB is smaller than minimum allowed 9.7 GB'), ('subtitles', esub)]),
+            (f'{name}.1931.1080p.WEB-DL.AAC2.0.H.264-DeepCooL', 'WEBDL-1080p', 1080, 9.4, 3, 'DeepCooL', '1337x',
+             [('seeders', '3 seeders, under the 5 Radarr wants')]),
+            (f'{name} (1931) 1080p BRRip x264 -YTS', 'Bluray-1080p', 1080, 2.8, 12, 'YTS', 'YTS', [('groups', 'From YTS, a group the selector skips')]),
+            (f'{name} 1931 720p BluRay x264 AAC ESub-HDSector', 'Bluray-720p', 720, 1.7, 14, 'HDSector', '1337x',
+             [('subtitles', esub), ('quality', 'Bluray-720p isn’t in the quality profile')]),
+            (f'{name} 1931 AI Upscaled 2160p WEB-DL', 'WEBDL-2160p', 2160, 14.2, 40, 'Nobody', 'Knaben',
+             [('other', 'Looks upscaled, which the selector never takes')]),
+            (f'{name} 1931 DVD R NTSC', 'DVD', 480, 4.1, 0, '', 'Knaben',
+             [('other', 'DVD isn’t in the quality profile'), ('other', 'No one is sharing it')])]
+    listed = [{'id': hashlib.sha256(m[0].encode()).hexdigest(), 'title': m[0], 'quality': m[1], 'resolution': m[2],
+               'size': int(m[3] * 1024**3), 'seeders': m[4], 'leechers': 2, 'group': m[5], 'indexer': m[6], 'languages': ['English'],
+               'age': 400, 'episodes': '' if fields['type'] == 'movie' else 'Season pack', 'order': n,
+               'blocks': [{'rule': r, 'words': w} for r, w in m[7]]} for n, m in enumerate(made)]
+    rules = [{'id': 'subtitles', 'name': 'Subtitle Tags', 'copies': 3, 'detail': '3 copies tagged ESub, which Radarr reads as burned in. '
+              'In Indian releases ESub means English subtitles you can turn off.'},
+             {'id': 'seeders', 'name': 'Fewer Seeders', 'copies': 1, 'detail': '1 copy with fewer seeders than wanted. It may be slow.'},
+             {'id': 'quality', 'name': '720p', 'copies': 1, 'detail': '1 copy at 720p.'},
+             {'id': 'size', 'name': 'Size Limits', 'copies': 1, 'detail': '1 copy smaller or larger than the size limits for this movie.'},
+             {'id': 'groups', 'name': 'Skipped Groups', 'copies': 1, 'detail': '1 copy from YTS, which the selector skips for poor encodes.'}]
+    allowed = state.get('allowed', {}).get(f"{fields['type']}:{fields['id']}:{fields['season']}", [])
+    return {'app': 'Radarr' if fields['type'] == 'movie' else 'Sonarr', 'copies': listed, 'rules': rules, 'allowed': allowed,
+            'selector': True, 'canAllow': True, 'canChoose': True, 'note': ''}
+
+
 def answer(state, action, fields):
     chosen = [d for d in state['downloads'] if d['hash'] in fields.get('hashes', [fields.get('hash')])]
     if MODE == 'down':     # As the helper answers with Docker stopped: each container's calls fail.
         if action in ('downloads', 'pictures', 'pause', 'resume', 'remove', 'move', 'downloadInfo'):
             refuse('qBittorrent is not answering.')
-        if action in ('requests', 'request', 'title', 'search'):
+        if action in ('requests', 'request', 'title', 'search', 'explore'):
             refuse('Seerr is not answering.')
         if action in ('books', 'bookSearch', 'bookReleases', 'bookDownload', 'bookFind', 'bookGet'):
             refuse(f'A service on {NAME} did not answer. If you were changing something, check it before trying again.')
@@ -1059,13 +1127,14 @@ def answer(state, action, fields):
     elif action == 'vpn':
         change = state['vpn'].get('change')
         if change and change['state'] == 'running' and time.time() - change['time'] > 12:
-            state['vpn']['change'] = {'state': 'done', 'message': 'Connected.', 'time': time.time()}
+            words = {'Reconnecting': 'Reconnected'}.get(change['message'], change['message'].replace('Changing', 'Changed'))
+            state['vpn']['change'] = {'state': 'done', 'message': words, 'time': time.time()}
         return state['vpn']
     elif action in ('setCountry', 'reconnect'):
         if action == 'setCountry':
             state['vpn'].update(country=fields['country'], location=fields['country'])
-        state['vpn']['change'] = {'state': 'running', 'message': 'Changing the VPN. Downloads are stopped.',
-                                  'time': time.time()}
+        words = f'Changing to {fields["country"]}' if action == 'setCountry' else 'Reconnecting'
+        state['vpn']['change'] = {'state': 'running', 'message': words, 'time': time.time()}
         return state['vpn']['change']
     elif action == 'search':
         time.sleep(0.6)
@@ -1077,13 +1146,37 @@ def answer(state, action, fields):
         return title_details(state, fields)
     elif action == 'request':
         time.sleep(1)
-        state.setdefault('requested', []).append(fields['id'])
+        if MODE == 'trouble':
+            return {'outcome': 'failed', 'message': 'Seerr could not accept this request. Check status before trying again.', 'detail': ''}
+        asked = state.setdefault('requested', {})
+        key = f"{fields['type']}:{fields['id']}"
+        asked[key] = sorted({*asked.get(key, []), *(fields.get('seasons') or [])})
         return {'outcome': 'requested', 'message': 'Requested.', 'detail': 'It will start when a copy is found.'}
     elif action == 'requests':
         found = captured('requests')
         if MODE == 'idle':     # Every request fulfilled and nothing being looked for.
             found = {'requests': [r for r in found['requests'] if r['status'] == 'In your library'], 'looking': []}
-        return {key: [r for r in rows if r.get('tmdbId') not in state.get('deleted', [])] for key, rows in found.items()}
+        found['requests'] = asked_here(state) + found['requests']
+        found = {key: [r for r in rows if r.get('tmdbId') not in state.get('deleted', [])] for key, rows in found.items()}
+        for job in found['looking']:
+            # Where the selector is with each, as Downloads says it (finding()): the one it is busy with, those waiting behind
+            # it, and the rest with no copy found yet.
+            job['state'] = {'movie:67': 'probing', 'tv:198': 'waiting'}.get(job['id'], 'cooldown')
+            job['next'] = time.time() + 5 * 3600 if job['state'] == 'cooldown' else 0
+            # Rules let go once from Choose a Copy (allowOnce).
+            job['allowed'] = state.get('allowed', {}).get(f"{'movie' if job['id'].startswith('movie:') else 'tv'}:{job.get('tmdbId')}:{job['season']}", [])
+        return found
+    elif action == 'copies':     # Choose a Copy: made-up copies of a title, with what turned each down, as the helper words it.
+        time.sleep(1.5)
+        return copies(state, fields)
+    elif action == 'allowOnce':
+        time.sleep(0.8)
+        state.setdefault('allowed', {})[f"{fields['type']}:{fields['id']}:{fields['season']}"] = sorted(fields['allow'])
+        return {'message': 'Looking again with those let go, this once.' if fields['allow'] else 'Looking with the usual rules again.'}
+    elif action == 'takeCopy':
+        time.sleep(1.2)
+        state.setdefault('taken', []).append(fields['copy'])
+        return {'message': 'Downloading this copy now.'}
     elif action in ('person', 'genres'):
         time.sleep(0.4)
         return captured(action)
@@ -1130,6 +1223,14 @@ def answer(state, action, fields):
                            for kind, id in fields['titles'][:-1]]}
     elif action == 'books':
         return {'books': book_tasks(state)}
+    elif action in ('bookRetry', 'bookRemove'):
+        time.sleep(0.8)
+        book = next((b for b in book_tasks(state) if b['id'] == fields['id'] and b['state'] in ('error', 'cancelled')), None)
+        if not book:
+            refuse('That book is no longer among the ones that failed. Nothing was changed.')
+        if action == 'bookRetry' and book['state'] == 'cancelled':
+            refuse('Shelfmark can’t try this copy again. Choose another one on the book’s page in Discover.')
+        state.setdefault('booksRetried' if action == 'bookRetry' else 'booksRemoved', []).append(book['id'])
     elif action == 'bookBrowse':
         return book_browse(state)
     elif action == 'bookChart':
@@ -1203,15 +1304,33 @@ def answer(state, action, fields):
         library = captured('library')
         if MODE == 'idle':
             library['shows'] = []
-        if MODE == 'down':
-            library.update(movies=None, shows=None, errors=['radarr', 'sonarr'])
+        if MODE == 'down':     # As last read.
+            library['errors'] = ['radarr', 'sonarr']
         for kind, number in (('movies', 'tmdbId'), ('shows', 'tvdbId')):
-            if library[kind]:
-                library[kind] = [title for title in library[kind] if title[number] not in state.get('deleted', [])]
-        for movie in library['movies'] or []:
-            movie['viewing'] = viewing(state, an_id(movie['tmdbId']), movie.get('viewing'))
+            library[kind] = [title for title in library[kind] if title[number] not in state.get('deleted', [])]
+        newest = max(library['movies'], key=lambda m: m['added'], default=None)
+        for movie in library['movies']:     # The one part way through was watched this morning.
+            movie['viewing'] = viewing(state, an_id(movie['tmdbId']), {**movie['viewing'], 'last': days_ago(state, 0.1) if movie['viewing']['position'] else None})
             movie['choices'] = choices(movie['size'])
+            movie['left'] = is_left(state, f"movie:{movie['tmdbId']}", movie['viewing']['last'])
+            movie['ready'] = MODE != 'adding' or movie is not newest
+            if not movie['ready']:
+                movie.update(viewing=None, choices=[])
+            if MODE == 'apart' or MODE == 'odd' and movie is newest:
+                del movie['certification']
+        if MODE == 'alone':
+            library['shows'] = library['shows'][:1]
+            for show in library['shows']:
+                del show['title']
         return library
+    elif action == 'markWatched':
+        time.sleep(0.4)
+        id, kept = an_id(fields['id']) if fields['what'] == 'movie' else fields['id'], state.setdefault('viewing', {})
+        kept[id] = {'position': 0, 'played': fields['watched'],
+                    'last': (kept.get(id) or {}).get('last') or time.time() if fields['watched'] else None}
+    elif action == 'leaveWatching':
+        time.sleep(0.4)
+        state.setdefault('left', {})[f"{fields['what']}:{fields['id']}"] = time.time()
     elif action in ('deletePlan', 'delete'):
         # What the real helper would find: a movie with its download and request, a show, one download, a book in both formats.
         what, id = fields['what'], fields['id']
@@ -1266,7 +1385,8 @@ def answer(state, action, fields):
         last = state.setdefault('lastPlayed', {}).get(fields['id'], 0)
         if fields['position'] is not None and last < fields['at']:
             done = fields['position'] >= 540
-            state.setdefault('viewing', {})[fields['id']] = {'position': 0 if done else round(fields['position'], 1), 'played': done}
+            state.setdefault('viewing', {})[fields['id']] = {'position': 0 if done else round(fields['position'], 1), 'played': done,
+                                                             'last': time.time()}
             state['lastPlayed'][fields['id']] = time.time()
         return viewing(state, fields['id'])
     elif action == 'bookPlace':
@@ -1283,7 +1403,8 @@ def answer(state, action, fields):
         state.setdefault('log', []).append({'action': 'played', 'position': round(fields['position'], 1), 'done': fields['done'],
                                             'session': fields['session'][:6]})
         done = fields['position'] >= 540
-        state.setdefault('viewing', {})[fields['id']] = {'position': 0 if done else round(fields['position'], 1), 'played': done}
+        state.setdefault('viewing', {})[fields['id']] = {'position': 0 if done else round(fields['position'], 1), 'played': done,
+                                                         'last': time.time()}
         state.setdefault('lastPlayed', {})[fields['id']] = time.time()
     elif action == 'ebook':
         if not any((b.get('ebook') or {}).get('item') == fields['id'] for b in captured('bookLibrary')['books']):
@@ -1396,17 +1517,43 @@ def made_cover(id):
     return base64.b64encode(png).decode()
 
 
+def asked_here(state):
+    """What was asked for since the stand-in started, as Seerr lists it."""
+    library, rows = captured('library'), captured('browse')
+    known = [{**s, 'type': 'tv'} for s in library['shows']]
+    known += [{**t, 'tmdbId': t['id'], 'tvdbId': None} for row in rows.values() if isinstance(row, list) for t in row if 'type' in t]
+    made = []
+    for key, seasons in state.get('requested', {}).items():
+        kind, id = key.split(':')
+        title = next((t for t in known if t['type'] == kind and t['tmdbId'] == int(id)), None)
+        if title:
+            made.append({'id': 900 + len(made), 'type': kind, 'title': title['title'], 'year': str(title['year']), 'picture': title['picture'],
+                         'status': 'Looking or downloading', 'seasons': seasons, 'tmdbId': title['tmdbId'], 'tvdbId': title['tvdbId'], 'done': False})
+    return made[::-1]
+
+
 def title_details(state, fields):
     """A title's request state and seasons: captured, changed by what was asked for or deleted here."""
     if fields['type'] == 'movie':
         movie = captured('title-movie')
         # One asked for here, or open in Seerr and not yet deleted, can't be asked for again.
         asked = {r['tmdbId'] for r in captured('requests')['requests'] if r['type'] == 'movie' and not r['done']}
-        if fields['id'] in state.get('requested', []) or fields['id'] in asked - set(state.get('deleted', [])):
+        if f"movie:{fields['id']}" in state.get('requested', {}) or fields['id'] in asked - set(state.get('deleted', [])):
             movie.update(status=2, canRequest=False, message='Already requested.')
         return movie
     show = captured('title-tv')
     show['seasons'][0]['requestable'] = False     # One season that is already in the library.
+    # One in the library has its own seasons, and those it has none of can be asked for.
+    owned = next((s for s in captured('library')['shows'] if s['tmdbId'] == fields['id']), None)
+    if owned:
+        show.update({key: owned[key] for key in ('title', 'picture')}, id=fields['id'], year=str(owned['year']), summary=owned['overview'],
+                    status=4)
+        show['seasons'] = [{'number': s['number'], 'episodes': s['total'], 'requestable': s['owned'] == 0}
+                           for s in owned['seasons'] if s['number']]
+    asked = state.get('requested', {}).get(f"tv:{fields['id']}", [])
+    show['seasons'] = [{**s, 'requestable': s['requestable'] and s['number'] not in asked} for s in show['seasons']]
+    if not any(s['requestable'] for s in show['seasons']):
+        show.update(canRequest=False, message='No unrequested seasons with episodes.')
     return show
 
 

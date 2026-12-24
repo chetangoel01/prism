@@ -316,7 +316,7 @@ struct ServiceLogo: View {
         let corner = size * 0.22
         ZStack {
             RoundedRectangle(cornerRadius: corner, style: .continuous).fill(.quaternary)
-            if let image = service.picture.flatMap({ Pictures.shared.images[$0] }) {
+            if let image = service.picture.flatMap({ Pictures.shared[$0] }) {
                 Image(nsImage: image).resizable().scaledToFill().transition(.opacity)
             } else if size >= 92 {
                 Text(service.name).font(.headline).multilineTextAlignment(.center).padding(8).minimumScaleFactor(0.7)
@@ -328,7 +328,7 @@ struct ServiceLogo: View {
         .overlay { RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(.separator, lineWidth: 0.5) }
         .accessibilityHidden(true)
         .task(id: service.picture) { if let picture = service.picture { await Pictures.shared.load(picture) } }
-        .animation(Motion.appear, value: service.picture.flatMap { Pictures.shared.images[$0] } != nil)
+        .animation(Motion.appear, value: service.picture.flatMap { Pictures.shared[$0] } != nil)
     }
 }
 

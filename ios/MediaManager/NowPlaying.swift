@@ -40,10 +40,10 @@ struct NowPlayingScreen: View {
                 Spacer(minLength: 0)
             }
             if let failure = player.failure {
-                Text(failure).font(.footnote).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                Text(failure).font(.footnote).foregroundStyle(Color.amber).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
             }
             Timeline(audio: book?.audiobook).padding(.top, 20)
-            transport.padding(.vertical, 28)
+            transport.padding(.vertical, 24)
             extras
             Spacer(minLength: 12)
         }
@@ -64,7 +64,7 @@ struct NowPlayingScreen: View {
     private var backdrop: some View {
         ZStack {
             Color.black
-            if let cover, let image = Pictures.shared.images[cover] {
+            if let cover, let image = Pictures.shared[cover] {
                 Image(uiImage: image).resizable().scaledToFill().blur(radius: 60, opaque: true).opacity(0.75)
             }
             Color.black.opacity(0.25)
@@ -75,18 +75,20 @@ struct NowPlayingScreen: View {
     private var transport: some View {
         HStack {
             Spacer()
-            Button("Back \(player.skipBack) Seconds", systemImage: "gobackward.\(player.skipBack)") { player.skip(by: -Double(player.skipBack)) }
-                .font(.system(size: 34))
-            Spacer()
-            Button(player.isPaused ? "Play" : "Pause", systemImage: player.isPaused ? "play.fill" : "pause.fill") { player.togglePlay() }
-                .font(.system(size: 52))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 80)
-            Spacer()
-            Button("Forward \(player.skipForward) Seconds", systemImage: "goforward.\(player.skipForward)") {
-                player.skip(by: Double(player.skipForward))
+            Button { player.skip(by: -Double(player.skipBack)) } label: {
+                Label("Back \(player.skipBack) Seconds", systemImage: "gobackward.\(player.skipBack)")
+                    .font(.system(size: 34)).takesTaps(width: 60, height: 60)
             }
-            .font(.system(size: 34))
+            Spacer()
+            Button { player.togglePlay() } label: {
+                Label(player.isPaused ? "Play" : "Pause", systemImage: player.isPaused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 52)).contentTransition(.symbolEffect(.replace)).takesTaps(width: 80, height: 60)
+            }
+            Spacer()
+            Button { player.skip(by: Double(player.skipForward)) } label: {
+                Label("Forward \(player.skipForward) Seconds", systemImage: "goforward.\(player.skipForward)")
+                    .font(.system(size: 34)).takesTaps(width: 60, height: 60)
+            }
             Spacer()
         }
         .labelStyle(.iconOnly)
@@ -101,11 +103,11 @@ struct NowPlayingScreen: View {
                     ForEach(Preferences.speeds.map(Float.init), id: \.self) { Text(speedName($0)).tag($0) }
                 }
             } label: {
-                Text(speedName(player.speed)).font(.body.weight(.semibold)).monospacedDigit().frame(width: 52, height: 36)
+                Text(speedName(player.speed)).font(.body.weight(.semibold)).monospacedDigit().takesTaps(width: 52)
             }
             .accessibilityLabel("Speed")
             Spacer()
-            RoutePicker().frame(width: 44, height: 36)
+            RoutePicker().frame(width: 44, height: 44)
             Spacer()
             Menu {
                 Picker("Sleep Timer", selection: Binding(get: { player.sleep }, set: { player.setSleep($0) })) {
@@ -123,20 +125,28 @@ struct NowPlayingScreen: View {
                         Image(systemName: player.sleep == nil ? "moon.zzz" : "moon.zzz.fill").font(.title3)
                     }
                 }
-                .frame(width: 64, height: 36)
+                .takesTaps(width: 64)
             }
             .accessibilityLabel("Sleep Timer")
             if let readsAlong {
                 Spacer()
-                Button("Read Along", systemImage: "book.pages") { reading = readsAlong }
-                    .labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 36)
+                Button { reading = readsAlong } label: {
+                    Label("Read Along", systemImage: "book.pages").font(.title3).takesTaps()
+                }
             }
             Spacer()
-            Button("Chapters", systemImage: "list.bullet") { isShowingChapters = true }
-                .labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 36)
-                .disabled(player.playback?.chapters.isEmpty != false)
+            Button { isShowingChapters = true } label: {
+                Label("Chapters", systemImage: "list.bullet").font(.title3).takesTaps()
+            }
+            .disabled(player.playback?.chapters.isEmpty != false)
         }
+        .labelStyle(.iconOnly)
         .buttonStyle(.plain)
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)     // "1.25×" and "45 min", in larger text.
+        .keepsToItsRoom()
+        // Drawn as if 36 tall, as before: the room above and below is only for a finger.
+        .padding(.vertical, -4)
         .foregroundStyle(.secondary)
     }
 
@@ -152,11 +162,17 @@ private struct Timeline: View {
     private let player = Player.shared
     @State private var dragging: Double?
 
+    /// Where the book picks up: as Audiobookshelf has it, or offline, where the person got to on this device.
+    private var start: Double {
+        guard let audio else { return 0 }
+        return (Reach.shared.isOnline ? audio.resumeAt : Downloaded.shared.resumePoint(of: .book(audio.item))) ?? 0
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
             let isWaiting = player.playback == nil
             let length = max(isWaiting ? audio?.duration ?? 0 : player.length, 1)
-            let at = dragging ?? (isWaiting ? audio.flatMap(Downloaded.shared.resumeAt) ?? 0 : player.position)
+            let at = dragging ?? (isWaiting ? start : player.position)
             VStack(spacing: 8) {
                 Slider(value: Binding(get: { min(at, length) }, set: { dragging = $0 }), in: 0...length) { editing in
                     if !editing, let dragging { player.seek(to: dragging) }
@@ -268,6 +284,7 @@ struct MiniPlayer: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.plain)
         .padding(.horizontal, 14)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)     // The bar stays one height, which holds two lines of no more.
         .contentShape(.rect)
         .onTapGesture { player.isShowingBook = true }
         .accessibilityAction(named: "Open Now Playing") { player.isShowingBook = true }

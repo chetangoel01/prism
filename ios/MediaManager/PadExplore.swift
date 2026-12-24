@@ -8,7 +8,6 @@ import SwiftUI
 /// more coming as the person scrolls.
 struct PadExplore: View {
     @State private var model: Exploring
-    @Environment(\.openTitle) private var open
 
     init(choice: ExploreChoice, services: [StreamingService]) {
         _model = State(initialValue: Exploring(choice, services: services))
@@ -22,7 +21,7 @@ struct PadExplore: View {
                     PadExploreMenus(model: model)
                 }
                 PadPosterGrid {
-                    ForEach(model.titles, id: \.self) { DiscoverTile(title: $0, choose: open) }
+                    ForEach(model.titles, id: \.self) { DiscoverTile(title: $0) }
                 }
                 if !model.titles.isEmpty { footer }
             }
@@ -143,7 +142,7 @@ private struct PadExploreMenus: View {
         }
         .contentMargins(.horizontal, PadLook.page, for: .scrollContent)
         .scrollIndicators(.hidden)
-        .animation(.smooth, value: model.choice)
+        .animation(Motion.layout, value: model.choice)
     }
 }
 
@@ -196,7 +195,7 @@ struct PadChart: View {
                             action: ("Try Again", { Task { await model.load() } }))
             }
         }
-        .animation(.easeOut(duration: 0.2), value: model.chart == nil)
+        .animation(Motion.appear, value: model.chart == nil)
         .overlay(alignment: .bottom) { QuickRequestBar() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -209,7 +208,7 @@ struct PadChart: View {
                 }
             }
         }
-        .animation(.smooth, value: hidesOwned)
+        .animation(Motion.layout, value: hidesOwned)
         .task {
             await model.load()
             await preview()
@@ -265,7 +264,8 @@ private struct PadChartRow: View {
                         Label(state, systemImage: symbol).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Spacer(minLength: 0)
+                // Clear of the + over the row's end, so a long name takes a second line.
+                Spacer(minLength: title.canAsk && !asked ? 36 : 0)
             }
             .padding(.vertical, 8)
             .padding(.horizontal, 10)
@@ -275,22 +275,17 @@ private struct PadChartRow: View {
         .buttonStyle(Pressable())
         .overlay(alignment: .trailing) {
             if title.canAsk, !asked {
-                Button { requests.request(title) } label: {
-                    Image(systemName: "plus").font(.subheadline.weight(.bold)).frame(width: 32, height: 32).contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .padding(.trailing, 12)
-                .accessibilityLabel("Request \(title.title)")
-                .transition(.opacity)
+                AddButton(label: "Request \(title.title)") { requests.request(title) }
+                    .padding(.trailing, 12)
+                    .transition(.opacity)
             }
         }
         .contextMenu {
             Button("Request", systemImage: "plus") { requests.request(title) }.disabled(!title.canAsk || asked)
         }
         .onHover { isHovered = $0 }
-        .animation(.snappy(duration: 0.15), value: isHovered)
-        .animation(.smooth, value: asked)
+        .animation(Motion.hover, value: isHovered)
+        .animation(Motion.layout, value: asked)
         .sensoryFeedback(.success, trigger: asked) { _, now in now }
     }
 }
@@ -299,14 +294,13 @@ private struct PadChartRow: View {
 /// the portrait, then what they appear in and directed, a director's own films first.
 struct PadPerson: View {
     let person: PersonSummary
-    @Environment(\.openTitle) private var open
     @State private var details: PersonDetails?
     @State private var failure: String?
 
     var body: some View {
         ScrollView {
-            if let details {
-                VStack(alignment: .leading, spacing: PadLook.section) {
+            VStack(alignment: .leading, spacing: PadLook.section) {
+                if let details {
                     header(details)
                     let sections = [("Appears In", details.cast), ("Directed", details.directing)]
                     ForEach(details.department == "Directing" ? sections.reversed() : sections, id: \.0) { title, titles in
@@ -314,14 +308,15 @@ struct PadPerson: View {
                             VStack(alignment: .leading, spacing: 16) {
                                 SectionTitle(title)
                                 PadPosterGrid {
-                                    ForEach(titles, id: \.self) { DiscoverTile(title: $0, choose: open) }
+                                    ForEach(titles, id: \.self) { DiscoverTile(title: $0) }
                                 }
                             }
                         }
                     }
                 }
-                .padding(.vertical, 16)
             }
+            .padding(.vertical, 16)
+            .fillsPage()
         }
         .background(alignment: .top) { PortraitBlur(picture: details?.picture ?? person.picture) }
         .overlay {
@@ -348,7 +343,7 @@ struct PadPerson: View {
                 let born = (try? Date(details.born, strategy: .iso8601.year().month().day()))?
                     .formatted(Date.FormatStyle(date: .long, time: .omitted, timeZone: .gmt))
                 let facts = [details.department, born.map { "Born \($0)" } ?? "", details.place].filter { !$0.isEmpty }
-                if !facts.isEmpty { Text(facts.joined(separator: " · ")).foregroundStyle(.secondary) }
+                if !facts.isEmpty { Facts(facts).foregroundStyle(.secondary) }
                 if !details.biography.isEmpty {
                     Text(details.biography).lineLimit(4).frame(maxWidth: 640, alignment: .leading).padding(.top, 4)
                 }
@@ -362,7 +357,7 @@ struct PadPerson: View {
 private struct PortraitBlur: View {
     let picture: String?
 
-    private var image: UIImage? { picture.flatMap { Pictures.shared.images[$0] } }
+    private var image: UIImage? { picture.flatMap { Pictures.shared[$0] } }
 
     var body: some View {
         Color.clear
@@ -377,7 +372,7 @@ private struct PortraitBlur: View {
             .clipped()
             .mask { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom) }
             .ignoresSafeArea()
-            .animation(.easeOut(duration: 0.25), value: image != nil)
+            .animation(Motion.appear, value: image != nil)
             .accessibilityHidden(true)
     }
 }

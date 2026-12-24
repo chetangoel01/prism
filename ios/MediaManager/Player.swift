@@ -17,7 +17,9 @@ import SwiftUI
             switch self {
             case .automatic: "Automatic"
             case .original: "Original"
-            default: "\(rawValue / 1_000_000) Mbps"
+            case .high: "High, 20 Mbps"
+            case .medium: "Medium, 8 Mbps"
+            case .low: "Low, 3 Mbps"
             }
         }
     }
@@ -81,10 +83,12 @@ import SwiftUI
     @ObservationIgnored private var startedAt = 0.0
     @ObservationIgnored private var listened = 0.0
     @ObservationIgnored private var lastTick: Date?
+    /// Where it was then.
+    @ObservationIgnored private var lastTime = 0.0
     @ObservationIgnored private var watchers: [Task<Void, Never>] = []
     @ObservationIgnored private var switching: Task<Bool, Never>?
-    /// A stream is swapped for one that suits the link once a play, so it never goes back and forth.
-    @ObservationIgnored private var hasSwitched = false
+    /// Automatic's rule for this title, which knows when it last changed the stream.
+    @ObservationIgnored private var automatic = AutomaticQuality()
     /// What the stream was asked for: its most bits a second (0 for the original), and its audio (-1 for Jellyfin's pick).
     @ObservationIgnored private var cap = 0
     @ObservationIgnored private var audioChoice = -1
@@ -94,13 +98,15 @@ import SwiftUI
     @ObservationIgnored private var subtitlesApplied = false
     /// The option they turned on in Apple's menu (nil for none), whose change notice comes after: it isn't remembered.
     @ObservationIgnored private var applied: AVMediaSelectionOption?
+    /// The subtitles the person picked in this title, by language ("off" for none) and name: every new stream shows them
+    /// again, and Automatic may start one at any time.
+    @ObservationIgnored private var picked: (language: String, name: String)?
     /// The language of the subtitles a download's Apple menu has on, so turning them off there turns off what it turned on.
     @ObservationIgnored private var menuLanguage = ""
     /// The intros and recaps skipped by themselves this time it plays, by where they start: one
     /// the person seeks back into plays.
     @ObservationIgnored private var skipped: Set<Double> = []
     @ObservationIgnored private var sleepLeft = 0.0
-    @ObservationIgnored private var sleepChapter: Int?
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
     @ObservationIgnored private var cues: [Cue] = []
 
@@ -168,7 +174,7 @@ import SwiftUI
         // Automatic leaves the start to the server (-1): the original at home, 12 Mbps away, less on a network it knows
         // is slower. From there it follows what the stream fetches.
         cap = quality == .automatic ? -1 : quality.rawValue
-        linkTold = .distantPast
+        (automatic, linkTold) = (AutomaticQuality(), .distantPast)
         do {
             let reply: Playback = if let kept = Downloaded.shared.title(for: playable) {
                 await Downloaded.shared.playback(of: kept, fromStart: fromStart)
@@ -196,8 +202,9 @@ import SwiftUI
         if waiting == playable { waiting = nil }
     }
 
-    func retry() async {
-        if let playing { await play(playing, fromStart: false) }
+    /// `inReader` for Try Again in the reader: the book starts under its text again, not in Now Playing.
+    func retry(inReader: Bool = false) async {
+        if let playing { await play(playing, fromStart: false, inReader: inReader) }
     }
 
     /// Ends what plays, as closing the player does.
@@ -217,9 +224,9 @@ import SwiftUI
         // A Play that waits for the server (`waiting`) is set as playing only once it answers; ending what plays
         // ends one that waits.
         if next == nil { waiting = nil }
-        (playback, playing, failure, isOpen, hasSwitched, burn, audioChoice) = (nil, waiting == nil ? next : nil, nil, false, false, -1, -1)
+        (playback, playing, failure, isOpen, burn, audioChoice) = (nil, waiting == nil ? next : nil, nil, false, -1, -1)
         (chapter, upNext, keepsToThis, skippable, notice, listened, artwork, isPaused) = (nil, nil, false, nil, "", 0, nil, true)
-        (drawn, cues, line, menuLanguage, skipped) = (nil, [], "", "", [])
+        (drawn, cues, line, menuLanguage, skipped, picked) = (nil, [], "", "", [], nil)
         if next?.kind != .book { isShowingBook = false }
         setSleep(nil)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -271,7 +278,6 @@ import SwiftUI
         self.sleep = sleep
         player.volume = 1
         if case .minutes(let minutes) = sleep { sleepLeft = Double(minutes) * 60 }
-        sleepChapter = sleep == .chapterEnd ? chapter : nil
         sleepMinutesLeft = if case .minutes(let minutes) = sleep { minutes } else { nil }
     }
 
@@ -293,10 +299,11 @@ import SwiftUI
         let wanted = subtitles?.index ?? -1
         guard wanted != burn else { return }
         if remembering, let show = playback?.show { remember(subtitles: subtitles?.language ?? "off", for: show) }
-        let before = burn
+        let before = (burn, picked)
         burn = wanted
+        if remembering { picked = (subtitles?.language ?? "off", "") }
         if !(await switchStream(cap: cap)) {
-            burn = before
+            (burn, picked) = before
             say("These subtitles didn’t load.")
         }
     }
@@ -305,8 +312,8 @@ import SwiftUI
     func choose(_ quality: Quality) async {
         self.quality = quality
         UserDefaults.standard.set(quality.rawValue, forKey: qualityKey)
-        hasSwitched = quality != .automatic     // Automatic may still switch once, as it does when a movie starts.
-        // Automatic asks the server again where to start (-1), unless a reading of this stream already says.
+        automatic = AutomaticQuality()
+        // Automatic asks the server again where to start (-1), and follows the link from there.
         let cap = quality == .automatic ? -1 : quality.rawValue
         guard playback?.isBook == false, playback?.isKept == false, cap != self.cap else { return }
         await switchStream(cap: cap)
@@ -318,7 +325,7 @@ import SwiftUI
         do {
             return try await Helper.call("play", fields(playable, fromStart: fromStart), timeout: 60)
         } catch Helper.Failure.refused where cap < 0 {
-            cap = Self.cap(linkSpeed)
+            cap = AutomaticQuality.cap(linkSpeed)
             return try await Helper.call("play", fields(playable, fromStart: fromStart), timeout: 60)
         }
     }
@@ -360,15 +367,15 @@ import SwiftUI
         }
     }
 
-    /// Once the stream is ready: the show's remembered subtitles, else as Settings' Subtitles has them: Always, in its
-    /// language; Off, none; Automatic, in its language when the audio is in another, else only its forced subtitles,
-    /// which translate the lines spoken in other languages. Jellyfin marks the one it was given as the default, which
+    /// Once the stream is ready: the subtitles picked in this title or remembered for the show, else as Settings'
+    /// Subtitles has them: Always, in its language; Off, none; Automatic, in its language when the audio is in another,
+    /// else only its forced subtitles, which translate the lines spoken in other languages. Jellyfin marks the one it was given as the default, which
     /// the player would otherwise turn on. In a stream with subtitles burned in, none. None of these is remembered.
     private func applySubtitles(to item: AVPlayerItem) async {
         defer { subtitlesApplied = true }
         guard let playback else { return }
         // "" is what the app kept for Off before Dec 7, and the automatic choice turned on for some: taken as no choice.
-        let remembered = Preview.word("subtitles") ?? playback.show.flatMap { remembered($0).subtitles } ?? ""
+        let remembered = Preview.word("subtitles") ?? picked?.language ?? playback.show.flatMap { remembered($0).subtitles } ?? ""
         let (rule, language) = (Preferences.shared.values.subtitles, Preferences.shared.values.subtitleLanguage)
         let audio = playback.audio.first { $0.index == playback.audioIndex }?.language ?? ""
         let spoken = audio.isEmpty ? playback.original ?? "" : audio     // Audio with no language: the original's.
@@ -390,7 +397,8 @@ import SwiftUI
             applied = nil
             return item.select(nil, in: group)
         }
-        let option = forced && own == nil ? nil : wanted.flatMap { Self.option(in: group, language: $0, forced: forced) }
+        let same = picked.flatMap { picked in group.options.first { $0.displayName == picked.name } }
+        let option = same ?? (forced && own == nil ? nil : wanted.flatMap { Self.option(in: group, language: $0, forced: forced) })
         applied = option
         if let option {
             item.select(option, in: group)
@@ -481,16 +489,18 @@ import SwiftUI
         if line != self.line { self.line = line }
     }
 
-    /// The subtitles picked in the system's menu, remembered for the show; not the ones the app turned on itself. A
-    /// download's are drawn by `menuChanged`.
+    /// The subtitles picked in the system's menu, remembered for this title and for the show; not the ones the app turned
+    /// on itself. A download's are drawn by `menuChanged`.
     private func subtitlesChanged(in item: AVPlayerItem) async {
         guard item === player.currentItem, let group = try? await item.asset.loadMediaSelectionGroup(for: .legible),
               item === player.currentItem, let playback else { return }
         let option = item.currentMediaSelection.selectedMediaOption(in: group)
         if playback.isKept, !playback.subtitles.isEmpty { return menuChanged(to: option, in: item, for: playback) }
-        guard subtitlesApplied, let show = playback.show, option != applied else { return }
+        guard subtitlesApplied, option != applied else { return }
         applied = option
-        remember(subtitles: option.map { Self.language(of: $0) } ?? "off", for: show)
+        let language = option.map { Self.language(of: $0) } ?? "off"
+        picked = (language, option?.displayName ?? "")
+        if let show = playback.show { remember(subtitles: language, for: show) }
     }
 
     /// "eng" and "en" alike, as Jellyfin and the system name languages, and "fre" and "fra", Jellyfin's and the system's
@@ -537,7 +547,7 @@ import SwiftUI
         if artwork == nil, let picture = playing?.picture ?? playback.picture {
             Task {
                 await Pictures.shared.load(picture)
-                guard self.playback?.session == playback.session, let image = Pictures.shared.images[picture] else { return }
+                guard self.playback?.session == playback.session, let image = Pictures.shared[picture] else { return }
                 artwork = Self.artwork(image)
                 publish()
             }
@@ -571,10 +581,13 @@ import SwiftUI
                 for await _ in stalled { self?.measure(item) }
             },
             Task { [weak self] in
-                // Every few seconds until it plays: a stream the link can't carry never gets that far.
-                for _ in 0..<20 {
-                    try? await Task.sleep(for: .seconds(3))
-                    guard let self, !Task.isCancelled, player.timeControlStatus != .playing else { return }
+                // Every few seconds at first and while the picture waits for more, so a stream the link can't carry is
+                // swapped before it stalls or soon after; else twice a minute, so a slow spell doesn't keep the rest of
+                // the movie at its quality.
+                for reading in 0... {
+                    let waits = self?.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                    try? await Task.sleep(for: .seconds(reading < 10 || waits ? 3 : 30))
+                    guard let self, !Task.isCancelled else { return }
                     measure(item)
                 }
             },
@@ -612,43 +625,31 @@ import SwiftUI
         ]
     }
 
-    /// The link's speed, from what the stream has fetched. A stream the link can't carry is swapped for a lighter
-    /// one, and a lighter one for the original, or a much better one, once the link carries it.
+    /// Swaps the stream for one that suits the link, with Quality on Automatic (AutomaticQuality): not while paused, as a
+    /// new stream starts by playing. Away, the link's speed goes to the server too, every two minutes at most, for the
+    /// next start there.
     private func measure(_ item: AVPlayerItem) {
         Task {
-            // Only once a few megabytes have come: before that, the reading is the playlist's, which is tiny.
-            guard quality == .automatic, let event = await item.accessLog?.events.last, event.numberOfBytesTransferred > 4_000_000,
-                  item === player.currentItem, let playback, let bitrate = playback.bitrate, let full = playback.sourceBitrate,
-                  full > 0, event.observedBitrate > 0 else { return }
-            let speed = event.observedBitrate
-            linkSpeed = speed
+            guard quality == .automatic, let link = await AutomaticQuality.Link(of: item), item === player.currentItem,
+                  switching == nil, !isPaused, let playback, let bitrate = playback.bitrate,
+                  let full = playback.sourceBitrate, full > 0 else { return }
+            linkSpeed = link.speed
             if playback.network == "away", Date.now.timeIntervalSince(linkTold) > 120 {
                 linkTold = .now
-                Task { let _: Nothing? = try? await Helper.call("link", ["speed": min(speed, 10_000_000_000)]) }
+                Task { let _: Nothing? = try? await Helper.call("link", ["speed": min(link.speed, 10_000_000_000)]) }
             }
-            let fits = Double(full) * 1.2 < speed
-            let cap = fits ? 0 : Self.cap(speed)
-            let tooSlow = Double(bitrate) * 1.2 > speed
-            let better = bitrate < full && (fits || cap > bitrate * 3 / 2)
-            guard !hasSwitched, tooSlow || better else { return }
-            hasSwitched = true
-            await switchStream(cap: cap)
+            if let target = automatic.step(link, bitrate: bitrate, full: full, cap: cap) { await switchStream(cap: target, byItself: true) }
         }
-    }
-
-    /// Bits a second to ask for: well under the link's speed, which varies, and no more than the server's own HEVC needs
-    /// to look as the original does (12 Mbps, picked from side-by-side pictures, Dec 11). 0 asks for the original.
-    private static func cap(_ speed: Double) -> Int {
-        speed > 0 ? Int(min(max(speed * 0.6, 1_000_000), 12_000_000)) : 0
     }
 
     /// The same title from where the person is, in a stream that carries at most this many bits a second, with the
     /// audio and burned-in subtitles asked for. The first carries on if this fails.
+    /// `byItself`, one paused while the server was getting the new stream stays paused.
     @discardableResult
-    private func switchStream(cap: Int) async -> Bool {
+    private func switchStream(cap: Int, byItself: Bool = false) async -> Bool {
         // One at a time: a remembered audio and the automatic quality can both switch in the first seconds.
         while let running = switching { _ = await running.value }
-        let task = Task { await switchOnce(cap: cap) }
+        let task = Task { await switchOnce(cap: cap, byItself: byItself) }
         switching = task
         isSwitching = true
         defer {
@@ -658,7 +659,7 @@ import SwiftUI
         return await task.value
     }
 
-    private func switchOnce(cap: Int) async -> Bool {
+    private func switchOnce(cap: Int, byItself: Bool) async -> Bool {
         guard let old = playback, !old.isBook, !old.isKept, let playing else { return false }
         let was = self.cap
         self.cap = cap
@@ -671,8 +672,9 @@ import SwiftUI
             send(reply, position: reply.position, done: true)
             return false
         }
-        let at = position
+        let at = position, wasPaused = player.timeControlStatus == .paused
         begin(reply, at: at)
+        if byItself, wasPaused { player.pause() }
         // Jellyfin stops the first stream's encoding, then hears the second is playing: it keeps one title playing
         // per device, so the other order would leave it showing nothing.
         await send(old, position: at, done: true).value
@@ -694,7 +696,8 @@ import SwiftUI
     }
 
     private func tick(_ time: Double) {
-        let heard = lastTick.map { player.rate > 0 ? min(Date.now.timeIntervalSince($0), 1) : 0 } ?? 0
+        let since = lastTick.map { player.rate > 0 ? Date.now.timeIntervalSince($0) : 0 } ?? 0
+        let heard = min(since, 1)
         listened += heard
         lastTick = .now
         if case .minutes = sleep {
@@ -708,6 +711,9 @@ import SwiftUI
             }
         }
         guard time.isFinite, let playback, isReady else { return }
+        // Whether it got here by playing on, and not by a skip or a chapter picked.
+        let playedOn = player.rate > 0 && time >= lastTime && time - lastTime <= since * Double(player.rate) + 2
+        lastTime = time
         if !cues.isEmpty { showLine(at: time) }
         // Up Next shows when the credits start, or near the end where none were found, and plays the next a few
         // seconds later, without waiting for the credits to end.
@@ -728,9 +734,9 @@ import SwiftUI
         }
         let chapter = playback.chapters.lastIndex { $0.start <= time + 0.5 }
         if chapter != self.chapter {
-            // The chapter the sleep timer waited for has ended: the next starts from its
-            // beginning when the person comes back.
-            if sleep == .chapterEnd, let sleepChapter, let chapter, chapter == sleepChapter + 1 {
+            // The sleep timer waits for the end of the chapter that is playing, whichever that has become since it was
+            // set. The next starts from its beginning when the person comes back.
+            if sleep == .chapterEnd, playedOn, let chapter {
                 player.pause()
                 seek(to: playback.chapters[chapter].start)
                 setSleep(nil)

@@ -96,3 +96,6 @@ import AVFoundation
         String(decoding: [24, 16, 8, 0].map { UInt8((code >> $0) & 0xFF) }, as: UTF8.self)
     }
 }
+
+/// Packer names its queue after the app's own id, which Sources/Models.swift holds.
+nonisolated enum AppID { static let name = "pack-subtitles" }

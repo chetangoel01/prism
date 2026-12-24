@@ -12,13 +12,14 @@ import SystemConfiguration
     /// Why this Mac isn't connected any more, said quietly on Connect.
     var notice: String?
 
-    /// Whether the window shows Connect: this Mac isn't the server, has no key from Connect, has never reached a
-    /// server, over ssh either, and its first ping went unanswered. So a Mac that reached the server before still opens
-    /// offline while the server sleeps.
+    /// Whether the window shows Connect: this Mac isn't the server and has no key from Connect, and either has no helper
+    /// to run, so nothing can answer it, or has never reached a server over ssh and its first ping went unanswered. So
+    /// a Mac that reached the server before still opens offline while the server sleeps, and one whose key is gone
+    /// (removed, or lost from the Keychain) is never left offline with no way to connect.
     var isNeeded: Bool {
         if Preview.word("connect") != nil { return pairing == nil }     // tests/screens.py, on the stand-in.
-        return !isLocal && pairing == nil && Reach.shared.since == nil && !Reach.shared.isOnline
-            && Reach.shared.hasChecked
+        guard !isLocal, pairing == nil else { return false }
+        return !Helper.hasRoute || Reach.shared.since == nil && !Reach.shared.isOnline && Reach.shared.hasChecked
     }
 
     /// Setup finished on this Mac: its helper is there now, so the window leaves Connect.
@@ -42,6 +43,7 @@ import SystemConfiguration
         if Helper.hasSSH { return }
         notice = by.map { "\($0) removed this Mac." } ?? "This Mac was removed from \(server)."
         Reach.shared.forget()
+        Remembered.forgetAll()
     }
 
     /// A Mac that reaches the server over ssh with its own key pairs itself with the front door, once (the helper's
@@ -71,6 +73,11 @@ struct ConnectPage: View {
         let hello: Helper.Hello
         var id: URL { server }
     }
+    private struct Joining: Identifiable {
+        let asking: Helper.Asking
+        let found: Found
+        var id: String { asking.id }
+    }
 
     @Environment(Store.self) private var store
     @Environment(\.openWindow) private var openWindow
@@ -83,7 +90,8 @@ struct ConnectPage: View {
     @State private var chosen: Found?
     /// A server that refused this Mac's Tailscale login, in its own words, when none answered.
     @State private var otherAccount: String?
-    @State private var asking: Helper.Asking?
+    /// A request to connect, with the server it went to: the sheet asks that one, whatever is chosen by then.
+    @State private var asking: Joining?
     @State private var isAsking = false
     @State private var failure: String?
     @State private var isEntering = false
@@ -140,9 +148,7 @@ struct ConnectPage: View {
             }
         }
         .ignoresSafeArea()
-        .sheet(item: $asking) { asking in
-            if let chosen { WaitingSheet(asking: asking, found: chosen) { finish($0) } }
-        }
+        .sheet(item: $asking) { joining in WaitingSheet(asking: joining.asking, found: joining.found) { finish($0) } }
         .sheet(isPresented: $isEntering) { EnterAddress { server, hello in pick(Found(server: server, hello: hello)) } }
         .task { await check() }
         // Back from the Tailscale app, or from turning it on.
@@ -200,24 +206,33 @@ struct ConnectPage: View {
                                 Toggle(twin ? "\(one.hello.name) (\(one.server.host() ?? ""))" : one.hello.name,
                                        isOn: Binding(get: { one.server == chosen.server }, set: { _ in pick(one) }))
                             }
+                            Divider()
+                            Button("Enter Address…") { isEntering = true }
                         }
                         .fixedSize()
+                    } else {
+                        Button("Enter Address…") { isEntering = true }     // The one found may not be the one wanted.
                     }
                 }
             } else if found == nil {
                 CheckRow(state: .working, title: "Your server", line: "Asking each device on your tailnet.")
             } else if let otherAccount {
-                CheckRow(state: .problem, title: "Another Tailscale account", line: otherAccount) {
-                    Button("Enter Address…") { isEntering = true }
-                }
+                CheckRow(state: .problem, title: "Another Tailscale account", line: otherAccount) { lookAgain }
             } else {
-                CheckRow(state: .problem, title: "No server found", line: "No device on your tailnet answers.") {
-                    Button("Enter Address…") { isEntering = true }
-                }
+                CheckRow(state: .problem, title: "No server found", line: "No device on your tailnet answers.") { lookAgain }
             }
         } else {
             CheckRow(state: .waiting(symbol: "server.rack"), title: "Your server", line: "Found once Tailscale is on.")
         }
+    }
+
+    /// With no server found: one may have woken since, and one elsewhere can be typed.
+    @ViewBuilder private var lookAgain: some View {
+        Button("Look Again") {
+            found = nil
+            Task { await check() }
+        }
+        Button("Enter Address…") { isEntering = true }
     }
 
     @ViewBuilder private var action: some View {
@@ -260,7 +275,10 @@ struct ConnectPage: View {
         var refused: String?
         if let chosen {
             do {
-                _ = try await Helper.hello(chosen.server, timeout: 2)
+                // What it says now: a server updated since it was found can take Connect.
+                let fresh = Found(server: chosen.server, hello: try await Helper.hello(chosen.server, timeout: 2))
+                found = found?.map { $0.server == fresh.server ? fresh : $0 }
+                self.chosen = fresh
                 return
             } catch Helper.Failure.otherAccount(let message) {
                 refused = message
@@ -299,7 +317,8 @@ struct ConnectPage: View {
         connection.notice = nil
         Task {
             do {
-                asking = try await Helper.join(found.server, name: Self.computerName, model: await Self.model())
+                asking = Joining(asking: try await Helper.join(found.server, name: Self.computerName, model: await Self.model()),
+                                 found: found)
             } catch is Helper.OldServer {
                 failure = Self.oldServer(found.hello.name)
             } catch Helper.Failure.noAnswer {
@@ -382,20 +401,6 @@ private struct CheckRow<Trailing: View>: View {
 
 extension CheckRow where Trailing == EmptyView {
     init(state: State, title: String, line: String) { self.init(state: state, title: title, line: line) { EmptyView() } }
-}
-
-/// The app's icon, drawn, as on the iPhone's Connect.
-struct AppMark: View {
-    var body: some View {
-        Image(systemName: "play.tv.fill")
-            .font(.system(size: 30, weight: .medium))
-            .foregroundStyle(.white)
-            .frame(width: 72, height: 72)
-            .background(LinearGradient(colors: [Color(red: 0.25, green: 0.6, blue: 1), Color(red: 0.05, green: 0.4, blue: 1)],
-                                       startPoint: .top, endPoint: .bottom), in: .rect(cornerRadius: 17, style: .continuous))
-            .shadow(color: .blue.opacity(0.35), radius: 16, y: 6)
-            .accessibilityHidden(true)
-    }
 }
 
 /// The number this Mac shows while a device already connected allows it.
@@ -536,7 +541,7 @@ private struct BackdropWall: View {
     @State private var shown: [String] = []
 
     private var ids: [String] { backdrops.prefix(12).map { "wide:tmdb:" + $0 } }
-    private var loaded: [String] { ids.filter { pictures.images[$0] != nil } }
+    private var loaded: [String] { ids.filter { pictures[$0] != nil } }
 
     var body: some View {
         GeometryReader { space in
@@ -545,7 +550,7 @@ private struct BackdropWall: View {
                 ForEach(0 ..< 4, id: \.self) { row in
                     HStack(spacing: gap) {
                         ForEach(0 ..< 5, id: \.self) { column in
-                            if !shown.isEmpty, let image = pictures.images[shown[(row * 5 + column) % shown.count]] {
+                            if !shown.isEmpty, let image = pictures[shown[(row * 5 + column) % shown.count]] {
                                 Image(nsImage: image).resizable().scaledToFill()
                                     .frame(width: width, height: width * 9 / 16)
                                     .clipShape(.rect(cornerRadius: 14, style: .continuous))

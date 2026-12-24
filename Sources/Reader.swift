@@ -302,9 +302,9 @@ nonisolated struct SyncSaved: Decodable {
         do {
             let reply: BookText = try await Helper.call("ebook", ["id": ebook, "have": ""], timeout: 300)
             let folder = Self.keptRoot.appending(path: ebook, directoryHint: .isDirectory)
-            try Self.write(reply.files ?? [], to: folder)
             let contents = BookText(digest: reply.digest, files: nil, spine: reply.spine, toc: reply.toc)
-            try JSONEncoder().encode(contents).write(to: folder.appending(path: "contents.json"))
+            // Its contents go in with its files: the folder is there whole or not at all.
+            try Self.write((reply.files ?? []) + [BookText.File(path: "contents.json", data: JSONEncoder().encode(contents))], to: folder)
             kept.insert(ebook)
             if let audio { let _: ReadAlong? = try? await Helper.call("readAlong", ["id": ebook, "audio": audio, "start": ""], timeout: 40) }
         } catch {
@@ -1507,8 +1507,17 @@ struct ReaderWindow: View {
             // Listen Along, once the audiobook is matched to the text: on while it plays under the text.
             if reader.book?.audio != nil, let state = reader.readAlong, [.ready, .aligning, .failed].contains(state) {
                 if state == .failed {
-                    Button("Listen Along", systemImage: "headphones") { Task { await reader.checkReadAlong(start: "again") } }
-                        .help("The audiobook couldn’t be matched to the text. Click to try again.")
+                    // Its own symbol, so it never looks ready; the menu says what happened, as the iPhone's does.
+                    Menu {
+                        Section("The audiobook couldn’t be matched to the text.") {
+                            Button("Match the Audiobook Again", systemImage: "arrow.clockwise") {
+                                Task { await reader.checkReadAlong(start: "again") }
+                            }
+                        }
+                    } label: {
+                        Label("Listen Along", systemImage: "waveform.badge.exclamationmark")
+                    }
+                    .help("The audiobook couldn’t be matched to the text")
                 } else {
                     Toggle(isOn: Binding(get: { isListening }, set: { on in
                         if on { reader.listen() } else { Task { await player.stop(from: .reader) } }
@@ -1611,7 +1620,7 @@ private struct LookPanel: View {
             Picker("Page Turning", selection: Preferences.pageTurning) {
                 Text("Slide").tag("slide")
                 Text("None").tag("none")
-                Text("Scrolling").tag("scroll")
+                Text("Scroll").tag("scroll")
             }
             .pickerStyle(.menu)
             .controlSize(.small)

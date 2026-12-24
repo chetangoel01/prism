@@ -20,6 +20,8 @@ nonisolated enum Packer {
         let description: String
     }
 
+    typealias Sample = CMReadySampleBuffer<CMSampleBuffer.DynamicContent>
+
     /// Writes `source`'s picture and sound with these subtitles to `destination`, replacing any subtitles it had. MP4
     /// first, as the file is named; then Apple's variant of it, then QuickTime's, wherever one refuses or fails.
     /// `types` and `grouped` are for tests/pack-subtitles.swift, to try one way at a time.
@@ -53,7 +55,6 @@ nonisolated enum Packer {
             var inputs: [AVAssetWriterInput] = []
             for copy in copies {
                 let input = AVAssetWriterInput(mediaType: copy.track.mediaType, outputSettings: nil, sourceFormatHint: copy.format)
-                input.expectsMediaDataInRealTime = false
                 // Only a picture's: setting a sound's time scale throws an exception, which nothing here can catch.
                 if copy.track.mediaType == .video {
                     input.transform = copy.transform
@@ -66,7 +67,6 @@ nonisolated enum Packer {
             var subtitleInputs: [AVAssetWriterInput] = []
             for (name, format) in zip(named, formats) {
                 let input = AVAssetWriterInput(mediaType: .subtitle, outputSettings: nil, sourceFormatHint: format)
-                input.expectsMediaDataInRealTime = false
                 input.languageCode = name.code
                 input.extendedLanguageTag = name.tag
                 if let title = name.title {
@@ -79,7 +79,7 @@ nonisolated enum Packer {
                 subtitleInputs.append(input)
             }
             guard (inputs + subtitleInputs).allSatisfy({ writer.canAdd($0) }) else { continue }
-            for input in inputs + subtitleInputs { writer.add(input) }
+            let receivers = (inputs + subtitleInputs).map { writer.inputReceiver(for: $0) }     // This adds each.
             // One group of alternatives, none on by default: Apple's player offers them in its Subtitles menu.
             if grouped, !subtitleInputs.isEmpty {
                 let group = AVAssetWriterInputGroup(inputs: subtitleInputs, defaultInput: nil)
@@ -87,7 +87,7 @@ nonisolated enum Packer {
                 writer.add(group)
             }
             do {
-                try await write(asset, copies.map { $0.track }, into: writer, inputs, subtitles: Array(zip(subtitleInputs, sampled)))
+                try await write(asset, copies.map(\.track), subtitles: sampled, into: writer, receivers)
                 if target != destination {
                     try? FileManager.default.removeItem(at: destination)
                     try FileManager.default.moveItem(at: target, to: destination)
@@ -106,72 +106,49 @@ nonisolated enum Packer {
     // MARK: Writing
 
     /// Copies each track's samples and appends each subtitle track's, all at once, as the writer interleaves them.
-    private static func write(_ asset: AVAsset, _ tracks: [AVAssetTrack], into writer: AVAssetWriter, _ inputs: [AVAssetWriterInput],
-                              subtitles: [(AVAssetWriterInput, [CMSampleBuffer])]) async throws {
+    /// `receivers` are the writer's ends of both, in that order.
+    private static func write(_ asset: AVAsset, _ tracks: [AVAssetTrack], subtitles: [[Sample]], into writer: AVAssetWriter,
+                              _ receivers: [AVAssetWriterInput.SampleBufferReceiver]) async throws {
         let reader = try AVAssetReader(asset: asset)
         var feeds: [Feed] = []
-        for (track, input) in zip(tracks, inputs) {
+        for (track, receiver) in zip(tracks, receivers) {
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
             output.alwaysCopiesSampleData = false
             guard reader.canAdd(output) else { throw Failure(description: "A track of the file can’t be read as it is.") }
-            reader.add(output)
-            feeds.append(Feed(input) { output.copyNextSampleBuffer() })
+            let provider = reader.outputProvider(for: output)     // This adds it.
+            feeds.append(Feed(receiver: receiver) { try await provider.next() })
         }
-        for (input, samples) in subtitles {
-            var next = samples.makeIterator()
-            feeds.append(Feed(input) { next.next() })
+        for (samples, receiver) in zip(subtitles, receivers.dropFirst(tracks.count)) {
+            var rest = samples.makeIterator()
+            feeds.append(Feed(receiver: receiver) { rest.next() })
         }
-        guard reader.startReading() else { throw reader.error ?? Failure(description: "The file can’t be read.") }
-        guard writer.startWriting() else {
-            reader.cancelReading()
-            throw writer.error ?? Failure(description: "The new file can’t be written.")
-        }
-        writer.startSession(atSourceTime: .zero)
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            let group = DispatchGroup()
-            for feed in feeds { feed.start(in: group) }
-            group.notify(queue: .global()) { done.resume() }
-        }
-        if reader.status == .failed || writer.status == .failed || feeds.contains(where: \.failed) {
-            reader.cancelReading()
-            writer.cancelWriting()
-            throw writer.error ?? reader.error ?? Failure(description: "The copy stopped part way.")
+        do {
+            try reader.start()
+            try writer.start()
+            writer.startSession(atSourceTime: .zero)
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for feed in feeds { group.addTask { try await feed.run() } }
+                try await group.waitForAll()
+            }
+        } catch {
+            // Neither can be cancelled before it starts.
+            if reader.status == .reading { reader.cancelReading() }
+            if writer.status == .writing { writer.cancelWriting() }
+            throw writer.error ?? reader.error ?? error
         }
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? Failure(description: "The new file didn’t finish.") }
     }
 
-    /// One track's samples going into the writer, from its own queue, whenever the writer is ready for more.
-    private final class Feed: @unchecked Sendable {
-        private let input: AVAssetWriterInput
-        private let next: () -> CMSampleBuffer?
-        private let queue = DispatchQueue(label: AppID.name + ".packer")
-        private var isDone = false
-        private(set) var failed = false
+    /// One track's samples going into the writer, each once the writer is ready for more. One task runs each.
+    private struct Feed: @unchecked Sendable {
+        let receiver: AVAssetWriterInput.SampleBufferReceiver
+        let next: () async throws -> Sample?
 
-        init(_ input: AVAssetWriterInput, next: @escaping () -> CMSampleBuffer?) {
-            self.input = input
-            self.next = next
-        }
-
-        func start(in group: DispatchGroup) {
-            group.enter()
-            input.requestMediaDataWhenReady(on: queue) { [self] in
-                guard !isDone else { return }
-                while input.isReadyForMoreMediaData {
-                    guard let sample = next() else { return finish(group) }
-                    if !input.append(sample) {
-                        failed = true
-                        return finish(group)
-                    }
-                }
-            }
-        }
-
-        private func finish(_ group: DispatchGroup) {
-            isDone = true
-            input.markAsFinished()
-            group.leave()
+        func run() async throws {
+            // Also when it fails: the writer would wait for this track's samples before it took more of the others'.
+            defer { receiver.finish() }
+            while let sample = try await next() { try await receiver.append(sample) }
         }
     }
 
@@ -245,7 +222,7 @@ nonisolated enum Packer {
 
     /// The track's samples from start to end, back to back: each the lines on screen then, or none between them.
     /// Lines on screen together are one sample, as the player draws them together.
-    static func samples(_ cues: [Cue], until length: CMTime, format: CMFormatDescription) throws -> [CMSampleBuffer] {
+    static func samples(_ cues: [Cue], until length: CMTime, format: CMFormatDescription) throws -> [Sample] {
         let end = length.seconds
         let times = Set(cues.flatMap { [$0.start, $0.end] } + [0, end]).filter { $0 >= 0 && $0 <= end }.sorted()
         var spans: [(start: Double, end: Double, text: String)] = []
@@ -266,7 +243,7 @@ nonisolated enum Packer {
         }
         // In whole milliseconds, none of no length, and gaps cut into pieces of at most ten seconds, so no sample runs on
         // for minutes.
-        var made: [CMSampleBuffer] = []
+        var made: [Sample] = []
         var at = 0
         for span in spans {
             let end = Int((span.end * 1000).rounded())
@@ -280,7 +257,7 @@ nonisolated enum Packer {
     }
 
     /// One 3GPP text sample: the text's length in two bytes, then the text in UTF-8.
-    private static func sample(_ text: String, from start: Int, to end: Int, format: CMFormatDescription) throws -> CMSampleBuffer {
+    private static func sample(_ text: String, from start: Int, to end: Int, format: CMFormatDescription) throws -> Sample {
         var utf8 = Array(text.utf8)
         while utf8.count > 65_535 { utf8 = Array(String(decoding: utf8.dropLast(4), as: UTF8.self).utf8) }
         let bytes = [UInt8(utf8.count >> 8), UInt8(utf8.count & 0xFF)] + utf8
@@ -301,7 +278,8 @@ nonisolated enum Packer {
                                       refcon: nil, formatDescription: format, sampleCount: 1, sampleTimingEntryCount: 1,
                                       sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample)
         guard status == noErr, let sample else { throw Failure(description: "A subtitle line can’t be written (\(status)).") }
-        return sample
+        nonisolated(unsafe) let made = sample     // Nothing else holds it.
+        return Sample(unsafeBuffer: made)
     }
 
     // MARK: Languages

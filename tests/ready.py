@@ -22,11 +22,15 @@ What is checked:
 - The book library: answered from its copy for two minutes, a day-old copy answered while it is read again, a failed
   read keeping the last good one, and a refusal when there is none.
 - Requests' titles and posters kept, so Seerr is asked only for the list the next time.
-- --warm quick reads only the pictures and the books; --warm reads ahead every ratings page and logo once a day.
+- Requests made at the same moment are sent one after another, and none is lost.
+- --warm quick reads only the pictures and the books; --warm reads ahead every ratings page and logo once a day, and has
+  Radarr and Sonarr given the titles they don't know (which tests/watching.py checks).
 - --again reads only the kinds of call that are kept.
 - A copy of Discover's rows depends on the services hidden from it.
 - Refusals: unknown screens, the same screen twice, a wrong `fresh`.
 """
+import concurrent.futures
+import fcntl
 import importlib.util
 import json
 import os
@@ -250,6 +254,7 @@ def run(h):
 
     books(h)
     names(h)
+    in_turn(h)
     warming(h, asked)
 
     # Refusals.
@@ -331,11 +336,46 @@ def names(h):
     check('the next time Seerr is asked only for the list', log == ['/request'], str(log))
 
 
+def in_turn(h):
+    """Three + pressed in a row: Seerr takes one request at a time, and none may be lost."""
+    going, together, asked = [], [], []
+
+    class Seerr:
+        def get(self, path):
+            return {'id': int(path.split('/')[-1]), 'title': 'Made Up'}
+
+        def post(self, path, request):
+            going.append(1)
+            together.append(len(going))
+            time.sleep(0.3)
+            going.pop()
+            asked.append(request['mediaId'])
+            return 201, {'id': 1, 'status': 2}
+    app = h.Application(Seerr(), h.STATE / 'seerr-in-turn.lock')
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        said = list(pool.map(lambda id: app.request({'type': 'movie', 'id': id})[1]['outcome'], (1, 2, 3)))
+    check('three requests at once: each waits for the one before it, and all three are sent',
+          said == ['requested'] * 3 and sorted(asked) == [1, 2, 3] and max(together) == 1, str((said, asked, together)))
+    h.REQUEST_WAIT = 0.1
+    with open(app.lock_path, 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        status, reply = app.request({'type': 'movie', 'id': 4})
+    check('one that waited too long says it failed, not that it is asked for', reply['outcome'] == 'failed' and 4 not in asked, str(reply))
+
+    waiting = h.STATE / 'made-up.waiting'     # Touched while a page waits for a site, which a sweep makes room for.
+    waiting.touch()
+    os.utime(waiting, (time.time() + 3600,) * 2)
+    started = time.time()
+    with h.site_turn('made-up', wait=60, gap=0) as turn:
+        check('a page that waited before the clock was set back doesn’t hold up a sweep', turn and time.time() - started < 2)
+
+
 def warming(h, asked):
     log = []
     real_piece, real_library = h.piece, h.book_library
     h.piece = lambda action, fields, only_kept=False: log.append(action)
     h.book_library = lambda: log.append('bookLibrary')
+    h.take_on = lambda: log.append('takeOn')     # tests/watching.py checks that one.
     h.warm(True)
     check('--warm quick reads the pictures and the books only', sorted(log) == ['bookLibrary', 'pictures'], str(sorted(log)))
     h.piece, h.book_library = real_piece, real_library
@@ -363,6 +403,7 @@ def warming(h, asked):
     check('--warm reads ahead each title\'s ratings once, skipping one kept today',
           abouts == ['about movie 5', 'about tv 7', 'about movie 8', 'about tv 6'], str(abouts))
     check('--warm reads ahead the library\'s logos', [l for l in log if l.startswith('logo')] == ['logo 8', 'logo 9'])
+    check('--warm gives Radarr and Sonarr the titles they don\'t know', log.count('takeOn') == 1)
     check('--warm reads Discover\'s rows, genres and requests anew', {'browse', 'genres', 'requests', 'pictures'} <= set(asked),
           ', '.join(sorted(set(asked))))
     log.clear()

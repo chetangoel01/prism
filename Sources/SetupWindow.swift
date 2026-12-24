@@ -141,14 +141,14 @@ private struct SetupChooser: View {
                     choose(.questions)
                 }
                 choice(symbol: "terminal", title: "Show Me the Commands", isRecommended: false,
-                       text: "Run setup yourself in Terminal, on this Mac or over ssh. This window ticks off each step "
-                           + "as it happens.") {
+                       text: "Run setup yourself in Terminal on this Mac, or over ssh into it. This window ticks off each "
+                           + "step as it happens.") {
                     choose(.commands)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 28)
-            Text("Needs macOS 15 or later on Apple silicon, and 10 GB free.")
+            Text("Needs 10 GB free.")
                 .font(.callout).foregroundStyle(.secondary).padding(.top, 18)
             Spacer(minLength: 24)
         }
@@ -176,7 +176,7 @@ private struct SetupChooser: View {
                 if isRecommended {
                     Button("Continue", action: action).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 } else {
-                    Button("Continue", action: action)
+                    Button("Show Commands", action: action)
                 }
             }
             .controlSize(.large)
@@ -288,7 +288,7 @@ private struct SetupQuestions: View {
             .setupForm()
         } footer: {
             if let failure {
-                Label(failure, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                Outcome(failure)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 // From setup's step times: Apple's tools and Homebrew, then qBittorrent behind the VPN, take longest.
@@ -348,15 +348,11 @@ private struct SetupQuestions: View {
 
     @ViewBuilder private static func verdict(_ file: Setup.VPNFile) -> some View {
         switch file {
-        case .forwarding:
-            Label("WireGuard, port forwarding on", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-        case .wireGuard: Label("WireGuard", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-        case .notForwarding:
-            Label("Port forwarding is off in this file. Downloads need it on.",
-                  systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+        case .forwarding: Outcome("WireGuard, port forwarding on", isDone: true)
+        case .wireGuard: Outcome("WireGuard", isDone: true)
+        case .notForwarding: Outcome("Port forwarding is off in this file. Downloads need it on.")
         case .notWireGuard:
-            Label("This isn’t a WireGuard file.", systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+            Label { Text("This isn’t a WireGuard file.") } icon: { Image(systemName: "xmark.octagon.fill").foregroundStyle(.red) }
         }
     }
 

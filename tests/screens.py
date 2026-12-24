@@ -7,9 +7,9 @@
 Nothing real changes. Look at the pictures: this is the check for everything verify.py cannot see.
 The display has to be awake. Hover states are not covered; a state with "click:" clicks buttons (see Preview.swift).
 Pictures are taken at 1280x800 points unless a state gives a size, and "frame:" sizes the reader's or player's window.
-A state with "connect:" runs the front door on the stand-in at that address, and "allow:ask" has the stand-in's iPad
-ask to connect (see stand-in.py). "parts:" lists the optional parts the stand-in has, comma-separated ("parts:none"
-for none), for a server without Books or the VPN.
+A state with "connect:" runs the front door on the stand-in at that address ("connect:none" for no server found), and
+"allow:ask" has the stand-in's iPad ask to connect (see stand-in.py). "parts:" lists the optional parts the stand-in
+has, comma-separated ("parts:none" for none), for a server without Books or the VPN.
 """
 import contextlib
 import hashlib
@@ -47,6 +47,9 @@ SHOTS = {
     'page-search-narrow': ('busy', 'Movies', 'size:940x600 page:movie search:dune', 'Both'),
     'page-search-smallest': ('busy', 'Movies', 'size:900x600 page:movie search:dune', 'Light'),
     'home-idle': ('idle', 'Home', '', 'Both'),
+    # Metropolis, downloaded a moment ago: Jellyfin is still adding it, so it is Getting Ready where Play was.
+    'home-adding': ('adding', 'Home', '', 'Both'),
+    'movie-page-adding': ('adding', 'Movies', 'page:movie:65', 'Both'),
     'home-trouble': ('trouble', 'Home', '', 'Both'),
     'home-warning': ('warning', 'Home', '', 'Both'),
     'home-offline': ('offline', 'Home', '', 'Both'),
@@ -58,10 +61,16 @@ SHOTS = {
     'movies': ('busy', 'Movies', '', 'Both'),
     'movies-narrow': ('busy', 'Movies', 'size:940x600', 'Both'),
     'movies-in-progress': ('busy', 'Movies', 'filter:inProgress', 'Both'),
-    'movies-genre': ('busy', 'Movies', 'filter:Animation sort:title', 'Light'),
+    'movies-genre': ('busy', 'Movies', 'filter:Romance sort:title', 'Light'),
     'movies-search-nothing': ('busy', 'Movies', 'search:zzzz', 'Light'),
     'movies-offline': ('offline', 'Movies', '', 'Both'),
-    'movies-missing': ('down', 'Movies', '', 'Light'),
+    # Radarr and Sonarr not answering: what they last listed, still there to play, and a line that says so.
+    'movies-down': ('down', 'Movies', '', 'Both'),
+    # A server of another age: the newest movie comes in a way the app can't read and is left out, then every one does, then
+    # the only show, which leaves the movies as they are.
+    'movies-odd': ('odd', 'Movies', '', 'Light'),
+    'movies-apart': ('apart', 'Movies', '', 'Both'),
+    'movies-alone': ('alone', 'Movies', '', 'Light'),
     'movies-real': ('real', 'Movies', '', 'Both'),
     'shows': ('busy', 'TV Shows', '', 'Both'),
     'shows-empty': ('idle', 'TV Shows', '', 'Light'),
@@ -72,6 +81,8 @@ SHOTS = {
     'movie-page-narrow': ('busy', 'Movies', 'size:940x600 page:movie:68', 'Both'),
     'movie-page-end': ('busy', 'Movies', 'page:movie:68 scroll:end', 'Both'),
     'movie-page-on-this-mac': ('busy', 'Movies', 'download:movie:19 page:movie:65', 'Both'),
+    # The General on its way to this Mac, slowly, after Metropolis: its ring beside "…".
+    'movie-page-coming': ('busy', 'Movies', 'download:movie:19,movie:961 page:movie:68', 'Both'),
     'movie-page-delete': ('busy', 'Movies', 'page:movie:68 delete:ask', 'Dark'),
     'movie-page-deleted': ('busy', 'Movies', 'page:movie:68 delete:yes', 'Light'),
     'movie-page-real': ('real', 'Movies', 'page:movie', 'Both'),
@@ -91,10 +102,18 @@ SHOTS = {
     'request-page-narrow': ('busy', 'Discover', 'size:940x600 choose:1', 'Both'),
     'request-page-show': ('busy', 'Discover', 'search:dune open:2', 'Both'),
     'request-page-end': ('busy', 'Discover', 'search:dune open:2 scroll:end', 'Both'),
+    # Asked for, and not taken: Try Again, with why.
+    'request-page-failed': ('trouble', 'Discover', 'choose:1 send:stay', 'Both'),
     # City Lights, asked for and not yet found: the selector's reason under the picture, Delete… in the "…" menu.
     'request-page-asked': ('busy', 'Discover', 'select:1', 'Both'),
     'request-page-delete': ('busy', 'Discover', 'select:1 delete:ask', 'Dark'),
     'request-page-deleted': ('busy', 'Discover', 'select:1 delete:yes', 'Light'),
+    # Choose a Copy for City Lights: every copy found and what turned it down, with Allow Once above; two rules ticked;
+    # a copy that was turned down asks first.
+    'request-copies': ('busy', 'Discover', 'size:1180x900 select:1 bypass:open', 'Both'),
+    'request-copies-allow': ('busy', 'Discover', 'size:1180x900 select:1 bypass:allow', 'Light'),
+    'request-copies-smallest': ('busy', 'Discover', 'size:900x572 select:1 bypass:open', 'Light'),
+    'request-copies-confirm': ('busy', 'Discover', 'size:1180x900 select:1 bypass:confirm', 'Dark'),
     'request-page-real': ('real', 'Discover', 'choose:1', 'Both'),
     # From a movie page's More Like This, with Discover never opened.
     'request-page-from-library': ('busy', 'Movies', 'page:movie:68 more:1', 'Both'),
@@ -109,7 +128,6 @@ SHOTS = {
     'popover': ('busy', 'Home', 'popover:1', 'Both'),
     'popover-idle': ('idle', 'Home', 'popover:1', 'Both'),
     'popover-trouble': ('trouble', 'Home', 'popover:1', 'Both'),
-    'popover-offline': ('offline', 'Home', 'popover:1', 'Both'),
     'popover-real': ('real', 'Home', 'popover:1', 'Both'),
     'server-details': ('busy', 'Home', 'window:server', 'Both'),
     'server-details-trouble': ('trouble', 'Home', 'window:server', 'Both'),
@@ -127,6 +145,8 @@ SHOTS = {
     'settings-downloads': ('busy', 'Home', 'window:settings settings:downloads', 'Both'),
     'settings-books': ('busy', 'Home', 'window:settings settings:books', 'Both'),
     'settings-discover': ('busy', 'Home', 'window:settings settings:discover', 'Both'),
+    # Its services, from Seerr, which isn't answering: why, with Try Again.
+    'settings-discover-down': ('down', 'Home', 'window:settings settings:discover', 'Both'),
     # After 30 Days picked: it asks first, with how many finished downloads it clears now.
     'settings-clear': ('busy', 'Home', 'window:settings settings:downloads clear:30', 'Both'),
     # A movie downloaded and watched, then Remove watched set to Right away: it asks first, with how many go now.
@@ -140,6 +160,7 @@ SHOTS = {
     'connect': ('busy', 'Home', 'connect:http://127.0.0.1:4178', 'Both'),
     'connect-waiting': ('busy', 'Home', 'connect:http://127.0.0.1:4178 join:1', 'Both'),
     'connect-smallest': ('busy', 'Home', 'size:900x600 connect:http://127.0.0.1:4178', 'Light'),
+    'connect-none': ('busy', 'Home', 'connect:none', 'Both'),
     'settings-devices': ('busy', 'Home', 'window:settings settings:devices allow:ask', 'Both'),
     # A server with none of the optional parts but smaller copies: no Books tab, no VPN, no speed limits or queue.
     'home-without-parts': ('busy', 'Home', 'parts:smallerCopies', 'Both'),
@@ -228,6 +249,8 @@ SHOTS = {
     'books-dark': ('busy', 'Books', '', 'Dark'),
     'books-empty': ('empty', 'Books', '', 'Light'),
     'books-failed': ('trouble', 'Books', '', 'Dark'),
+    # A book that failed, pressed: why, Try Again and Remove.
+    'books-failed-ask': ('busy', 'Books', 'failed:Twelfth', 'Both'),
     'books-narrow': ('busy', 'Books', 'size:940x600', 'Both'),
     'books-real': ('real', 'Books', '', 'Both'),
     'books-real-narrow': ('real', 'Books', 'size:940x600', 'Both'),
@@ -343,6 +366,7 @@ SHOTS = {
     'koreader-reader': ('busy', 'Books', 'read:6f1c0e8a-0b7e-4c51-9a8e-1d2f3a4b5c01 parts:+koreaderSync', 'Both'),
     'koreader-settings': ('busy', 'Home', 'window:settings settings:books parts:+koreaderSync', 'Both'),
     'koreader-settings-trouble': ('trouble', 'Home', 'window:settings settings:books parts:+koreaderSync', 'Light'),
+    'koreader-settings-offline': ('offline', 'Home', 'window:settings settings:books parts:+koreaderSync', 'Light'),
 }
 
 # The saved preferences the stand-in starts with, for these pictures (as the helper's `setPreferences` takes them).
@@ -424,7 +448,7 @@ def shoot(name, shot):
 def front_door(state, environment):
     """The front door on the stand-in, at the port "connect:" names, once it answers."""
     address = next((word[8:] for word in state.split() if word.startswith('connect:')), None)
-    if not address:
+    if not address or address == 'none':
         return None
     port = address.rsplit(':', 1)[1]
     door = subprocess.Popen([sys.executable, ROOT / 'server/frontdoor.py', '--stand-in', ROOT / 'tests/fixture/stand-in.py',

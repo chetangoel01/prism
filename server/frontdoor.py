@@ -16,8 +16,11 @@ with a 401, which says who removed its device ("by") for 30 days after.
     POST /call                     the helper's JSON request, as the Macs send it; its JSON reply. {"action":"ping"}
                                    is answered here at once, for the app's check that the server can be reached.
     GET  /save?request=<base64url> the helper's `download` (or `save`): its reply in the Media-Manager-Reply header (base64url JSON),
-                                   then the file. A refusal is a 409 with the reply as the body. A device that goes away
-                                   ends the helper with SIGTERM, which stops Jellyfin's encoding.
+                                   then the file, kept here as it is made (Saves, below), so a device cut off part way
+                                   asks again with Range: bytes=N- and If-Range: <the ETag it was given> and gets the
+                                   rest (206). A refusal is a 409 with the reply as the body.
+    DELETE /save?request=<base64url> the device is done with that download (it has it, or stopped it): the copy kept
+                                   here goes, and its making stops, which stops Jellyfin's encoding.
     POST /pair                     {"code", "name"}: a code made on a Mac, once, gives the phone its own key.
     GET  /hello                    who the server is and pictures for the Connect screens (no key).
     POST /join                     {"name", "model", "kind"}: a device asks to connect (no key). {"id", "number", ...}
@@ -46,6 +49,7 @@ local network only when MEDIA_MANAGER_STAND_IN_NEARBY is set, at 127.0.0.1, for 
 import argparse
 import base64
 import contextlib
+import fcntl
 import getpass
 import gzip
 import hashlib
@@ -55,6 +59,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -66,7 +71,7 @@ import threading
 import time
 import urllib.parse
 
-RELEASE = 1     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 6     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
 TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
                                                            '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
@@ -82,6 +87,7 @@ def options():
     parser.add_argument('--forwarded-port', type=int, help="where serve's TCP forwarder sends connections by address")
     parser.add_argument('--stand-in', help="the stand-in's path, for previews: no checks, nothing real")
     parser.add_argument('--configure', action='store_true', help="write frontdoor.json from Tailscale's status, then stop")
+    parser.add_argument('--spool', help="the front door starts this: makes one download into saves/<name>, then stops")
     return parser.parse_args()
 
 
@@ -121,8 +127,16 @@ if OPTIONS.configure:
     configure()
     sys.exit()
 HELPER = [STAND_IN] if STAND_IN else [sys.executable, str(Path(__file__).resolve().with_name('helper.py'))]
+# A file of the Python this runs on. A Homebrew upgrade deletes the old version's files: left on them, this can't start
+# the helper (sys.executable is gone) or load a module it hasn't yet, so it ends and launchd starts it on the new one.
+PYTHON = Path(json.__file__).resolve()
 CONFIG = {} if STAND_IN else json.loads((STATE / 'frontdoor.json').read_text())
 KEY = STATE / 'frontdoor-key'
+
+
+def note(words):
+    """A line in the log, which is this program's standard error, with the time."""
+    sys.stderr.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {words}\n")
 
 
 def over_ssh():
@@ -135,13 +149,13 @@ def over_ssh():
     try:
         json.loads(subprocess.run(command, input=b'{}', capture_output=True, timeout=30).stdout)     # "Unknown action."
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        sys.stderr.write('Calls run the helper directly: ssh to 127.0.0.1 with frontdoor-key did not answer.\n')
+        note('Calls run the helper directly: ssh to 127.0.0.1 with frontdoor-key did not answer.')
         return None
-    sys.stderr.write('Calls go to the helper over ssh to 127.0.0.1.\n')
+    note('Calls go to the helper over ssh to 127.0.0.1.')
     return command
 
 
-CALL = over_ssh()
+CALL = None if OPTIONS.spool else over_ssh()     # A spooler runs the helper directly, as /save always has.
 # sshd drops new connections past ten at once (MaxStartups), and a phone opening Home asks for many things together.
 AT_ONCE = threading.BoundedSemaphore(8)
 
@@ -546,6 +560,269 @@ def stop_away():
         (AWAY / 'door.json').unlink()
 
 
+# Downloads to devices (/save), kept here as they are made, so one cut off part way (the network dropped, the app was
+# closed, the front door restarted) carries on from where the device got to instead of from nothing. Each is a folder
+# in saves/, named from the device's key and its request (the same request from the same device finds it again):
+# request.json, what the helper said first (reply), the file as it comes (file), the name of this making of it (tag,
+# which a device is given as the ETag and sends back in If-Range), and, once it is whole, its size (done), or why it
+# failed (failed, a reply for the device). A spooler of its own runs the helper and writes the file (frontdoor.py
+# --spool <name>), in a session of its own, so it carries on to the end while no device reads and outlives a restart
+# of the front door; a device's request reads the file as it grows. A spooler that ended part way (the server
+# restarted, the helper died) is started again when a device next asks: the helper makes the file again from the
+# start, checked byte for byte against what is kept, and goes on from where that ends. Should it differ, the file is
+# made anew under a new tag, and a device with the old one starts again (a 200, not a 206). A device starting another
+# download is done with its earlier one, which goes; so does one the device says it is done with (DELETE), one nobody
+# asked for in KEEP_SAVE, and, when this Mac's disk has less than ROOM free, those already whole and not being read,
+# oldest first. A spooler stops, and the download fails, when the disk gets that low while it writes, checked each
+# gigabyte: one under a gigabyte is never checked, so the disk can go about a gigabyte under for each device downloading.
+SAVES = STATE / 'saves'
+SAVE_NAME = re.compile('[0-9a-f]{32}')
+KEEP_SAVE = 48 * 3600     # Seconds a download nobody asked for is kept.
+ROOM = 50 * 10**9     # Bytes this Mac's disk keeps free: Jellyfin's own encodings go there too.
+TRIES = 3     # Spooler runs that end part way before a download counts as failed.
+READ_MARK = 30     # Seconds between notes that a device is reading a download.
+SAVES_LOCK = threading.Lock()     # One request at a time makes, starts or removes a spooler.
+
+
+class Save:
+    def __init__(self, name):
+        self.name, self.folder = name, SAVES / name
+
+    @staticmethod
+    def named(device, given):
+        """The download a device's request names: the same request from the same device, however its fields are ordered,
+        names the same one. None for a request that isn't JSON."""
+        try:
+            canonical = json.dumps(json.loads(given), sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        except (ValueError, UnicodeError):
+            return None
+        return Save(hashlib.sha256(f'{device}\n{canonical}'.encode()).hexdigest()[:32])
+
+    def read(self, part):
+        with contextlib.suppress(OSError):
+            return (self.folder / part).read_text()
+        return None
+
+    def write(self, part, text):
+        """Whole or not at all, so a reader never sees half of one."""
+        with tempfile.NamedTemporaryFile('w', dir=self.folder, delete=False) as file:
+            file.write(text)
+        os.replace(file.name, self.folder / part)
+
+    def exists(self):
+        return (self.folder / 'request.json').exists()
+
+    def tag(self):
+        return (self.read('tag') or '').strip()
+
+    def size(self):
+        """Its size once it is whole, else None."""
+        with contextlib.suppress(TypeError, ValueError):
+            return int(self.read('done'))
+        return None
+
+    def failure(self):
+        """The reply for the device when it failed: the helper's refusal, or why it stopped."""
+        return self.read('failed')
+
+    def spooling(self):
+        """Whether its spooler runs: it holds spooler.lock while it does."""
+        try:
+            with open(self.folder / 'spooler.lock', 'a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return False
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+
+    def last_asked(self):
+        times = []
+        for part in ('read', 'request.json'):
+            with contextlib.suppress(OSError):
+                times.append((self.folder / part).stat().st_mtime)
+        return max(times, default=0)
+
+    def noted_read(self):
+        with contextlib.suppress(OSError):
+            (self.folder / 'read').touch()
+
+    def make(self, given, kind, peer, device):
+        """A new download: its request, and a new tag. The device's other downloads go, as it downloads one at a time."""
+        SAVES.mkdir(mode=0o700, exist_ok=True)
+        for other in list(SAVES.iterdir()):
+            if other.name != self.name and SAVE_NAME.fullmatch(other.name):
+                with contextlib.suppress(OSError, ValueError, AttributeError):
+                    if json.loads((other / 'request.json').read_text()).get('device') == device:
+                        Save(other.name).remove()
+        shutil.rmtree(self.folder, ignore_errors=True)
+        self.folder.mkdir(mode=0o700)
+        self.write('tag', secrets.token_hex(8))
+        self.write('request.json', json.dumps({'request': given.decode(), 'kind': kind, 'peer': peer, 'device': device}))
+
+    def start(self):
+        """Its spooler, unless one runs or there's nothing left to make. Under SAVES_LOCK."""
+        if self.size() is not None or self.failure() is not None or self.spooling():
+            return
+        with contextlib.suppress(OSError):
+            with open(self.folder / 'spooler.log', 'ab') as log:
+                subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--spool', self.name]
+                                 + (['--stand-in', STAND_IN] if STAND_IN else []),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+                                 env=dict(os.environ, MEDIA_MANAGER_HOME=str(STATE)), start_new_session=True)
+        # Until it holds its lock, it doesn't count as running: wait for it, or a second one would start.
+        until = time.monotonic() + 10
+        while not self.spooling() and self.size() is None and self.failure() is None and time.monotonic() < until:
+            time.sleep(0.02)
+
+    def remove(self):
+        """It goes, and its spooler stops (which ends the helper with SIGTERM: it stops Jellyfin's encoding)."""
+        if self.spooling():
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                os.kill(int(self.read('spooler.pid')), signal.SIGTERM)
+            until = time.monotonic() + 10
+            while self.spooling() and time.monotonic() < until:
+                time.sleep(0.05)
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def reply(self, longest):
+        """The helper's first line once it has come: (True, the reply), (False, a refusal for the device), or None if
+        nothing came within `longest` seconds. A spooler that ended before it is started again (TRIES at most)."""
+        until = time.monotonic() + longest
+        while time.monotonic() < until:
+            failed = self.failure()
+            if failed is not None:
+                return False, failed
+            line = self.read('reply')
+            if line is not None:
+                return True, line
+            if not self.spooling():
+                with SAVES_LOCK:
+                    self.start()
+            time.sleep(0.1)
+        return None
+
+
+def spool(name):
+    """frontdoor.py --spool <name>: runs the helper for this download and writes what it sends into saves/<name>/file
+    (Saves, above). SIGTERM stops it, and the helper with it."""
+    save = Save(name)
+    if not SAVE_NAME.fullmatch(name) or not save.exists():
+        return
+    lock = open(save.folder / 'spooler.lock', 'a')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return     # Another runs.
+    if save.size() is not None or save.failure() is not None:
+        return
+    save.write('spooler.pid', str(os.getpid()))
+    tries = int(save.read('tries') or 0) + 1
+    save.write('tries', str(tries))
+
+    def fail(message):
+        save.write('failed', json.dumps({'ok': False, 'message': message}, ensure_ascii=False))
+
+    if tries > TRIES:
+        return fail(f'{server_name()} couldn’t finish making this download. Try again.')
+    asked = json.loads(save.read('request.json'))
+    stopped = []
+    helper = subprocess.Popen(HELPER, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env=helper_environment(asked['kind'], asked['peer'], asked['device']))
+
+    def stop(*_):
+        stopped.append(True)
+        if helper.poll() is None:
+            helper.send_signal(signal.SIGTERM)     # The helper tells Jellyfin to stop encoding.
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        helper.stdin.write(asked['request'].encode())
+        helper.stdin.close()
+        line = helper.stdout.readline(2_000_000)
+        try:
+            answer = json.loads(line)
+        except ValueError:
+            return None if stopped else fail(f'The helper on {server_name()} did not answer.')
+        if not answer.get('ok'):
+            return save.write('failed', line.decode(errors='replace').strip())
+        path = save.folder / 'file'
+        path.touch()
+        if save.read('reply') is None:     # A spooler started again keeps the first reply, which devices were given.
+            save.write('reply', line.decode(errors='replace').strip())
+        # Unbuffered: each write is in the file at once, for the requests reading it.
+        with open(path, 'r+b', buffering=0) as out:
+            kept, at, checking, room_checked = out.seek(0, os.SEEK_END), 0, None, 0
+            checking = kept > 0
+            out.seek(0)
+            while chunk := helper.stdout.read1(1 << 20):
+                if checking:
+                    same = out.read(min(len(chunk), kept - at))
+                    differs = next((i for i, (a, b) in enumerate(zip(same, chunk)) if a != b), None)
+                    if differs is None and len(same) == len(chunk):
+                        at += len(chunk)
+                        continue
+                    # It differs (or what was kept ends here): from this byte on, it's written anew.
+                    cut = at + (differs if differs is not None else len(same))
+                    if differs is not None:
+                        save.write('tag', secrets.token_hex(8))     # Before the file changes: readers check it.
+                        out.truncate(cut)
+                    out.seek(cut)
+                    out.write(chunk[cut - at:])
+                    at += len(chunk)
+                    checking = False
+                    continue
+                out.write(chunk)
+                at += len(chunk)
+                if at - room_checked > 1 << 30:     # Every gigabyte.
+                    room_checked = at
+                    if shutil.disk_usage(save.folder).free < ROOM:
+                        stop()
+                        return fail(f'There isn’t room on {server_name()} to make this download.')
+            code = helper.wait()
+            if stopped:
+                return None
+            if code != 0:
+                if tries >= TRIES:
+                    fail(f'{server_name()} stopped making this download part way. Try again.')
+                return None     # Not whole: a device asking again starts it again.
+            if checking:     # Made again, it came out shorter than what was kept.
+                save.write('tag', secrets.token_hex(8))
+                out.truncate(at)
+            save.write('done', str(at))
+    finally:
+        if helper.poll() is None:
+            helper.send_signal(signal.SIGTERM)
+            try:
+                helper.wait(20)
+            except subprocess.TimeoutExpired:
+                helper.kill()
+    return None
+
+
+def tend_saves():
+    """Once a minute: downloads no device asked for in KEEP_SAVE go, and failed ones after ten minutes; when the disk
+    has less than ROOM free, whole ones nobody is reading go, the least lately asked for first."""
+    while True:
+        time.sleep(60)
+        with contextlib.suppress(OSError):
+            saves = [Save(f.name) for f in SAVES.iterdir() if SAVE_NAME.fullmatch(f.name)] if SAVES.is_dir() else []
+            now = time.time()
+            for save in saves:
+                failed = save.folder / 'failed'
+                if (failed.exists() and now - failed.stat().st_mtime > 600) or now - save.last_asked() > KEEP_SAVE:
+                    with SAVES_LOCK:
+                        save.remove()
+            whole = sorted((s for s in saves if s.folder.exists() and s.size() is not None
+                            and now - s.last_asked() > READ_MARK * 3), key=Save.last_asked)
+            for save in whole:
+                if shutil.disk_usage(STATE).free >= ROOM:
+                    break
+                with SAVES_LOCK:
+                    save.remove()
+
+
 class Door(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     server_version = 'MediaManager'
@@ -556,9 +833,11 @@ class Door(http.server.BaseHTTPRequestHandler):
     def log_message(self, form, *arguments):
         pass     # Lines are written in reply() without the query or any header.
 
+    def asked(self):
+        """What was asked, for the log. A stream's address is its key, which stays out of it."""
+        return f"{self.command} {re.sub('/away/[^/]+', '/away/…', urllib.parse.urlsplit(self.path).path)}"
+
     def reply(self, status, body, kind='application/json'):
-        # A stream's address is its key: it stays out of the log.
-        sys.stderr.write(f"{self.command} {re.sub('/away/[^/]+', '/away/…', urllib.parse.urlsplit(self.path).path)} {status}\n")
         self.send_response(status)
         self.send_header('Content-Type', kind)
         # A screen's answers are mostly words, which gzip takes to a third or less; the device unpacks them itself.
@@ -569,8 +848,13 @@ class Door(http.server.BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         if self.close_connection:
             self.send_header('Connection', 'close')
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionError, TimeoutError):     # As a device does when its screen goes before the answer is there.
+            self.close_connection = True
+            return note(f'{self.asked()} {status}, but the device had hung up')
+        note(f'{self.asked()} {status}')
 
     def refuse(self, status, message, **more):
         # The request's body may be unread. serve reuses connections, so it would be read as the next request.
@@ -654,7 +938,7 @@ class Door(http.server.BaseHTTPRequestHandler):
             return self.refuse(404, 'This stream has ended. Play it again.')
         with file:
             if not quiet:
-                sys.stderr.write(f"{self.command} {re.sub('/away/[^/]+', '/away/…', urllib.parse.urlsplit(self.path).path)} 200\n")
+                note(f'{self.asked()} 200')
             # A playlist lists a line for each piece of the title: gzipped, a two-hour one comes to a tenth.
             packed = (gzip.compress(file.read(), 6) if kind == 'application/vnd.apple.mpegurl'
                       and 'gzip' in self.headers.get('Accept-Encoding', '') else None)
@@ -708,8 +992,14 @@ class Door(http.server.BaseHTTPRequestHandler):
         except OSError:
             return self.refuse(502, f'The helper is not installed on {server_name()}.')
         if not done.stdout.strip():
-            return self.refuse(502, f'The helper on {server_name()} did not answer.')
+            return self.unanswered()
         self.reply(200, done.stdout)
+
+    def unanswered(self):
+        """The helper ended without a word. To the apps a 502 means that it isn't installed, and they say so."""
+        if not Path(HELPER[-1]).exists():
+            return self.refuse(502, f'The helper is not installed on {server_name()}.')
+        self.refuse(504, f'The helper on {server_name()} did not answer.')
 
     def join(self, given):
         """A device asking to connect: what it says it is, and where it asks from (one ask at a time from an address)."""
@@ -742,7 +1032,7 @@ class Door(http.server.BaseHTTPRequestHandler):
             answered = KEPT.call(kind, self.address(), given, LONGEST, device)
             if answered is not None:
                 if not answered.strip():
-                    return self.refuse(502, f'The helper on {server_name()} did not answer.')
+                    return self.unanswered()
                 return self.reply(200, answered)
             # Over ssh the key's forced command says phone; a Mac's call asks for a command that says mac instead, and
             # each names the device.
@@ -758,7 +1048,12 @@ class Door(http.server.BaseHTTPRequestHandler):
         self.run(HELPER + ['--redeem'], given)     # The helper checks the code under its lock and counts wrong tries.
 
     def do_DELETE(self):
-        path = urllib.parse.urlsplit(self.path).path
+        parts = urllib.parse.urlsplit(self.path)
+        path = parts.path
+        if path == '/save':
+            if self.is_his() and self.has_key() and (given := self.save_request(parts.query)) is not None:
+                self.forget_save(given)
+            return
         if not re.fullmatch('/join/[0-9a-f]{8}', path):
             return self.refuse(404, 'Unknown address.')
         if self.is_his():
@@ -782,8 +1077,14 @@ class Door(http.server.BaseHTTPRequestHandler):
             return self.refuse(404, 'Unknown address.')
         if not self.is_his() or not self.has_key():
             return
+        given = self.save_request(parts.query)
+        if given is not None:
+            self.save(given)
+
+    def save_request(self, query):
+        """The download request in /save's query, or None once refused."""
         try:
-            encoded = urllib.parse.parse_qs(parts.query)['request'][0]
+            encoded = urllib.parse.parse_qs(query)['request'][0]
             given = base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4))
             if json.loads(given).get('action') not in ('save', 'download'):
                 raise ValueError
@@ -791,47 +1092,115 @@ class Door(http.server.BaseHTTPRequestHandler):
             return self.refuse(400, 'A download needs a download request.')
         if len(given) > LARGEST:
             return self.refuse(413, 'The request is too large.')
-        self.save(given)
+        return given
+
+    def asked_from(self):
+        """Where a device asks a download to go on from: N of `Range: bytes=N-`, with the tag it was given
+        (If-Range). (0, '') for the whole file, also for any other kind of range."""
+        found = re.fullmatch(r'bytes=(\d{1,15})-', self.headers.get('Range', '').strip())
+        tag = self.headers.get('If-Range', '').strip()
+        return (int(found[1]), tag) if found and tag else (0, '')
 
     def save(self, given):
-        try:
-            helper = subprocess.Popen(HELPER, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                      env=helper_environment(self.caller(), self.address()))
-        except OSError:
-            return self.refuse(502, f'The helper is not installed on {server_name()}.')
-        try:
-            helper.stdin.write(given)
-            helper.stdin.close()
-            line = helper.stdout.readline(2_000_000)
-            try:
-                answer = json.loads(line)
-            except ValueError:
-                return self.refuse(502, f'The helper on {server_name()} did not answer.')
-            if not answer.get('ok'):
-                return self.reply(409, line.strip())
-            sys.stderr.write(f'GET /save 200\n')
-            self.send_response(200)
-            self.send_header('Content-Type', 'video/mp4')
-            self.send_header('Media-Manager-Reply', base64.urlsafe_b64encode(line.strip()).decode())
-            self.send_header('Transfer-Encoding', 'chunked')
-            self.send_header('Cache-Control', 'no-store')
-            self.end_headers()
-            # Chunked, so a copy cut short ends without the last chunk. iOS still hands over one cut between two
-            # chunks as finished, so the phone also checks the file is whole.
-            while chunk := helper.stdout.read1(1 << 20):
-                self.wfile.write(b'%x\r\n%s\r\n' % (len(chunk), chunk))
-            if helper.wait() == 0:
-                self.wfile.write(b'0\r\n\r\n')
+        device = str((self.device or {}).get('id') or '')
+        save = Save.named(device, given)
+        if save is None:
+            return self.refuse(400, 'A download needs a download request.')
+        start, tag = self.asked_from()
+        with SAVES_LOCK:
+            if save.exists() and save.failure() is not None:
+                save.remove()     # Asked again after it failed: it starts again.
+            if not save.exists():
+                save.make(given, self.caller(), self.address(), device)
+            save.noted_read()
+            save.start()
+        replied = save.reply(LONGEST)
+        if replied is None:
+            with SAVES_LOCK:
+                save.remove()
+            return self.unanswered()
+        ok, line = replied
+        if not ok:
+            with SAVES_LOCK:
+                save.remove()
             self.close_connection = True
+            return self.reply(409, line.encode())
+        made = save.tag()
+        whole = save.size()
+        # Only from where this making of it has got to the device: another making (a new tag) starts it again.
+        if start and (tag != f'"{made}"' or (whole is not None and start > whole)):
+            start = 0
+        note(f'GET /save {206 if start else 200}' + (f' from {start}' if start else ''))
+        try:
+            self.send_response(206 if start else 200)
+            self.send_header('Content-Type', 'video/mp4')
+            self.send_header('Media-Manager-Reply', base64.urlsafe_b64encode(line.encode()).decode())
+            self.send_header('ETag', f'"{made}"')
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Cache-Control', 'no-store')
+            if whole is not None:     # Already whole: its length is known.
+                self.send_header('Content-Length', str(whole - start))
+                if start:
+                    self.send_header('Content-Range', f'bytes {start}-{whole - 1}/{whole}')
+            else:
+                # Chunked, so a copy cut short ends without the last chunk, inside a chunk (send_saved).
+                self.send_header('Transfer-Encoding', 'chunked')
+                if start:
+                    # Not HTTP's grammar (the end isn't known yet): only Prism's apps ask, and the Mac checks the start alone.
+                    self.send_header('Content-Range', f'bytes {start}-*/*')
+            self.end_headers()
+            self.send_saved(save, made, start, whole is None)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            self.close_connection = True     # The phone went away.
-        finally:
-            if helper.poll() is None:
-                helper.send_signal(signal.SIGTERM)     # The helper tells Jellyfin to stop encoding.
-                try:
-                    helper.wait(20)
-                except subprocess.TimeoutExpired:
-                    helper.kill()
+            pass     # The device went away: what it has is kept for when it asks again.
+        self.close_connection = True
+
+    def send_saved(self, save, made, at, chunked):
+        """The file from `at` as it grows, until it is whole. Ends without the last chunk when the download failed or
+        was made anew under another tag, so the device doesn't keep it.
+
+        Each chunk's closing CRLF goes out with the next chunk, so however the connection ends early (this process
+        ends, the device's network drops, serve's forwarder closes it), it ends inside a chunk. Apple's downloads take
+        a connection closed between two whole chunks as the end of the file, finished; inside one, as cut off, and go on
+        from there with a Range of their own (tried Dec 12, 2026)."""
+        marked, closing = time.monotonic(), b''
+        try:
+            file = open(save.folder / 'file', 'rb')
+        except OSError:
+            return
+        with file:
+            while True:
+                file.seek(at)
+                chunk = file.read(1 << 20)
+                if save.tag() != made:     # Read after the check: a new making writes its tag before the file.
+                    return
+                if chunk:
+                    self.wfile.write(closing + b'%x\r\n' % len(chunk) + chunk if chunked else chunk)
+                    closing = b'\r\n'
+                    at += len(chunk)
+                    if time.monotonic() - marked > READ_MARK:
+                        marked = time.monotonic()
+                        save.noted_read()
+                    continue
+                whole = save.size()
+                if whole is not None and at >= whole:
+                    if chunked:
+                        self.wfile.write(closing + b'0\r\n\r\n')
+                    save.noted_read()
+                    return
+                if whole is None and save.failure() is not None or not save.exists():
+                    return
+                if whole is None and not save.spooling():
+                    with SAVES_LOCK:
+                        save.start()     # It ended part way: made again, checked against what's kept.
+                time.sleep(0.2)
+
+    def forget_save(self, given):
+        save = Save.named(str((self.device or {}).get('id') or ''), given)
+        if save is None:
+            return self.refuse(400, 'A download needs a download request.')
+        with SAVES_LOCK:
+            save.remove()
+        self.reply(200, b'{"ok": true, "data": {}}')
 
 
 class ForwardedDoor(Door):
@@ -861,6 +1230,13 @@ class Server(http.server.ThreadingHTTPServer):
         lookup goes through mDNSResponder, and while it waits the port is bound but not listening."""
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, request, client_address):
+        """A device that hung up while it was being heard is a line in the log. Anything else is Python's whole page."""
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return note('A device hung up.')
+        note('This went wrong:')
+        super().handle_error(request, client_address)
 
 
 def advertise(port, address):
@@ -909,6 +1285,13 @@ def read_ahead():
         time.sleep(QUICK_EVERY)
 
 
+def watch_python():
+    while PYTHON.exists():
+        time.sleep(60)
+    note('Python was upgraded: starting again on the new one.')
+    stop()
+
+
 def stop(*_):
     """launchd and tests end the front door with SIGTERM, which skips any finally: dns-sd is ended here, or its
     advertisement would outlive the front door."""
@@ -923,6 +1306,9 @@ def stop(*_):
 
 
 if __name__ == '__main__':
+    if OPTIONS.spool:
+        spool(OPTIONS.spool)
+        sys.exit()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     if OPTIONS.forwarded_port and not STAND_IN:
@@ -935,5 +1321,7 @@ if __name__ == '__main__':
     if not STAND_IN:
         threading.Thread(target=read_ahead, daemon=True).start()
     open_away(OPTIONS.port, None if STAND_IN else OPTIONS.forwarded_port)
+    threading.Thread(target=tend_saves, daemon=True).start()
+    threading.Thread(target=watch_python, daemon=True).start()
     KEPT.usable()     # Started now, so it's ready by the first call.
     Server(('127.0.0.1', OPTIONS.port), Door).serve_forever()

@@ -13,7 +13,7 @@ struct AllDevicesHeader: View {
             Text(title)
             Text("All devices")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2)
                 .background(.fill.tertiary, in: .capsule)
@@ -113,6 +113,7 @@ struct PlaybackSettings: View {
 /// audiobooks in step.
 struct BookSettings: View {
     @State private var sync: BookSyncState?
+    @State private var syncFailure: String?
     @State private var isListing = false
 
     var body: some View {
@@ -169,6 +170,8 @@ struct BookSettings: View {
                                 Button(sync.books.count == 1 ? "Show 1 Book…" : "Show \(sync.books.count) Books…") { isListing = true }
                             }
                         }
+                    } else {
+                        NotLoaded("KOReader sync", because: syncFailure) { await loadSync() }
                     }
                     Toggle(isOn: Preferences.binding(\.keepInStep)) {
                         Text("Keep audiobooks in step")
@@ -182,8 +185,14 @@ struct BookSettings: View {
             }
         }
         .settingsPage()
-        .task(id: ServerParts.shared.has("koreaderSync")) { sync = await BookSyncState.read() ?? sync }
+        .task(id: ServerParts.shared.has("koreaderSync") && Reach.shared.isOnline) { await loadSync() }
         .sheet(isPresented: $isListing) { BookPlaces(books: sync?.books ?? []) }
+    }
+
+    private func loadSync() async {
+        guard ServerParts.shared.has("koreaderSync") else { return }
+        syncFailure = nil
+        do { sync = try await BookSyncState.read() } catch { if !Task.isCancelled { syncFailure = error.localizedDescription } }
     }
 
     private func skip(_ title: String, _ selection: Binding<Int>) -> some View {
@@ -217,10 +226,7 @@ nonisolated struct BookSyncState: Decodable {
     let books: [Book]
 
     /// The device as the player names it to the helper, so a place of its own reads as This Mac.
-    @MainActor static func read() async -> BookSyncState? {
-        guard ServerParts.shared.has("koreaderSync") else { return nil }
-        return try? await Helper.call("bookSyncState", ["device": Player.device])
-    }
+    @MainActor static func read() async throws -> BookSyncState { try await Helper.call("bookSyncState", ["device": Player.device]) }
 }
 
 /// The sync login: its user, and its server with a green dot while it answers, or what is wrong.
@@ -290,11 +296,13 @@ private struct BookPlaces: View {
 /// ratings; and the seasons a show's request starts with.
 struct DiscoverSettings: View {
     @State private var services: [StreamingService] = []
+    @State private var failure: String?
 
     var body: some View {
         let prefs = Preferences.shared.values
         Form {
             Section {
+                if services.isEmpty { NotLoaded("the services", because: failure) { await loadServices() } }
                 ForEach(services) { service in
                     Toggle(isOn: Binding { prefs.services.contains(service.id) } set: { _ in toggle(service) }) {
                         Label { Text(service.name) } icon: { ServiceLogo(service: service, size: 24) }
@@ -328,7 +336,7 @@ struct DiscoverSettings: View {
             }
         }
         .settingsPage()
-        .task { await loadServices() }
+        .task(id: Reach.shared.isOnline) { if services.isEmpty { await loadServices() } }
     }
 
     private func rating(_ name: String, _ site: String) -> some View {
@@ -343,15 +351,9 @@ struct DiscoverSettings: View {
         }
     }
 
-    /// The services Discover's Streaming Services lists: as Discover last read them, else from Explore's first page.
     private func loadServices() async {
-        if let read: Discovery = Remembered.value("browse"), let listed = read.services, !listed.isEmpty {
-            services = listed
-            return
-        }
-        var fields = ExploreChoice().fields
-        fields["page"] = 1
-        if let found: Explored = try? await Helper.call("explore", fields, timeout: 40) { services = found.services ?? [] }
+        failure = nil
+        do { services = try await StreamingService.all() } catch { if !Task.isCancelled { failure = error.localizedDescription } }
     }
 }
 

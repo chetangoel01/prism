@@ -151,6 +151,10 @@ SHOTS = {
     'b4-ready': ('setup:install', RUNNING + REST + ALLOW + [
         e('allow.radarr', 'done', listed='Radarr', pane='Removable Volumes'),
         e('ready', 'done', name='Studio', todo=TODO, progress=1)], ANSWERS, 'Removable Volumes', {}),
+    # 657: the server doesn't answer for a code, as the stand-in doesn't while this file is beside its state.
+    'b4-no-code': ('setup:install', RUNNING + REST + ALLOW + [
+        e('allow.radarr', 'done', listed='Radarr', pane='Removable Volumes'),
+        e('ready', 'done', name='Studio', todo=TODO, progress=1)], ANSWERS, 'Removable Volumes', {'stand-in-unreachable': ''}),
     'a1': ('setup:commands', [], None, '', {}),
     'a1-no-homebrew': ('setup:commands brew:missing', [], None, '', {}),
     'a2': ('setup:commands', TERMINAL, None, '', {}),
@@ -189,7 +193,8 @@ def shoot(name, shot, look):
             if os.environ.get('MEDIA_MANAGER_FRONT'):
                 subprocess.run(['/usr/bin/osascript', '-e', 'tell application "System Events" to set frontmost of '
                                 f'(first process whose unix id is {app.pid}) to true'], capture_output=True)
-            time.sleep(float(os.environ.get('MEDIA_MANAGER_WAIT', 5)))
+            # A server that doesn't answer takes the app about ten seconds to be sure of.
+            time.sleep(float(os.environ.get('MEDIA_MANAGER_WAIT', 16 if name == 'b4-no-code' else 5)))
             saved = True
             for kind, number in windows.items():
                 # The menu bar item is a part of the menu bar, taken by where it is.

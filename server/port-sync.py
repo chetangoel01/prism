@@ -51,24 +51,31 @@ def note(state, message):
     os.replace(temporary, STATE / 'vpn-change.json')
 
 
+dht_off = False     # port-sync turned DHT off and hasn't turned it back on.
+
+
 def restart_dht():
     """A port changed soon after qBittorrent starts can leave its DHT with no nodes until it restarts. Turning DHT off
     and on again starts it on the new port. Left alone when it's off."""
+    global dht_off
     time.sleep(5)
     if not json.loads(qbit('preferences')).get('dht'):
         return
+    dht_off = True
     qbit('setPreferences', {'dht': False})
-    for _ in range(5):
-        time.sleep(2)
-        try:
-            qbit('setPreferences', {'dht': True})
-            return
-        except subprocess.SubprocessError:
-            pass
-    log('DHT could not be turned back on.')
+    time.sleep(2)
+    dht_on()
+
+
+def dht_on():
+    global dht_off
+    qbit('setPreferences', {'dht': True})
+    dht_off = False
 
 
 def keep_port():
+    if dht_off:     # A round before couldn't: tried each round until qBittorrent takes it.
+        dht_on()
     port = forwarded_port()
     preferences = json.loads(qbit('preferences'))
     wanted = {'current_network_interface': 'tun0', **({'listen_port': port} if port else {})}

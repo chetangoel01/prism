@@ -215,6 +215,11 @@ struct RatingPills: View {
     var withAudience = true
     @Environment(\.openURL) private var openURL
 
+    /// The height of the small pills, for what stands in their place until they come.
+    static var room: some View {
+        Text(verbatim: "0").font(.caption.weight(.semibold)).padding(.vertical, 3).frame(minHeight: 24).hidden().accessibilityHidden(true)
+    }
+
     var body: some View {
         HStack(spacing: small ? 6 : 8) {
             if let imdb = ratings.imdb, let score = imdb.score {
@@ -254,7 +259,8 @@ struct RatingPills: View {
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, small ? 8 : 10)
-                .frame(height: small ? 24 : 30)
+                .padding(.vertical, 3)
+                .frame(minHeight: small ? 24 : 30)
                 .foregroundStyle(onPicture ? Color.white : Color.primary)
                 .background(onPicture ? Color.white.opacity(0.18) : Color.primary.opacity(0.07), in: .capsule)
                 .contentShape(.capsule)
@@ -288,6 +294,7 @@ struct PlainRatings: View {
                 mark(.letterboxd, score.formatted(.number.precision(.fractionLength(1))), out: "out of 5", letterboxd.url)
             }
         }
+        .readableOnPicture()
     }
 
     private func mark(_ kind: RatingSource.Kind, _ value: String, out: String, _ link: String, fresh: Bool = true) -> some View {
@@ -307,6 +314,13 @@ struct PlainRatings: View {
     }
 }
 
+/// The quiet words beside a book's scores. The Mac's are over a Backdrop.
+#if os(macOS)
+private let besideScores = Look.onBackdrop
+#else
+private let besideScores = HierarchicalShapeStyle.secondary
+#endif
+
 /// One site's line in Ratings & Reviews: its mark, name and counts, the score, and a tap to its reviews.
 struct RatingSourceRow: View {
     let source: RatingSource
@@ -316,6 +330,7 @@ struct RatingSourceRow: View {
     /// open them in the app.
     var action: (() -> Void)?
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Button { if let action { action() } else if let url = source.reviews ?? source.page { openURL(url) } } label: {
@@ -324,14 +339,18 @@ struct RatingSourceRow: View {
                            fresh: source.kind != .tomatoes || Int(source.score ?? "") ?? 100 >= 60)
                     .frame(width: 36)
                 VStack(alignment: .leading, spacing: 1) {
+                    // At the largest text sizes smaller, not in two halves: "Good-reads".
                     Text(source.name).font(.body.weight(.semibold))
-                    Text(source.detail).font(Self.detailFont).foregroundStyle(.secondary).lineLimit(1)
+                        .lineLimit(source.name.contains(" ") ? 2 : 1).minimumScaleFactor(0.5)
+                    // A second line for the last fact on a small phone, and all it takes at the largest text sizes.
+                    Facts(source.detail).font(Self.detailFont).foregroundStyle(besideScores).lineLimit(size.isAccessibilitySize ? nil : 2)
+                    // The largest text leaves the name no room beside it.
+                    if size.isAccessibilitySize { score }
                 }
+                .multilineTextAlignment(.leading)
+                .padding(.vertical, 6)
                 Spacer(minLength: 8)
-                if let score = source.score {
-                    Text("\(Text(score).font(.title3.bold()))\(Text(source.unit).font(.footnote.weight(.medium)).foregroundStyle(.secondary))")
-                        .monospacedDigit()
-                }
+                if !size.isAccessibilitySize { score }
                 Image(systemName: trailing).font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .contentShape(.rect)
@@ -342,6 +361,13 @@ struct RatingSourceRow: View {
         .accessibilityLabel([source.name, source.score.map { $0 + source.unit } ?? "", source.detail].filter { !$0.isEmpty }
             .joined(separator: ", "))
         .accessibilityHint("Opens the reviews")
+    }
+
+    @ViewBuilder private var score: some View {
+        if let score = source.score {
+            Text("\(Text(score).font(.title3.bold()))\(Text(source.unit).font(.footnote.weight(.medium)).foregroundStyle(besideScores))")
+                .monospacedDigit()
+        }
     }
 
     /// A Mac's footnote is 10 points.
@@ -397,9 +423,9 @@ struct PendingLines: View {
     }
 }
 
-/// Hardcover's and Goodreads' marks, ★ scores and how many rated the book, under its facts, either alone where only it
-/// has a score: a click on Hardcover's opens its reviews, on Goodreads' the reviews the server keeps, else its page in
-/// the browser.
+/// Hardcover's and Goodreads' marks, ★ scores and how many rated the book, under the facts of a featured book in Books'
+/// Discover (a book's own page has the Ratings & Reviews card), either alone where only it has a score: a click on
+/// Hardcover's opens its reviews, on Goodreads' the reviews the server keeps, else its page in the browser.
 struct BookRatingLine: View {
     let ratings: BookRatings
     var font = Font.system(size: 14, weight: .semibold)
@@ -432,10 +458,62 @@ struct BookRatingLine: View {
             RatingMark(kind: kind, size: 16)
             Image(systemName: "star.fill").imageScale(.small).foregroundStyle(Stars.color)
             Text(score, format: .number.precision(.fractionLength(1)))
-            Text("\(compactCount(votes)) ratings").fontWeight(.regular).foregroundStyle(.secondary)
+            Text("\(compactCount(votes)) ratings").fontWeight(.regular).foregroundStyle(besideScores)
         }
         .contentShape(.rect)
     }
+}
+
+/// Words cut to a few lines on every page that has an overview. Where some are left out, the last line fades into More; a
+/// click or a tap anywhere on them shows them all, and another folds them away.
+struct FoldedText: View {
+    let text: String
+    let lines: Int
+    /// More's colour, for the iPhone's plain pages. Over a picture it has the words' own.
+    private let tint: Color?
+    @State private var isOpen = false
+    /// How tall all of it is, and what is shown of it.
+    @State private var whole: CGFloat = 0
+    @State private var shown: CGFloat = 0
+
+    init(text: String, lines: Int, tint: Color? = nil) { (self.text, self.lines, self.tint) = (text, lines, tint) }
+
+    private var isCut: Bool { !isOpen && whole > shown + 1 }
+    private var more: some View { Text("More").fontWeight(.semibold).padding(.leading, 6) }
+
+    var body: some View {
+        Text(text)
+            .lineLimit(isOpen ? nil : lines)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
+            .background {
+                Text(text).fixedSize(horizontal: false, vertical: true).hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { whole = $0 }
+            }
+            // More's room at the end of the last line, and the words fading out before it.
+            .mask {
+                Rectangle().overlay(alignment: .bottomTrailing) {
+                    if isCut {
+                        more.hidden()
+                            .background(.black)
+                            .background(alignment: .leading) {
+                                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 40).offset(x: -40)
+                            }
+                            .blendMode(.destinationOut)
+                    }
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if isCut {
+                    Button(action: turn) { more.foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.foreground)) }
+                        .buttonStyle(.plain)
+                }
+            }
+            .contentShape(.rect)
+            .onTapGesture { if isCut || isOpen { turn() } }
+    }
+
+    private func turn() { withAnimation(.snappy(duration: 0.2)) { isOpen.toggle() } }
 }
 
 extension Text {
@@ -444,6 +522,48 @@ extension Text {
         var text = AttributedString(line)
         if let star = text.range(of: "★") { text[star].foregroundColor = Stars.color }
         self.init(text)
+    }
+}
+
+/// Facts on one line with a dot between each two: "2025 · 2 hr 14 min · PG-13". It breaks between facts rather than inside
+/// a short one, and a dot left at the end of a line isn't drawn.
+struct Facts: View {
+    private let facts: [String]
+    @Environment(\.multilineTextAlignment) private var alignment
+    @Environment(\.dynamicTypeSize) private var size
+
+    /// Each can hold several already joined by dots.
+    init(_ facts: [String]) { self.facts = facts.flatMap { $0.components(separatedBy: " · ") }.filter { !$0.isEmpty } }
+    init(_ line: String) { self.init([line]) }
+
+    var body: some View {
+        let dot = Text(verbatim: "\u{A0}· ").customAttribute(DotBetween())
+        facts.dropFirst().reduce(words(facts.first ?? "")) { Text("\($0)\(dot)\(words($1))") }
+            .textRenderer(NoDotAtTheEnd(isCentred: alignment == .center))
+            .accessibilityLabel(facts.joined(separator: ", "))     // Without the dots, and as they are spelled.
+    }
+
+    /// In one piece, unless it is long or the text very large, when it can need more than a line itself. Never broken at a
+    /// hyphen, which "PG-13" was, whatever its size.
+    private func words(_ fact: String) -> Text {
+        let fact = fact.replacing("-", with: "\u{2011}")
+        return Text(starred: fact.count > 24 || size.isAccessibilitySize ? fact : fact.replacing(" ", with: "\u{A0}"))
+    }
+}
+
+nonisolated private struct DotBetween: TextAttribute {}
+
+nonisolated private struct NoDotAtTheEnd: TextRenderer {
+    let isCentred: Bool
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            guard let last = line.last, last[DotBetween.self] != nil else { context.draw(line); continue }
+            var context = context
+            // The room of the dot that isn't there, half on each side.
+            if isCentred { context.translateBy(x: last.typographicBounds.width / 2, y: 0) }
+            for run in line.dropLast() { context.draw(run) }
+        }
     }
 }
 
@@ -614,7 +734,9 @@ private struct ReviewRow: View {
                 Text(isOpen ? review.text : folded)
                     .lineLimit(isOpen ? nil : 6)
                     .fixedSize(horizontal: false, vertical: true)
+                    #if !os(tvOS)
                     .textSelection(.enabled)
+                    #endif
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
                     .background {
                         Text(folded).fixedSize(horizontal: false, vertical: true).hidden()
@@ -671,7 +793,9 @@ extension Discovery {
             Notifier.shared.notice(read)     // Ready to Watch.
         } catch is CancellationError {
         } catch {
-            failure = error.localizedDescription
+            // The server went away: the page they are for waits for it under the offline screen.
+            if case Helper.Failure.noAnswer = error, (try? await Reach.shared.cameBack()) == true { return await load(for: reason) }
+            if !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 }
@@ -727,9 +851,9 @@ extension Discovery {
     /// Movies and shows asked for here since the app opened, as "movie 389", so their posters and rows show a clock
     /// before Seerr's lists catch up.
     private(set) var asked: Set<String> = []
-    /// Why the last one wasn't asked for.
-    var failure: String?
-    /// Counts the requests Seerr took, so a list of requests on show can read itself again.
+    /// The last one that wasn't asked for, and why.
+    var failure: QuickFailure?
+    /// Counts the requests Seerr took, so a page whose titles show where they stand can read itself again.
     private(set) var sent = 0
     @ObservationIgnored private var timer: Task<Void, Never>?
 
@@ -750,11 +874,16 @@ extension Discovery {
         waiting = nil
     }
 
-    /// A request Seerr took from a title's page: its poster and its row on a top list show the clock too, and lists of
-    /// requests read again.
+    /// A request Seerr took from a title's page: its poster and its row on a top list show the clock too.
     func requested(_ title: SearchResults.Title) {
         asked.insert(Self.key(title))
+        took()
+    }
+
+    /// Your Requests, and the seasons a show's page still offers, go by the list, so it is read again at once.
+    private func took() {
         sent += 1
+        Task { await RequestStore.shared.load() }
     }
 
     func isAsked(_ title: SearchResults.Title) -> Bool {
@@ -770,18 +899,23 @@ extension Discovery {
             do {
                 let reply: RequestOutcome = try await Helper.call("request", ["type": "movie", "id": title.id, "seasons": NSNull()],
                                                                   timeout: 60)
-                if ["unavailable", "failed"].contains(reply.outcome) {
-                    asked.remove(Self.key(title))
-                    failure = [reply.message, reply.detail].compactMap(\.self).joined(separator: " ")
+                if reply.wasSent {
+                    took()
                 } else {
-                    sent += 1
+                    asked.remove(Self.key(title))
+                    failure = QuickFailure(title: title.title, reason: reply.words)
                 }
             } catch {
                 asked.remove(Self.key(title))
-                failure = changeProblem(error)
+                failure = QuickFailure(title: title.title, reason: changeProblem(error))
             }
         }
     }
+}
+
+/// Something asked for with one tap that didn't go through: which one, as nothing else on a list says it, and why.
+struct QuickFailure: Equatable {
+    let title, reason: String
 }
 
 /// A book asked for from Books' Discover, as a movie is from its poster: it waits a few seconds first, so a tap by
@@ -804,10 +938,13 @@ extension Discovery {
     /// helper's own list does.
     private(set) var sending: Set<String> = []
     private(set) var taken: Set<String> = []
-    var failure: String?
-    /// Counts the Gets and the copies picked in Choose a Copy that Shelfmark took, so Your Requests and a book's page can
-    /// read themselves again.
+    /// The last book that didn't go through, and why.
+    var failure: QuickFailure?
+    /// Counts the Gets and the copies picked in Choose a Copy that Shelfmark took, and the failed books tried again or
+    /// taken off the list, so Your Requests and a book's page can read themselves again.
     private(set) var sent = 0
+    /// Failed books whose Try Again or Remove is on its way.
+    private(set) var changing: Set<String> = []
     @ObservationIgnored private var timer: Task<Void, Never>?
 
     func get(_ book: BookCard, _ format: BookFormat) {
@@ -832,6 +969,26 @@ extension Discovery {
     /// Shelfmark took a copy picked in Choose a Copy.
     func picked() { sent += 1 }
 
+    /// Has Shelfmark try a failed book's copy again.
+    func tryAgain(_ task: BookDownloads.Book) { change("bookRetry", task) }
+
+    /// Takes a failed book off the list.
+    func remove(_ task: BookDownloads.Book) { change("bookRemove", task) }
+
+    private func change(_ action: String, _ task: BookDownloads.Book) {
+        guard changing.insert(task.id).inserted else { return }
+        failure = nil
+        Task {
+            defer { changing.remove(task.id) }
+            do {
+                let _: Nothing = try await Helper.call(action, ["id": task.id], timeout: 60)
+                sent += 1
+            } catch {
+                failure = QuickFailure(title: task.title, reason: changeProblem(error))
+            }
+        }
+    }
+
     func isWaiting(_ book: BookCard, _ format: BookFormat) -> Bool { waiting == Get(book: book, format: format) }
     func isSending(_ book: BookCard, _ format: BookFormat) -> Bool { sending.contains(Get(book: book, format: format).key) }
     /// Shelfmark has it, or it is on its way there.
@@ -851,21 +1008,63 @@ extension Discovery {
                 taken.insert(get.key)
                 sent += 1
             } catch {
-                failure = changeProblem(error)
+                failure = QuickFailure(title: get.book.title, reason: changeProblem(error))
             }
         }
     }
 }
 
-/// "Requesting Clayface", or "Getting the ebook of Walden", with Undo while a one-tap request waits;
-/// then why it failed, if it did.
+/// A failed book on a list of downloads: a press says why it failed and offers Try Again and Remove, and so does its
+/// menu. One still on its way stays as it is, and so does one from a helper that can do neither.
+struct FailedBook: ViewModifier {
+    let task: BookDownloads.Book
+    /// Another copy arrived, and its row says so.
+    let inLibrary: Bool
+    @State private var gets = BookGets.shared
+    @State private var isAsking = false
+
+    init(task: BookDownloads.Book, inLibrary: Bool = false) { (self.task, self.inLibrary) = (task, inLibrary) }
+
+    func body(content: Content) -> some View {
+        if task.didntFinish, !inLibrary, let reason = task.reason {
+            Button { isAsking = true } label: { content }
+                .buttonStyle(Pressable())
+                .disabled(gets.changing.contains(task.id))
+                .contextMenu { choices }
+                .alert("“\(task.title)” Didn’t Download", isPresented: $isAsking) {
+                    choices
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(!reason.isEmpty ? reason : task.state == "cancelled" ? "It was cancelled." : "Shelfmark didn’t say why.")
+                }
+                .task {
+                    // tests/screens.py and tests/phone-screens.py: "failed:Twelfth" asks about the book whose title starts so.
+                    guard let word = Preview.word("failed"), task.title.hasPrefix(word) else { return }
+                    try? await Task.sleep(for: .seconds(2))
+                    isAsking = true
+                }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder private var choices: some View {
+        Button("Try Again", systemImage: "arrow.clockwise") { gets.tryAgain(task) }
+        Button("Remove", systemImage: "minus.circle", role: .destructive) { gets.remove(task) }
+    }
+}
+
+/// "Requesting Clayface", or "Getting the ebook of Walden", with Undo while a one-tap request waits; then, if it failed,
+/// which one and why. Nearly solid, as the posters under it and their names would show through its words.
 struct QuickRequestBar: View {
     @State private var requests = QuickRequests.shared
     @State private var gets = BookGets.shared
+    @Environment(\.colorScheme) private var scheme
 
     private var isEmpty: Bool { requests.waiting == nil && requests.failure == nil && gets.waiting == nil && gets.failure == nil }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)     // A capsule at one line's height.
         Group {
             if let waiting = gets.waiting {
                 line(Text("Getting the \(waiting.format.name.lowercased()) of **\(waiting.book.title)**")) { gets.undo() }
@@ -873,8 +1072,11 @@ struct QuickRequestBar: View {
                 line(Text("Requesting **\(waiting.title)**")) { requests.undo() }
             } else if let failure = gets.failure ?? requests.failure {
                 HStack(spacing: 12) {
-                    Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
-                    Text(failure).lineLimit(2)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(failure.title).fontWeight(.semibold).lineLimit(1)
+                        Text(failure.reason).lineLimit(3)
+                    }
                     Spacer(minLength: 4)
                     Button("OK") {
                         if gets.failure != nil { gets.failure = nil } else { requests.failure = nil }
@@ -884,16 +1086,18 @@ struct QuickRequestBar: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .tint(.primary)
         .padding(.horizontal, 16)
         .padding(.vertical, isEmpty ? 0 : 12)
         .frame(maxWidth: 460)
-        .glassEffect(.regular, in: .capsule)
+        .background(Color(white: scheme == .dark ? 0.13 : 1).opacity(0.88), in: shape)
+        .glassEffect(.regular, in: shape)
         .opacity(isEmpty ? 0 : 1)
         .padding()
-        .animation(.smooth, value: requests.waiting?.id)
-        .animation(.smooth, value: requests.failure)
-        .animation(.smooth, value: gets.waiting?.key)
-        .animation(.smooth, value: gets.failure)
+        .animation(Motion.layout, value: requests.waiting?.id)
+        .animation(Motion.layout, value: requests.failure)
+        .animation(Motion.layout, value: gets.waiting?.key)
+        .animation(Motion.layout, value: gets.failure)
     }
 
     private func line(_ text: Text, undo: @escaping () -> Void) -> some View {
@@ -907,6 +1111,171 @@ struct QuickRequestBar: View {
     }
 }
 
+/// A title being asked for, as its page on the Mac and the iPad and its sheet on the iPhone do it: what Seerr says of it,
+/// the seasons ticked, and one request at a time. A read or a request that failed can be tried again.
+@Observable final class Asking {
+    let title: SearchResults.Title
+    /// The one season the page was opened to ask for.
+    private let only: Int?
+    private(set) var details: TitleDetails?
+    /// Why the title couldn't be read. Nothing can be asked for until it is.
+    private(set) var unread: String?
+    private(set) var isReading = false
+    /// The seasons ticked. Others picked after a request that failed make a new one.
+    var seasons: Set<Int> {
+        didSet { if failed, seasons != oldValue { (failed, said) = (false, nil) } }
+    }
+    /// What Seerr said to the last request, or why it didn't get there.
+    private(set) var said: String?
+    private(set) var isSending = false
+    /// Seerr took a request since the page opened.
+    private(set) var sent = false
+    /// The last request didn't go through.
+    private(set) var failed = false
+    /// Everything there was to ask for has just been, which the next read confirms.
+    private var isDone = false
+    /// Seerr took a request, so the seasons left to ask for don't start ticked again.
+    private var isTaken = false
+
+    /// Opens with the request state and seasons the server read ahead, when Discover's answers brought them; `read` asks
+    /// for them again as the page opens.
+    init(_ title: SearchResults.Title, season: Int? = nil) {
+        let kept: TitleDetails? = Screens.shared.peek("title", ["type": title.type, "id": title.id])
+        self.title = title
+        self.only = season
+        self.details = kept
+        self.seasons = kept.map { Self.starting($0.requestable, season) } ?? []
+    }
+
+    private static func starting(_ requestable: Set<Int>, _ season: Int?) -> Set<Int> {
+        season.map { requestable.intersection([$0]) } ?? Preferences.startingSeasons(requestable)
+    }
+
+    var requestable: Set<Int> { details?.requestable ?? [] }
+    var canSend: Bool { details?.canRequest == true && !isDone && !isSending && (title.type == "movie" || !seasons.isEmpty) }
+
+    /// "Requested" or "In your library", once there is nothing to ask for.
+    var state: String? {
+        if isDone { return "Requested" }
+        guard let details, !details.canRequest else { return nil }
+        if sent { return "Requested" }     // The last seasons of a show that is partly in the library.
+        let note = SearchResults.Title.note(details.status ?? title.status)
+        return note.isEmpty ? nil : note
+    }
+
+    /// Under the button: why the title couldn't be read, what Seerr said, or why there is nothing to ask for.
+    var line: String { unread ?? said ?? (state == nil ? details?.message : nil) ?? "" }
+
+    /// The main button: what it asks for, or Try Again after a read or a request that failed.
+    var button: (name: String, symbol: String) {
+        if unread != nil || failed { return ("Try Again", "arrow.clockwise") }
+        guard title.type == "tv", let details else { return ("Request", "plus") }
+        return (seasonsName(seasons, of: Set(details.seasons.map(\.number))), "plus")
+    }
+    var canPress: Bool { unread == nil ? canSend : !isReading }
+    /// What the button was pressed for is on its way.
+    var isBusy: Bool { isSending || (unread != nil && isReading) }
+
+    func press() async { if unread == nil { await send() } else { await read() } }
+
+    func read() async {
+        isReading = true
+        defer { isReading = false }
+        do {
+            let found: TitleDetails = try await Helper.call("title", ["type": title.type, "id": title.id])
+            // Ticks made since the page opened stay, unless the seasons that can be asked for changed.
+            if details == nil || found.requestable != requestable { seasons = isTaken ? [] : Self.starting(found.requestable, only) }
+            (details, unread, isDone) = (found, nil, false)
+        } catch is CancellationError {
+        } catch {
+            if details == nil { unread = error.localizedDescription }
+        }
+    }
+
+    func send() async {
+        guard canSend else { return }
+        isSending = true
+        defer { isSending = false }
+        let words: String, took: Bool
+        do {
+            let reply: RequestOutcome = try await Helper.call("request", [
+                "type": title.type, "id": title.id,
+                "seasons": title.type == "tv" ? seasons.sorted() : NSNull()], timeout: 60)
+            (words, took) = (reply.words, reply.wasSent)
+        } catch {
+            (words, took) = (changeProblem(error), false)
+        }
+        if took {
+            isTaken = true
+            // Its row on a top list and its poster show Requested too, as after their +.
+            QuickRequests.shared.requested(title)
+            // With nothing left to ask for, the button changes together with the line under it. With seasons left, both
+            // wait for the read that says which.
+            if title.type == "movie" || seasons == requestable { (said, sent, isDone) = (words, true, true) }
+        }
+        let (could, before) = (details?.canRequest, requestable)
+        await read()
+        if took {
+            (said, sent, failed) = (words, true, false)
+        } else if details?.canRequest != could || requestable != before {
+            QuickRequests.shared.requested(title)     // It got there after all, and the button says so.
+            (said, failed) = (nil, false)
+        } else {
+            (said, failed) = (words, true)
+        }
+    }
+}
+
+extension ActiveRequest {
+    /// As Discover lists it, for its page. Nil for one the selector couldn't name, which has no TMDB number.
+    var listed: SearchResults.Title? {
+        tmdbId.map {
+            SearchResults.Title(id: $0, type: type, title: title, year: year, summary: "",
+                                status: status == "Partly in your library" ? 4 : 2, picture: picture)
+        }
+    }
+}
+
+extension RequestStore {
+    /// A show's request, while part of it is still to come.
+    func request(for show: Library.Show) -> ActiveRequest? {
+        active.first { $0.type == "tv" && (($0.tmdbId != nil && $0.tmdbId == show.tmdbId) || $0.tvdbId == show.tvdbId) }
+    }
+}
+
+extension Library.Show {
+    /// The show as Discover lists it, for its page to ask for more of it. Nil when Sonarr has no TMDB number for it.
+    var listed: SearchResults.Title? {
+        tmdbId.map {
+            SearchResults.Title(id: $0, type: "tv", title: title, year: year > 0 ? String(year) : "", summary: overview,
+                                status: 4, picture: picture, backdrop: backdrop)
+        }
+    }
+
+    /// Seasons that have aired, with nothing of them in the library, and that nobody has asked for.
+    @MainActor var seasonsToAskFor: [Int] {
+        let request = RequestStore.shared.request(for: self)
+        let asked = Set((request?.requests ?? []).filter { $0.status != "Declined" }.flatMap(\.seasons) + (request?.looking ?? []).compactMap(\.season))
+        return seasons.filter { $0.number > 0 && $0.owned == 0 && !asked.contains($0.number) }.map(\.number)
+    }
+}
+
+/// Beside the season on a show's page: asks for the seasons that aren't in the library, for the one on show when it is
+/// among them, or for the only one. Nothing when none is missing, and before the requests are read.
+struct MoreSeasonsButton: View {
+    let show: Library.Show
+    let season: Int
+    let ask: (SearchResults.Title, Int?) -> Void
+
+    var body: some View {
+        let missing = show.seasonsToAskFor
+        let one = missing.contains(season) ? season : missing.count == 1 ? missing.first : nil
+        if let title = show.listed, !missing.isEmpty, RequestStore.shared.list != nil {
+            Button(one.map { "Request Season \($0)" } ?? "Request More Seasons") { ask(title, one) }
+        }
+    }
+}
+
 /// What a show's Request button asks for: "Request Season 2", "Request All 4 Seasons", "Request 3 Seasons", or
 /// "Pick Seasons" when none is ticked.
 func seasonsName(_ ticked: Set<Int>, of all: Set<Int>) -> String {
@@ -916,6 +1285,36 @@ func seasonsName(_ ticked: Set<Int>, of all: Set<Int>) -> String {
     case all.count: "Request All \(ticked.count) Seasons"
     default: "Request \(ticked.count) Seasons"
     }
+}
+
+/// In Books' Discover on a server without a Hardcover token, which nearly all of the page comes from: what would fill it.
+struct NeedsHardcover: View {
+    // README's own address, which local/scan.sh allows.
+    private static let how = URL(string: "https://github.com/chetangoel01/prism/blob/main/README.md#optional-parts")!
+
+    /// Whether the server has none.
+    static var applies: Bool { !ServerParts.shared.has("hardcover") }
+
+    var body: some View {
+        Text("What other readers are adding, top lists and genres come from Hardcover. They show here once \(Helper.serverName) has a Hardcover token.")
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        Link("How to Add One", destination: Self.how)
+    }
+}
+
+/// "chi" as Chinese. Radarr's codes are three letters; an unknown one stays as it is.
+nonisolated func languageNames(_ codes: [String]) -> String {
+    codes.filter { $0 != "und" }
+        .map { Locale.current.localizedString(forLanguageCode: $0) ?? $0.uppercased() }
+        .joined(separator: ", ")
+}
+
+/// A file's subtitles, with the language the person reads them in first: it's the one they look for.
+func subtitleNames(_ codes: [String]) -> String {
+    let own = Preferences.languageName(Preferences.shared.values.subtitleLanguage)
+    let names = languageNames(codes).components(separatedBy: ", ")
+    return (names.filter { $0 == own } + names.filter { $0 != own }).joined(separator: ", ")
 }
 
 // MARK: Explore and top lists
@@ -978,6 +1377,17 @@ nonisolated struct ExploreChoice: Hashable {
     var fields: [String: Any] {
         ["type": type, "sort": order.rawValue, "genre": genreID ?? NSNull(), "decade": decade ?? NSNull(),
          "rating": rating ?? NSNull(), "service": service?.id ?? NSNull(), "language": language ?? NSNull()]
+    }
+}
+
+extension StreamingService {
+    /// The ones to pick from in Settings, which come with Explore's first page.
+    @MainActor static func all() async throws -> [StreamingService] {
+        var fields = ExploreChoice().fields
+        fields["page"] = 1
+        let found: Explored = try await Helper.call("explore", fields, timeout: 40)
+        guard let listed = found.services, !listed.isEmpty else { throw Helper.Failure.refused("Seerr didn’t list any.") }
+        return listed
     }
 }
 

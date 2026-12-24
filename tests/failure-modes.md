@@ -484,7 +484,9 @@ Downloads to watch without the server (written before their code, Dec 4)
 209. A downloaded copy has no picture on this Mac: Jellyfin copies HEVC as hev1, which Apple's player plays as sound
      only. (Downloads are H.264; checked by hand on a copied and a re-encoded film.)
 210. A downloaded title waits several seconds for the server before it plays while the server can't be reached, or
-     streams from the server although it is downloaded.
+     streams from the server although it is downloaded. (The Mac asks the server where the person got to only if it
+     answered the last ping, and for at most 3 seconds, twice that with a key and ssh; then it plays from the place
+     this Mac has.)
 211. The place watched in a download never reaches Jellyfin, or overwrites a later viewing on the TV, or marks a title
      watched that wasn't. (Sent with the time it was watched; kept only if nothing played it since; Jellyfin decides
      watched.) **E2E** (on the stand-in: watched while the server is away, sent when it is back)
@@ -563,8 +565,12 @@ Front door for the iPhone (written before its code, Dec 5)
      after five wrong tries, redeemed under a lock.) **E2E** (second use, wrong code, two redeems at once)
 246. The front door runs actions the helper doesn't, or rewrites a request into one the helper would refuse. (It pipes
      the request through unchanged; the helper's ACTIONS stays the only list.) **E2E**
-247. A paired phone makes more pairing codes, lists or removes phones. (Those actions are refused through the front
-     door.) **E2E**
+247. A paired phone makes more pairing codes, or lists or removes phones with the actions from before Connect. (A
+     phone's key is refused `pairingCode`, `phones`, `unpair` and `rename`. Since Connect any connected device, a phone
+     too, lists and removes devices and answers one asking to connect, a Mac included, with `devices`, `removeDevice`,
+     `allow` and `deny`: the owner's Tailscale login is what every request needs first.) **E2E** (`tests/frontdoor.py`:
+     the four refusals, and a phone's key listing, allowing and denying on the real helper; a phone removing a Mac is
+     in `tests/onboarding.py`, on the stand-in)
 248. A stream address handed to the phone points at 127.0.0.1, because the helper sees no ssh connection under the front
      door. (The front door tells the helper the server's Tailscale address.) **E2E** (one play of a movie not started,
      reset after)
@@ -629,8 +635,8 @@ marked **E2E**)
 271. Removing a download leaves its files, or removes another.
 272. Downloads go to iCloud backups, gigabytes at a time. (Their folder is left out of backups.)
 273. A download's poster is blank without the server. (It is kept as a picture beside the file.) **E2E** (by picture)
-274. A folder from a download the app was closed in the middle of finishing stays forever. (Folders the index doesn't
-     know are removed at launch.) **E2E**
+274. A folder from a download the app was closed in the middle of finishing stays forever. (What the app names as
+     unfinished and nothing waits for is removed at launch; see 643.) **E2E**
 275. The phone's key reaches a log or the page. (It goes in the request's Authorization header, never its address; the
      front door logs only the path and status.)
 
@@ -760,11 +766,11 @@ Automatic quality following the link through a movie (found on a Mac on a slow l
      though the stream has half a minute or more fetched to ride it out: on a Mac on a slow link, a 7 Mbps dip 97
      seconds in did. Or one burst on the link steps a stream up to the original, and the original's first megabytes,
      slow while Jellyfin starts it, step it straight back down: the same Mac did that 95 seconds in, restarting the
-     picture twice in four seconds. (A step up needs two readings in a row, half a minute apart, to show a stream at
-     least half again better, or the original with room to spare. It comes at most once a minute. A step down comes only
-     when the link falls below the stream's own bitrate with less than 30 seconds fetched ahead, so a new stream, which
-     asks for 70% of the reading, can't be stepped straight back down. Checked on that Mac: in four minutes of a 19 Mbps
-     movie, it stepped down once, 4 seconds in.)
+     picture twice in four seconds. (A step up needs two readings in a row to show a stream at least half again better,
+     or the original with room to spare, and comes 10 seconds after a change at the soonest: see 678. A step down comes
+     only when the link falls below the stream's own bitrate with less than 30 seconds fetched ahead, so a new stream,
+     which asks for 70% of the reading, can't be stepped straight back down. Checked on that Mac: in four minutes of a 19
+     Mbps movie, it stepped down once, 4 seconds in.)
 312. A step up waits for an average taken since the stream began. After half an hour at a slow speed, that average takes
      about as long again to show the faster link. (Apple's reading isn't an even average: on the stand-in, the link was
      slowed to 4 Mbps for half a minute and then freed to 40, and the reading went from 3 to 26 Mbps within a minute. A
@@ -891,11 +897,11 @@ Offline (Dec 7, written before its code; `tests/offline.py` covers the ones mark
 363. Offline, the screens show posters that can't play, and a tap ends in an error. (Offline, Home, Movies, TV Shows and
      Books show only what is downloaded, a show when any of its episodes is; with nothing downloaded, Nothing Downloaded
      says how to download.) **E2E** (pictures)
-364. Offline, a title's page offers Delete, Download or a server action that can only fail. (Hidden while offline;
-     Remove Download, which is the device's own, stays.) **E2E** (pictures)
-365. Offline, a show's page lists episodes that aren't on the device, or its Play button streams the next one. (Only
-     downloaded episodes and their seasons; Play takes the next downloaded one.) **E2E** (pictures)
-366. Offline, alerts pop up for reads nobody asked for ("Couldn't Do That", "Download Stopped", "Not Done"). (Reads fail
+364. Offline, a title's page offers Delete, Download or a server action that can only fail. (It is under the Offline
+     screen, which offers only what the device can do by itself.) **E2E** (pictures)
+365. Offline, a show's page lists episodes that aren't on the device, or its Play button streams the next one. (The
+     Offline screen's own page for a show has only the downloaded ones.) **E2E** (pictures)
+366. Offline, alerts pop up for reads nobody asked for ("Couldn't Do That", "Download Stopped"). (Reads fail
      quietly; a download cut off waits instead of failing.) **E2E** (pictures)
 367. A download to the device cut off by the server going away is lost to History with "didn't download", and has to be
      asked for again. (Out of reach, it says "Waiting for" and the server's name, even while iOS or ssh still holds its
@@ -906,8 +912,9 @@ Offline (Dec 7, written before its code; `tests/offline.py` covers the ones mark
      only when the ping after it goes unanswered; otherwise it fails as before.)
 370. Offline is loud: red, an alert, a banner over the content. (One quiet line, icloud.slash in secondary, with Try
      Again; the Mac's capsule and the iPad's server button still say Offline, in gray, and nothing needs attention.)
-371. Discover offline spins, or shows an error. (It says it needs the server.) **E2E** (pictures)
-372. Back online, the screens go on showing only downloads. (They follow Reach, and everything is read again.)
+371. Discover offline spins, or shows an error. (It is under the Offline screen, and what it was still reading comes
+     once the server is back.) **E2E** (pictures)
+372. Back online, the screens go on showing only downloads. (The Offline screen goes, and everything is read again.)
 
 Offline books (Dec 7, written with their code; the live check of that day is in README.md's Offline section)
 373. A downloaded audiobook doesn't play, or loses its chapters: the whole book in one MP4 piece, which Apple's player
@@ -1506,7 +1513,9 @@ of macOS's Files & Folders questions.
      **E2E (VM)** (setup.log checked)
 582. Root runs a file that the person, or any program running as them, changed after the app copied it. (Root copies
      as-root.sh, install-vpn.sh and vpn.py into a folder only root can change and runs them only once each matches the
-     hash the app was built with; a list that doesn't name all three, or a mismatch, runs nothing and stops setup.)
+     hash the app was built with; a list that doesn't name all three, or a mismatch, runs nothing and stops setup. Not
+     handled: Homebrew. The Tailscale part runs the person's `brew services start tailscale` and `tailscale` as root,
+     and the service runs from `/opt/homebrew`, which the person can change.)
      **E2E (VM)** (as-root.sh changed: nothing ran as root)
 583. Root's folder is made in the person's own temporary folder, which `do shell script` passes on as TMPDIR, so they
      could swap the folder between the check and the run. (mktemp makes it in /tmp, where nobody else can rename it.)
@@ -1662,6 +1671,341 @@ Setup's run, from the QA2 tap-through (Dec 11).
      connection, or a utun macOS now gives another program. (Found by the setup test's restart on December 12: its
      packets left on en0. qBittorrent's LaunchAgent starts it only once `/var/run/wireguard` is there, which
      wireguard-go makes when the daemon starts the tunnel, after its first check has set the saved bind to nowhere;
-     macOS empties `/var/run` at each boot. Another WireGuard program that makes that folder first would start it
+     the daemon starts no tunnel until that has worked, and tries again every 30 seconds; macOS empties `/var/run`
+     at each boot. Another WireGuard program that makes that folder first would start it
      early, back to the daemon's next check.) **E2E (VM)** (the LaunchAgent loaded before the daemon, with the daemon
      stopped and the folder gone, waits, and sends nothing outside the tunnel; and the setup test's restart)
+
+Downloads that go on from where they were cut off (Dec 12, 2026; `tests/resume.py` checks the front door on its own,
+`tests/offline.py mac` and `tests/phone-downloads.py` the apps through the stand-in)
+632. A download cut off part way (the network dropped, the app was closed or quit, the front door restarted) starts
+     again from nothing. (The front door keeps what it makes in saves/ and answers `Range: bytes=N-` with the ETag it
+     gave in If-Range with a 206 from there; the Mac keeps the part and its tag, the phone iOS's resume data.) **E2E**
+     (the front door stopped part way, on the Mac and the iPhone; the Mac app quit; the iPhone app closed)
+633. A download cut off is kept as if whole. (Apple's downloads take a connection closed between two whole chunks as
+     the end of the file: each chunk's closing CRLF goes out with the next, so a cut lands inside a chunk, which they
+     take as cut off.) **E2E** (`tests/resume.py`, a front door killed mid-way)
+634. A download made again after its making died is joined onto bytes from another making. (The spooler started again
+     compares what it makes with what is kept, byte for byte; at a difference the tag changes, and a device asking with
+     the old one gets the whole file again, a 200.) **E2E** (`tests/resume.py`)
+635. Downloads kept on the server fill its disk. (One goes when its device says it's done with it (DELETE) or starts
+     another, or after 48 hours nobody asked for it; whole ones nobody is reading go while less than 50 GB is free.
+     The room is checked each gigabyte a download writes, so it can go about a gigabyte under for each device
+     downloading, and a download under a gigabyte is never checked.)
+     **E2E** for DELETE and another title (`tests/resume.py`); the 48 hours and the room are not tested.
+
+Track numbers with a file beside the movie (found when a 1440p download sent nothing for a minute, Dec 12)
+636. ffmpeg is given Jellyfin's track numbers, which count a subtitle file beside the movie first. A smaller copy then
+     reads two sound tracks and no picture, and sends nothing until it has read the whole file, so the app gives up
+     after a minute and says the server is not answering; an away stream gets no picture. (The helper maps each track by
+     its place among the file's own, `file_track`, as a download's subtitle numbers already did.) tests/away.py checks
+     the away stream's numbers. A smaller copy was checked on the server against a 4K HDR10 movie with a subtitle file
+     beside it: its first bytes came in a second, HEVC 2560x1384 with the main sound, Dec 12.
+
+Downloads in Finder over a cable (iPhone and iPad, Dec 18)
+637. A download shown in Finder takes its room twice: a copy, or a file left behind once the download is removed in the
+     app or its file is replaced by packing its subtitles. (Each is a hard link to the download's own file; Remove,
+     packing and each opening of the app bring the folder in line, and an old link goes.) **E2E** for the link
+     (`tests/phone-downloads.py`); replaced and removed in `tests/finder-files.swift`.
+638. A download deleted in Finder is put back the next time the app opens, so its room never comes back; or one the
+     person only renamed is taken off the phone. (What was put there is kept, with each file's number on disk: gone
+     from the folder, its download is removed as Remove does, except one playing; renamed, it keeps its new name.)
+     **E2E** for deleting (`tests/phone-downloads.py`); renaming in `tests/finder-files.swift`.
+639. The app's own files (its index, half-finished downloads, ebooks) show in Finder, or a file the person drops in is
+     changed or removed. (Only the Documents folder shows, which holds the links alone; a file there the app didn't
+     put there is left as it is.) **E2E** (`tests/phone-downloads.py`, `tests/finder-files.swift`)
+
+Downloads in the device's backups (iPhone and iPad, Dec 18)
+640. Downloads go into the iPhone's iCloud or computer backup, many gigabytes the server can send again: a file written
+     anew (packing writes one) without the mark, or a download's file shown in Finder from Documents, which is backed
+     up. (The Downloaded folder, each download, each of its files and each kept ebook's folder are marked
+     isExcludedFromBackup each time the app opens and as each comes; a file in Finder is the download's own, mark and
+     all.) **E2E** (`tests/phone-downloads.py` reads the mark on every file; `tests/finder-files.swift`)
+641. A download is taken for deleted in Finder when it wasn't: the record of what Finder shows is lost, or a move to a
+     new device gives every file a new number and leaves copies where the links were, or another file gets the number
+     a download's file had. (One is said to be deleted only when nothing in the folder is its file, was its file (same
+     number and the size it had) or has its name; a copy of the same size where its link was is linked again; a file of
+     the person's own in its place is left, and the download shown under another name.) `tests/finder-files.swift`
+
+The list of downloads (Dec 18, from a review of 9d442fd)
+642. The list of downloads is there and can't be read (a later build kept it another way, it was cut short, or the phone
+     hasn't been unlocked since it started), so the app takes it for empty, deletes every download as a folder nothing
+     knows, and keeps an empty list over it. (A list that can't be read is left as it is, with everything in the
+     folder: nothing is kept over it, nothing downloads or finishes, and the app says so once each time it runs and
+     when a download is asked for. The phone reads it again each time it opens.) **E2E** (`tests/offline.py mac`, `tests/phone-downloads.py`; the phone reading it again once it
+     can is not checked)
+643. A finished download the list lost (the app quit between moving it into place and keeping the list) is deleted at
+     the next launch as a folder nothing knows. (Only what the app names as unfinished goes at launch, and only when
+     nothing waits for it: a Mac's partial- folders, a phone's resume- files and arrived- folders without their note.
+     A folder the list doesn't name stays.) **E2E** (the same)
+644. The folder Finder shows can't be listed when the app opens, so no download's file is found in it, and each one
+     whose name isn't there is taken for deleted in Finder and comes off the phone. (A folder that can't be listed is
+     left as it is, with the record: nothing is linked, removed or taken for deleted.) `tests/finder-files.swift`
+
+Connect and the ping on a Mac (Dec 18, from the same review)
+645. A Mac that connected with Connect loses its key (its Keychain item is gone, or never saved) and, having reached
+     the server before, opens offline for ever: Connect showed only on a Mac that had never reached a server, and a Mac
+     has no Disconnect. A new Mac with no network never shows Connect either, as its first ping is never sent. (A Mac
+     with no key and no helper to run shows Connect at once: nothing could answer it.) Not checked by a script: the
+     stand-in always gives the app a helper to run.
+646. A download waiting for the server on a Mac with no window on show never goes on: the ping that finds the server
+     back was only sent with a window on show, or when the network changed. (While a download waits, the ping goes
+     every 15 seconds, window or not.) Checked once by printing each turn of the loop with the window off the screen;
+     no script, as a Mac whose network changes often pings anyway.
+
+Device lists, Allow and addresses (Dec 18, from the same review)
+647. phones.json or joining.json is there and can't be read (cut short, or not JSON), so the helper takes it for empty
+     and, at the next pairing try or request to connect, saves an empty one over every device's key. (Only a file that
+     isn't there yet is empty; one that can't be read is left as it is, and the request refused.) **E2E**
+     (`tests/frontdoor.py`)
+648. A device asking to connect is allowed from a locked phone or Mac by whoever picks it up: Allow on the notification
+     ran without unlocking. (Allow needs the device unlocked; Don't Allow doesn't.) To check by hand on a locked device.
+649. A pairing link or a typed address names a host that only starts like a tailnet address (100.64.0.1.example.com),
+     and the phone takes it for one and sends plain http, with the pairing code, outside the tailnet. (A tailnet
+     address is four numbers and nothing else.) Checked once by running the function on a list of hosts, before and
+     after.
+650. A download arrived on the phone with the app closed, and at the next launch its note can't be read (a later build
+     kept it another way), so the whole download is deleted as one that never finished. (Only an arrived- folder with
+     no note never finished; one whose note is there stays as it is. The note is written whole or not at all. Nothing
+     shows the download, and it takes its room, until a build reads the note.) **E2E** (`tests/phone-downloads.py`)
+
+The rest of the review of 9d442fd (Dec 19, 2026)
+651. A download watched or listened to out of reach is removed (Remove Watched set to Right Away, Remove Download,
+     Remove All) before the server has had where the person got to, and the place goes with it: the one send fails and
+     nothing is left to send. (A download removed with a place the server hasn't had is kept without its file, in
+     `owed.json` on the Mac and in the index on the phone, and its place goes with the others whenever the server
+     answers again; it leaves once the server has answered for it.) **E2E** (`tests/offline.py mac`,
+     `tests/phone-downloads.py`)
+652. An ebook's files are kept and its contents (`contents.json`) can't be written after them, as when they took the
+     last room: the book shows as downloaded and never opens, online or off, until it is removed. (The contents are
+     written with the files, to one side, and the folder moved into place once: it is there whole or not at all.) By
+     reading: the failure sits between two writes that are now one.
+653. A device disconnects, or is removed, and connects to another server: the screens open on the first server's
+     library, and offline a show's page keeps the first server's episodes for good. (The replies kept on the device go
+     when its key goes. The phone sends the places it holds first, while its key still works. Downloads stay, and a
+     place the next server has no title for is dropped. Not handled: an audiobook downloaded from the first server
+     starts from the beginning under the second, as one removed from Audiobookshelf does, 381.) **E2E** for the Mac
+     (`tests/onboarding.py`: the kept replies are gone once it is removed); the phone by reading.
+654. A Mac with ssh and a key sends a change twice: the front door took it, its reply was lost or late (a 504 too), and
+     the same request goes over ssh. (Left as it is. The helper refuses the repeat: 12, 63, a book already on its way,
+     a delete whose plan changed, a device already removed, a country already set. So the app can say a change was
+     refused that went through, and a restart that had finished runs once more.) Not checked by a script: under the
+     stand-in the app never has ssh of its own (`Helper.hasSSH`).
+655. Connect finds one server and it isn't the one wanted (one shared into the tailnet, or the person's own answers
+     only by address): nothing on the screen takes an address. And a server too old to connect, then updated, keeps
+     its warning and a Connect that can't be pressed until Prism is opened again. (Enter Address… is on the server's
+     row whenever a server is found, in the Choose menu when several are; and each look at the chosen server keeps
+     what it says now.) **E2E** for the button (`tests/screens.py connect`); the second by reading.
+656. Connect is pressed and, before the server answers, another server becomes the chosen one (picked in Choose, or
+     the first didn't answer a look): the sheet asks the second about a request it never had, and Cancel goes there
+     too. (The request keeps the server it went to, and the sheet asks that one.) By reading: the gap is under a
+     second.
+657. Setup's Done screen shows a pairing code that has run out or been used, because a new one couldn't be had: it
+     looks like a good one and the phone that scans it is refused. The first one failing leaves only a spinner. (A
+     code due to be replaced goes whether or not another comes, and what the server said shows under the spinner; it
+     asks again every 5 seconds. Not handled: a code made on another Mac replaces this one unseen.) **E2E**
+     (`tests/setup-screens.py no-code`)
+658. On Linux, qBittorrent's DHT stays off for good: port-sync turned it off for a new port and qBittorrent didn't
+     take it back on in the ten seconds port-sync tried (restarting, or crashed). Later rounds find the port right
+     and do nothing, and the next new port finds DHT off and leaves it. Magnets with no tracker stall. (port-sync
+     remembers it turned DHT off and turns it on at the start of each round until qBittorrent takes it. Not handled:
+     port-sync itself stopped in the two seconds between off and on.) By reading.
+659. settings.json is there and isn't JSON (a stray comma in a part added by hand, or a write cut short), and setup,
+     run as every request then says to, takes it for none: new keys for Radarr, Sonarr and Prowlarr that Seerr, Bazarr
+     and Prowlarr's own entries don't have, and the file written over without what was added. (One that is there and
+     can't be read stops setup and is left as it is. setup's files, this one, setup.json and the LaunchAgents among
+     them, are written to one side and moved into place, so a run cut off leaves the one from before.) **E2E** for the
+     stop (`tests/native.py`)
+660. On Linux, the media folder's path has an apostrophe (`/media/sam/Sam's Drive`), which ends the quote in `.env`
+     early: setup makes the folders, then stops at Starting the services with Docker's words. (Setup says so at the
+     question and asks again.) By reading; to check by hand in the Docker VM.
+661. A device asks the front door for many things at once, or holds connections open, and its threads and helpers
+     have no limit. (Left without one: every request needs the owner's Tailscale login before a helper starts, so
+     only the owner's own devices can. Calls over ssh go eight at a time, the ping is answered without the helper, a
+     connection that sends nothing is dropped after two minutes, and an unknown `/join` ID is answered at once.)
+662. A download going on while its file is still being made is answered with `Content-Range: bytes N-*/*`, and one
+     asked for from exactly its end with `bytes N-(N-1)/N` and no bytes; HTTP allows neither. (Left as they are: the
+     end of a file still being made isn't known, and the Mac takes a 206 only when the header starts `bytes N-`.
+     Asked from its end, a Mac that has every byte but missed the last chunk finishes with nothing more sent, where a
+     200 would send it all again. Only Prism's apps ask.) **E2E** for the answer from the end (`tests/resume.py`)
+663. Homebrew upgrades Python while the front door and its kept helper run: the old version's files are deleted, each
+     forked copy can't load `encodings.idna` on its first web request, and every call that reaches a service (Discover
+     search, a title's page) gets "A service on the server did not answer". The front door can't start the helper anew
+     either, as its `sys.executable` is gone. (The kept helper also watches a file of its Python and ends at the next
+     call once it's gone; the front door checks every minute and ends itself, for launchd to start it on the new one.)
+     **E2E** (`tests/kept-helper.py`)
+
+What to watch next and what can play (Dec 23, 2026, from a review of 809d4a4)
+664. A movie that has just finished downloading offers Play and Download, and both are refused: Jellyfin hasn't added it,
+     and by itself can take half an hour to look. (The helper has Jellyfin look as soon as Radarr or Sonarr has other
+     files, again every two minutes while a new movie isn't there, and says which movies are `ready`; the apps say
+     Getting Ready in place of Play. After an hour it no longer calls it new.) **E2E** (`tests/watching.py`)
+665. The same for a better copy that replaced one: Jellyfin still has the old file, which is gone. (Ready only once
+     Jellyfin has the new file's name.) **E2E** (`tests/watching.py`)
+666. Continue Watching puts a movie from last month before the show watched last night, and what nobody means to finish
+     stays there for good. (Ordered by when each was last played; Mark as Watched and Remove from Continue Watching in a
+     card's menu, kept on the server for every device, until it is played again.) **E2E** for the helper
+     (`tests/watching.py`)
+667. Radarr, Sonarr or Jellyfin stops, and the iPhone and iPad lose the whole library, or every movie its place. (Its part
+     of the library stays as last read, and `errors` names it.) **E2E** (`tests/watching.py`)
+668. A book's download fails and nothing says why, or can be done about it. (Shelfmark's own words, Try Again and Remove.
+     Words with a path or an address in them are left out.) **E2E** for the helper (`tests/book-discover.py`)
+669. A request that didn't go through leaves nothing but Close, or a second press asks twice. (Try Again under the
+     reason; what Seerr took is read again before anything more can be asked for.) By reading.
+670. A title in the library opens the page to ask for it, with nothing to play; or a show with some of its seasons has no
+     way to ask for the rest. (Every list opens the library's own page, and a show's page has Request More Seasons.) By
+     reading; `tests/screens.py`'s show-page-seasons and `tests/phone-screens.py`'s search-owned.
+671. A second search while the first is still running is ignored, or the first one's answer lands on the second's words.
+     (The newest search wins, in every search field.) By reading.
+
+The page someone is on (Dec 23, 2026, from the same review)
+672. A connection that drops for a second or two (Wi-Fi to cellular, a Mac just woken) puts the app Offline, and the page,
+     the sheet and the search that were open are gone. (Away only once nothing has answered for four seconds.) **E2E**
+     (`tests/offline.py`, stays-short-drop)
+673. The server is away for a while, and the app comes back on the tab's first page, scrolled to its top. (The tabs stay
+     as they were under the Offline screen.) **E2E** (`tests/offline.py`, stays-after)
+674. A page opened as the connection dropped shows an error, or spins for good, once the server is back. (A read is asked
+     for again after a short drop; after a long one, what a page on show was waiting for is.) By reading.
+675. The same makes a request twice: a call that changes something reached the server, and only its answer was lost. (Only
+     reads are asked for again.) By reading: `Helper.reads`.
+676. Pages under the Offline screen still answer the keyboard: ⌘[, ⌘R or a menu command changes a page nobody sees. (The
+     Mac's go through the Store, which knows it is away; the iPad's are off while it is.) By reading.
+
+Automatic quality on the iPhone and iPad (Dec 23, 2026, from the same review)
+677. The link gets worse a second time and the movie keeps stopping to load, or a movie that started low stays low, as an
+     iPhone or iPad changed its stream once a play. (One rule on every device, for as long as the movie plays:
+     Sources/AutomaticQuality.swift.) `tests/automatic-quality.swift`
+678. On a link that comes and goes, as on a train, the picture restarts over and over. (At most every 10 seconds, and each
+     step down makes the next step up wait twice as long, up to five minutes.) `tests/automatic-quality.swift`
+679. A change of stream, which can now come at any time, takes away the subtitles picked in a movie, or turns
+     picture-based ones that were turned off back on. (Those picked in a title are shown again on each new stream, by
+     name, else by language.) By reading.
+680. A paused movie starts playing by itself, as each new stream starts by playing. (Automatic leaves a paused one alone.)
+     By reading.
+
+What the review of these found (Dec 23, 2026)
+681. A notification tapped away from home works on the tabs under the Offline screen: on the iPhone the sheet to ask for a
+     movie that is already here comes up over it, or a page is opened that nobody sees. (It waits for the server, a minute
+     at most.) By reading: `Store.follow`.
+682. A tapped "needs attention" opens Downloads on the iPad without the download's page, as its sheet can't come up from a
+     tab that isn't on show yet. (The page takes it once it has come on show.) By hand, in the simulator.
+683. A Mac with only its menu bar item stays Offline after the server restarted, and no notification comes, as nothing asks
+     whether it is back while no window is open. (Every half a minute.) By reading: `Store.keepRefreshing`.
+684. The iPhone's check in the background does nothing, as the app was last open out of reach, where no call is sent. (It
+     asks first whether the server is there.) By reading: `Notifier.check`.
+685. A choice made, or a place left, in the seconds a connection drops never reaches the server, as the app never went
+     Offline and so never came back. (Both go up again after a short drop too.) By reading: `Reach.doubt`.
+686. The network goes just as a late reply comes, and the app stays on its tabs, where every call fails, with no Offline
+     screen. (A call that fails with no network starts the four seconds again.) By reading: `Reach.check`.
+687. A movie paused while Automatic waits for its new stream starts playing again. (It stays paused.) By reading:
+     `Player.switchOnce`.
+
+The small ones of the same review (Dec 23, 2026)
+688. One title that the app can't read, as an app and a server of different ages can disagree about one, empties the whole
+     library and the app says the server isn't answering. (It is left out and the rest shows; a list with nothing left, or a
+     reply the app can't read at all, says that both need updating.) `tests/screens.py` movies-odd, movies-apart
+689. The question before something is deleted leaves out a part the app couldn't read. (That reply is read whole or not at
+     all.) By reading: `Helper.decode`.
+690. The iPad's window is made narrow, or wide again, and the page that was open is gone, or its tab. (`Places` keeps both for
+     the layout that takes over.) `tests/phone-screens.py`, with the words narrow: and wide:
+691. Setup makes a second password, as the one it saved before Prism had its name is in the Keychain as Media Manager's.
+     (Both names are looked under.) By reading: `in_keychain`, and `Setup.password` in the app.
+692. A movie marked as unwatched, to watch again, is taken off the device by Remove Watched. (Marking it so clears when it was
+     watched.) By reading: `Downloaded.unwatched`.
+693. Top Rated opens with a new release that only its first fans have rated, or a small genre's list comes up nearly empty.
+     `tests/explore.py`
+694. Discover, Home or Books on the Mac catches for 50 ms as its big picture leaves the tabs, going down and coming back:
+     one flag draws the window again, with every tab it keeps. (`PictureUnderToolbar` and `ToolbarOverPictures` keep it to
+     themselves.) `tests/motion.py`
+695. A swipe into the next chapter leaves a strip between the two pages, where the new one already stands still while its
+     picture slides in over it. (It starts at the old page's edge, over paper.) By hand: a recording of the iPhone's
+     simulator, frame by frame.
+696. The answer to Request moves the title, the scores and the overview up a line at once, while they are being read. (They
+     move over 0.3 s.) By hand, on the iPad and the Mac.
+697. The front door's log says that something went wrong but not when, and a phone that hangs up fills it with a page of
+     Python for each time. (Every line has its time, and a hang-up is one line.) `tests/frontdoor.py`
+698. A movie that refuses to play leaves nothing behind that says why. (`play-times.log` keeps the words the app was given.)
+     `tests/play-start.py`
+699. The iPad's tabs down the side, in dark: the one on show is a white bar with white words on it. (It is grey there.)
+     `tests/phone-screens.py`, sidebar
+700. Choose a Copy at the largest text sizes cuts off what tells the copies apart: the end of each name, and its size and
+     seeders. (Nothing is cut there, and the line of facts never is.) `tests/phone-screens.py`, request-copies
+701. The library's one show can't be read, and takes the movies with it: nothing in the library shows. (A list that only
+     ever held the one is left empty. One that loses all it had, or a reply left with nothing, still says that both need
+     updating.) `tests/screens.py` movies-alone
+702. The app can't read the downloads, and the server is said not to be answering, on its button and on every page. (It
+     answered.) By reading: `ServerState`.
+703. A download marked as unwatched, here or elsewhere, to watch again, still goes when Remove Watched comes to it. (A reply
+     that has it as unwatched clears its mark, and one that comes within two minutes of marking it here and has it as watched
+     is from before that.) By reading: `Downloaded.follow`.
+704. A limit or the number at once is changed and the page left while another change is on its way, and it is lost, or
+     the first change's answer puts the old number back. (They go one after another, also once the page has gone.) By
+     hand, on the iPhone: Settings, the server, At Once, then Download Limit and Back at once.
+705. A filter hides what a search in the iPhone's library is for, and the page says only that there are no results. (It says
+     which filter, with Show All Movies.) By hand.
+706. The iPhone's Settings goes back to its first page as the offline screen comes or goes. (The sheet hangs around the
+     stack, not inside it.) By hand: open a page of Settings, stop the stand-in, start it again.
+707. The iPad's tabs down the side say nothing of a download that needs the person: a badge there is words at the end of the
+     row, and the tab bar's is a space. (It is how many.) `tests/phone-screens.py`, sidebar
+708. A show opened from the Mac's offline page has no Back button. (The offline page hid its own for good, and with it that
+     of the page over it.) `tests/offline.py`, a show's page
+709. A movie that was copied into the folder by hand plays in Jellyfin and is nowhere in the apps, as Radarr never looks
+     for one it wasn't asked for. (The helper adds it, as it is, with no search.) `tests/watching.py`
+710. In light, the first heading under a page's picture on an iPad held sideways is black on the picture's dark foot. (The
+     shade turns into the page before it. It was as large as the picture, which is larger than its place.)
+     `tests/phone-screens.py`, show and movie, landscape and light
+711. The server can't be reached or read, and the iPhone's Movies says that Radarr isn't answering. (It says that it
+     couldn't load, and why.) `tests/phone-screens.py` movies with `MEDIA_MANAGER_FIXTURE=apart`
+712. A folder holds a movie that was copied there by hand and a second one, which Jellyfin hasn't listed or shows as a
+     version of the first ("Title - Another"), or a show's folder a movie; the helper adds it, and Delete, which takes the
+     title's folder, takes both. (It adds only a title that has the folder to itself: a movie that is the one video there,
+     and a show when each is an episode that Jellyfin has found.) `tests/watching.py`
+713. Something is being deleted, and the helper adds it to Radarr again between the title going off the list and its folder
+     going. (Neither starts while the other is at it.) `tests/watching.py`
+714. The server turns the device away, for another Tailscale login, and the iPhone's Movies says that Radarr isn't
+     answering. (Whatever isn't about Radarr is said as it is, under Couldn't Load.) By reading: `EmptyScreen(notAnswering:)`
+715. A limit is typed on the iPad's page of the server and Done pressed, and nothing is sent. (The number pad there is a
+     popover, and the first press outside only closes it: the keyboard's page of numbers is used instead.) By hand, on an
+     iPad: Settings, the server, Download Limit, a number, Done.
+716. A title was removed from Radarr with its files kept, and comes back whenever the drive was away or has moved.
+     (What was taken on is noted by its folder's path, and forgotten only when that is gone while others are there, or when
+     the title is deleted.) `tests/watching.py`
+717. At the largest text sizes, "Request Season 2" sticks out of its button, a round button's symbol out of its circle, a
+     row's sign lies over its words, and a book's counts of ratings and reviews and a download's time left are cut off.
+     (The button's corners stay those of one line, a symbol keeps to its room, and the counts and the time have lines of
+     their own.) `tests/phone-screens.py`, home, request-sheet, book-ratings and download-page, once the simulator's text
+     is at its largest (`simctl ui`, `content_size`), and the trailer's row on a movie's page by hand
+718. With the Mac in light mode, an audiobook opened in the window that last played a movie has white words on its light
+     page. (A window that was told to be dark stays so until it is told to be light.) By hand: play a movie, then a book.
+719. On an iPad held upright, a page's picture is dark up to its top, far above the words. (Over them it is no darker than
+     the status bar needs.) `tests/phone-screens.py`, home, show, movie and request-detail, on an iPad
+720. Request on a title's page turns into Requested, and the new button's words are in their place before its shape is, as
+     the line under it makes room, or that line comes up over the button. (The button moves as one, and the line fades in
+     once it is out of the way.) By hand, on the iPad and the Mac.
+721. The round button over a movie on the iPhone and iPad stays for a second after Apple's controls have gone, or goes while
+     their slider is still being dragged. By hand.
+722. In larger text, the seasons to request touch the lines between them. `tests/phone-screens.py`, request-sheet, with
+     the simulator's text at xxxLarge
+723. A press beside a number in the iPhone's or iPad's Settings puts the cursor in front of it, and a 5 makes 51 of a 1.
+     (All of it is selected, so what is typed takes its place.) By hand: Settings, the server, a sharing ratio.
+724. ⌘F or the magnifier opens the Mac's search field, but letters typed then go nowhere until the field is clicked. (AppKit
+     puts the keyboard in it: a FocusState doesn't reach a field in the toolbar.) By hand, on each page: ⌘F, two letters.
+725. The Mac's search field has no button to clear the words just typed, or stays open and empty after Escape once its page
+     has been left and come back to. (It holds the binding to the words itself, as words read through the store are not
+     the latest.) By hand: search, another tab and back, Escape.
+726. A click on the page leaves the Mac's empty search field open. (While it is open, it looks at every click. In full
+     screen the toolbar is in a window of its own.) By hand, in a window, in full screen and with Settings in front.
+727. Get the Ebook on a book's page searches for the book in Books, and no field shows what Books is searched for. (Whoever
+     puts words in the search opens its field.) By hand, for a book that has only its audiobook.
+728. The menu of the round button over a movie closes on a press on Quality, Audio or Subtitles instead of opening its list,
+     once the button has gone with Apple's controls. (On an iPad that happens when the button is faded as a whole, so only
+     its label is. A menu built again under the finger loses the press too, so it is in a view of its own, which neither a
+     subtitle nor the controls change.) By hand: the round button, four seconds, Quality.
+729. The round button over a movie on an iPad jumps up by the status bar's height as Apple's slider is dragged. (The bar
+     goes, and the safe area with it: the button's distance is from the screen's edge.) By hand.
+730. The ✕ in the Mac's search field takes the keyboard out of it, and the next words typed go nowhere. By hand.
+731. The iPad's keyboard offers words over a number in Settings. By hand: Settings, the server, Download Limit.
+732. At the largest text sizes, words that share a line break in the middle or are cut to a few letters: a service's name
+     beside its state, a chapter's beside its time, an episode's beside its picture, and all in the iPad's server popover.
+     Explore's filters lose the tops of theirs. (On an iPhone one goes under the other, the popover keeps to its size, and
+     a filter is as tall as its word.) By hand, with the simulator's text at its largest.

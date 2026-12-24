@@ -65,11 +65,16 @@ final class VideoController: AVPlayerViewController, AVPlayerViewControllerDeleg
         overlay.frame = view.bounds
         overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(overlay)
-        // Apple's player shows and hides its controls on a tap; the overlay's menu follows.
+        // Apple's player shows and hides its controls on a tap, and keeps them while its slider is dragged; the overlay's
+        // menu follows.
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
-        tap.cancelsTouchesInView = false
-        tap.delegate = self
-        view.addGestureRecognizer(tap)
+        let touch = UILongPressGestureRecognizer(target: self, action: #selector(touched))
+        touch.minimumPressDuration = 0
+        for gesture in [tap, touch] {
+            gesture.cancelsTouchesInView = false
+            gesture.delegate = self
+            view.addGestureRecognizer(gesture)
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -94,6 +99,12 @@ final class VideoController: AVPlayerViewController, AVPlayerViewControllerDeleg
         guard !overlay.point(inside: tap.location(in: overlay), with: nil) else { return }
         // A tap on one of Apple's buttons leaves its controls up; anywhere else shows or hides them.
         if isAppleButton(at: tap.location(in: view)) { chrome.show() } else { chrome.toggle() }
+    }
+
+    /// From a finger's first touch until it is lifted, wherever it goes.
+    @objc private func touched(_ touch: UILongPressGestureRecognizer) {
+        guard chrome.isShown else { return }
+        if touch.state == .began { chrome.stay() } else if touch.state != .changed { chrome.hideSoon() }
     }
 
     private func isAppleButton(at spot: CGPoint) -> Bool {
@@ -132,7 +143,7 @@ final class VideoController: AVPlayerViewController, AVPlayerViewControllerDeleg
 }
 
 /// Whether Apple's controls are likely on show, so the overlay's menu comes and goes with them: shown on a tap, kept
-/// while paused, and hidden a few seconds after.
+/// while paused or touched, and hidden a little under three seconds later, as theirs are.
 @Observable final class Chrome {
     private(set) var isShown = true
     @ObservationIgnored private var hiding: Task<Void, Never>?
@@ -147,11 +158,14 @@ final class VideoController: AVPlayerViewController, AVPlayerViewControllerDeleg
         hideSoon()
     }
 
+    func stay() { hiding?.cancel() }
+
+    /// VoiceOver can take longer than that to get to the menu, so for it the menu stays.
     func hideSoon() {
         hiding?.cancel()
         hiding = Task {
-            try? await Task.sleep(for: .seconds(4))
-            if !Task.isCancelled, !Player.shared.isPaused { isShown = false }
+            try? await Task.sleep(for: .seconds(2.9))
+            if !Task.isCancelled, !Player.shared.isPaused, !UIAccessibility.isVoiceOverRunning { isShown = false }
         }
     }
 }
@@ -173,6 +187,7 @@ private struct VideoOverlay: View {
     private let player = Player.shared
     /// The next episode's picture, asked for as this one starts, so Up Next has it when it comes.
     @State private var still: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -185,14 +200,15 @@ private struct VideoOverlay: View {
             if !player.line.isEmpty { subtitleLine }
             if let playback = player.playback, hasOptions(playback) {
                 // Hidden rather than taken away, which would close the menu if it is open. On iPhone, in line under
-                // Apple's top-right button, which sits at the safe area's edge 24 points down.
-                options
-                    .opacity(chrome.isShown ? 1 : 0)
+                // Apple's top-right button, which sits at the safe area's edge 24 points down. On iPad the status bar comes
+                // and goes with Apple's controls, and the safe area with it: there the distance is from the screen's edge.
+                OptionsMenu(chrome: chrome)
                     .accessibilityHidden(!chrome.isShown)
                     .overlay { if chrome.isShown { Color.clear.area("options", areas) } }
-                    .padding(.top, isPhone ? 80 : 64)
+                    .padding(.top, isPhone ? 80 : 96)
                     .padding(.trailing, isPhone ? 0 : 20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .ignoresSafeArea(edges: isPhone ? [] : .top)
             }
             VStack(alignment: .trailing, spacing: 12) {
                 Spacer()
@@ -201,13 +217,16 @@ private struct VideoOverlay: View {
                         .glassEffect()
                 }
                 if let next = player.playback?.next, let seconds = player.upNext {
-                    upNext(next, in: seconds)
+                    UpNextCard(next: next, seconds: seconds, still: still)
+                        .area("upNext", areas)
+                        .transition(.rising(reduceMotion))
                 } else if let segment = player.skippable {
                     Button(segment.kind == "recap" ? "Skip Recap" : "Skip Intro") { player.skip() }
                         .font(.headline)
                         .buttonStyle(.glass)
                         .controlSize(.large)
                         .area("skip", areas)
+                        .transition(.rising(reduceMotion))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
@@ -216,9 +235,8 @@ private struct VideoOverlay: View {
             .padding(.horizontal, 20)
         }
         .environment(\.colorScheme, .dark)
-        .animation(.smooth, value: player.skippable)
-        .animation(.smooth, value: player.upNext == nil)
-        .animation(.smooth, value: chrome.isShown)
+        .animation(Motion.appear, value: player.skippable == nil)
+        .animation(Motion.appear, value: player.upNext == nil)
         // Paused from the lock screen or AirPods, Apple's controls stay as they were; once it plays, they hide soon.
         .onChange(of: player.isPaused) { if !player.isPaused, chrome.isShown { chrome.hideSoon() } }
         .task(id: player.playback?.next?.id) {
@@ -263,6 +281,7 @@ private struct VideoOverlay: View {
         }
         .padding(.bottom, chrome.isShown ? 110 : 28)
         .padding(.horizontal, 40)
+        .animation(Motion.appear, value: chrome.isShown)
         .allowsHitTesting(false)
     }
 
@@ -271,10 +290,16 @@ private struct VideoOverlay: View {
     private func hasOptions(_ playback: Playback) -> Bool {
         !playback.isKept || !playback.subtitles.isEmpty
     }
+}
 
-    /// The audio, the picture-based subtitles Jellyfin burns in, and the quality. Text subtitles are in Apple's menu,
-    /// but for a download's, which are drawn over the picture and picked here.
-    private var options: some View {
+/// The round button over a movie: the audio, the picture-based subtitles Jellyfin burns in, and the quality. Text subtitles
+/// are in Apple's menu, but for a download's, which are drawn over the picture and picked here. A view of its own, so that
+/// its menu isn't built again under the finger as a subtitle changes or Apple's controls go.
+private struct OptionsMenu: View {
+    let chrome: Chrome
+    private let player = Player.shared
+
+    var body: some View {
         Menu {
             if let playback = player.playback {
                 if playback.audio.count > 1 {
@@ -314,54 +339,79 @@ private struct VideoOverlay: View {
                 }
             }
         } label: {
-            Group {
-                if player.isSwitching {
-                    ProgressView()
-                } else {
-                    Image(systemName: "slider.horizontal.3").font(.title3)
-                }
-            }
-            .foregroundStyle(.white)     // As Apple's own buttons beside it.
-            .frame(width: 44, height: 44)
-            .glassEffect(.regular.interactive(), in: .circle)
+            OptionsLabel(chrome: chrome)
         }
         .accessibilityLabel(player.playback?.isKept == true ? "Subtitles" : "Audio and Quality")
     }
+}
 
-    /// The next episode's still, its name, and Play as the pages draw it.
-    private func upNext(_ next: Playback.Next, in seconds: Double) -> some View {
+/// It fades by itself: on iPad, the open menu of a button that is faded as a whole closes on a press on Quality.
+private struct OptionsLabel: View {
+    let chrome: Chrome
+    private let player = Player.shared
+
+    var body: some View {
+        Group {
+            if player.isSwitching {
+                ProgressView()
+            } else {
+                Image(systemName: "slider.horizontal.3").font(.title3).keepsToItsRoom()
+            }
+        }
+        .foregroundStyle(.white)     // As Apple's own buttons beside it.
+        .frame(width: 44, height: 44)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .opacity(chrome.isShown ? 1 : 0)
+        .animation(Motion.appear, value: chrome.isShown)
+    }
+}
+
+/// The next episode's still, its name and how soon it plays, with Play. Its colours are its own: glass takes them from
+/// what is behind, and credits are mostly black, which turned the button dark grey.
+private struct UpNextCard: View {
+    let next: Playback.Next
+    let seconds: Double
+    let still: String?
+    @Environment(\.dynamicTypeSize) private var size
+    private let player = Player.shared
+
+    var body: some View {
         HStack(spacing: 12) {
-            Color.clear
-                .aspectRatio(16.0 / 9, contentMode: .fit)
-                .frame(width: 112)
-                .overlay {
-                    if let image = still.flatMap({ Pictures.shared.images[$0] }) {
-                        Image(uiImage: image).resizable().scaledToFill()
+            // The largest text has the still's room.
+            if !size.isAccessibilitySize {
+                Color.clear
+                    .aspectRatio(16.0 / 9, contentMode: .fit)
+                    .frame(width: 112)
+                    .overlay {
+                        if let image = still.flatMap({ Pictures.shared[$0] }) {
+                            Image(uiImage: image).resizable().scaledToFill()
+                        }
                     }
-                }
-                .background(.quaternary)
-                .clipShape(.rect(cornerRadius: 10))
+                    .background(.white.opacity(0.12))
+                    .clipShape(.rect(cornerRadius: 10))
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text("Up Next · \(next.subtitle)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Text(next.title).font(.headline).lineLimit(1)
+                Text("Up Next · \(next.subtitle)").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
+                Text(next.title).font(.headline).lineLimit(size.isAccessibilitySize ? 2 : 1)
                 if player.playsNext {
                     Text("Plays in \(Duration.seconds(Int(seconds)).formatted(.units(allowed: [.seconds], width: .wide)))")
-                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .font(.caption).foregroundStyle(.white.opacity(0.75)).monospacedDigit()
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button { player.playNext() } label: {
-                Label("Play", systemImage: "play.fill").padding(.horizontal, 18)
-            }
-            .buttonStyle(MainButtonStyle())
-            .fixedSize()
+            Button { player.playNext() } label: { Label("Play", systemImage: "play.fill") }
+                .buttonStyle(PadPrimaryButton())
+                .fixedSize()
             Button("Close", systemImage: "xmark") { player.closeUpNext() }
                 .labelStyle(.iconOnly).buttonStyle(.glass).controlSize(.large)
         }
+        .foregroundStyle(.white)
         .padding(12)
-        .frame(maxWidth: 520)
+        .frame(maxWidth: size.isAccessibilitySize ? 640 : 520)
+        .background(.black.opacity(0.35), in: .rect(cornerRadius: 24))
         .glassEffect(in: .rect(cornerRadius: 24))
-        .area("upNext", areas)
+        // Larger, it would be taller than the film on an iPhone.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 }
 

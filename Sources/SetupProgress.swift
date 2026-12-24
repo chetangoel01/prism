@@ -236,7 +236,7 @@ private struct SetupFooter: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let failure { Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let failure { Outcome(failure).fixedSize(horizontal: false, vertical: true) }
             details
         }
     }
@@ -300,7 +300,11 @@ private struct SetupFooter: View {
 struct SetupReady: View {
     @State private var setup = Setup.shared
     @State private var code: PairingCode?
+    /// Why there is no code, as the server said it.
+    @State private var codeFailure: String?
     @State private var password: String?
+    /// Its name in the Keychain.
+    @State private var passwordName = "Prism"
     @State private var isPickingVPN = false
     @State private var vpnFailure: String?
 
@@ -338,7 +342,11 @@ struct SetupReady: View {
                             Text(code.code).font(.system(size: 20, weight: .semibold, design: .monospaced))
                                 .textSelection(.enabled)
                         } else {
-                            ProgressView().frame(width: 188, height: 188)
+                            ProgressView().frame(width: 188, height: codeFailure == nil ? 188 : 150)
+                            if let codeFailure {
+                                Text(codeFailure).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Text("Add an iPhone or iPad").font(.headline)
                     }
@@ -348,6 +356,7 @@ struct SetupReady: View {
             }
         }
         .task { await keepCode() }
+        .task { passwordName = await Setup.passwordName() }
     }
 
     private func device(_ symbol: String, _ title: String, _ line: String) -> some View {
@@ -371,7 +380,7 @@ struct SetupReady: View {
                 }
             }
         case "password":
-            todo("key", "One password for every service’s page", password ?? "Saved in your Keychain as Media Manager.",
+            todo("key", "One password for every service’s page", password ?? "Saved in your Keychain as \(passwordName).",
                  isSecret: password != nil) {
                 if password == nil {
                     Button("Show") { Task { password = await Setup.password() } }
@@ -437,7 +446,8 @@ struct SetupReady: View {
             let devices: Devices? = try? await Helper.call("devices")
             let count = devices?.devices.count
             if code == nil || Date.now.timeIntervalSince1970 > code!.expires || (known != nil && count ?? 0 > known!) {
-                code = (try? await Helper.call("pairingCode")) ?? code
+                // One that ran out or was used goes, whether or not another comes.
+                do { (code, codeFailure) = (try await Helper.call("pairingCode"), nil) } catch { (code, codeFailure) = (nil, error.localizedDescription) }
             }
             known = count ?? known
             try? await Task.sleep(for: .seconds(5))

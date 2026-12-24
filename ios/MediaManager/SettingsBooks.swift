@@ -5,6 +5,7 @@ import SwiftUI
 /// keeps and Keep Audiobooks in Step.
 struct BookSettings: View {
     @State private var sync: BookSyncState?
+    @State private var syncFailure: String?
 
     var body: some View {
         let prefs = Preferences.shared.values
@@ -24,7 +25,7 @@ struct BookSettings: View {
                             }), in: Reader.smallest...Reader.largest, step: 0.1).labelsHidden()
                         }
                     }
-                    // As the reader's Themes & Settings lists them: Scroll is Scrolling View.
+                    // As the reader's Themes & Settings lists them.
                     Picker("Page Turning", selection: Preferences.pageTurning) {
                         Text("Slide").tag("slide")
                         Text("None").tag("none")
@@ -58,6 +59,8 @@ struct BookSettings: View {
                                     LabeledContent("Books With a Place", value: "\(sync.books.count)")
                                 }
                             }
+                        } else {
+                            NotLoaded("KOReader sync", because: syncFailure) { await loadSync() }
                         }
                         Toggle(isOn: Preferences.binding(\.keepInStep)) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -85,7 +88,13 @@ struct BookSettings: View {
         }
         .navigationTitle("Books")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: ServerParts.shared.has("koreaderSync")) { sync = await BookSyncState.read() ?? sync }
+        .task(id: ServerParts.shared.has("koreaderSync") && Reach.shared.isOnline) { await loadSync() }
+    }
+
+    private func loadSync() async {
+        guard ServerParts.shared.has("koreaderSync") else { return }
+        syncFailure = nil
+        do { sync = try await BookSyncState.read() } catch { if !Task.isCancelled { syncFailure = error.localizedDescription } }
     }
 
     private func skip(_ title: String, _ selection: Binding<Int>) -> some View {
@@ -119,10 +128,7 @@ nonisolated struct BookSyncState: Decodable {
     let books: [Book]
 
     /// The device as the player names it to the helper, so a place of its own reads as This iPhone.
-    @MainActor static func read() async -> BookSyncState? {
-        guard ServerParts.shared.has("koreaderSync") else { return nil }
-        return try? await Helper.call("bookSyncState", ["device": Helper.deviceName])
-    }
+    @MainActor static func read() async throws -> BookSyncState { try await Helper.call("bookSyncState", ["device": Helper.deviceName]) }
 }
 
 /// The sync login: its user, and its server with a green dot while it answers, or what is wrong.
@@ -167,17 +173,26 @@ private struct SyncAccount: View {
 /// The library's books with a place on the KOReader server, newest first: how far, where and when.
 struct BookPlaces: View {
     @State private var sync: BookSyncState?
+    @State private var failure: String?
 
     var body: some View {
-        List(sync?.books ?? []) { book in
-            VStack(alignment: .leading, spacing: 2) {
-                Text(book.title)
-                Text(book.detail).font(.subheadline).foregroundStyle(.secondary)
+        List {
+            if sync == nil { NotLoaded("your places", because: failure) { await load() } }
+            ForEach(sync?.books ?? []) { book in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(book.title)
+                    Text(book.detail).font(.subheadline).foregroundStyle(.secondary)
+                }
             }
         }
         .navigationTitle("Books With a Place")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: ServerParts.shared.has("koreaderSync")) { sync = await BookSyncState.read() ?? sync }
+        .task(id: Reach.shared.isOnline) { await load() }
+    }
+
+    private func load() async {
+        failure = nil
+        do { sync = try await BookSyncState.read() } catch { if !Task.isCancelled { failure = error.localizedDescription } }
     }
 }
 

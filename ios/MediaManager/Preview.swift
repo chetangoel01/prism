@@ -5,8 +5,8 @@ import Foundation
 /// the iPad's own tab), "tab:discover" or "tab:search" (the iPad's), "open:2" (the second poster there),
 /// "pair:http://127.0.0.1:4178" (the stand-in's front door to pair with, with a code), "connect:http://127.0.0.1:4178"
 /// (Connect, for that server), "join:1" (Connect's button, pressed once), "tailscale:off" (Connect, as if Tailscale
-/// were off), "find:address" or "find:scan" (Enter Address, or Scan Code, over Find), "scan:1" (Find as on a phone
-/// whose camera reads codes), "welcome:1" (Welcome, once connected), "settings:root" (Settings, from Home's gear or the
+/// were off), "find:address" or "find:scan" (Enter Address, or Scan Code, over Find), "find:none" or "find:blocked" (Find
+/// with no server near it, or with Local Network off), "scan:1" (Find as on a phone whose camera reads codes), "welcome:1" (Welcome, once connected), "settings:root" (Settings, from Home's gear or the
 /// iPad's popover), "settings:<page>" (one of its pages, as SettingsPage names them: server, services, devices,
 /// playback, remembered, downloads, books, typeface, bookPlaces, discover, notifications), "popover:1" (the iPad's server popover, with ten minutes of speeds), "play:movie", "play:episode",
 /// "play:book" or "play:mini" (the book, behind the mini player), "play:movie:<TMDB number>" or "play:episode:<Jellyfin
@@ -16,7 +16,8 @@ import Foundation
 /// page), "select:N" (an active request), "explore:top" (Explore, on that order), "filters:set" (on the iPad's Explore,
 /// a genre, a decade, a rating and a language), "chart:imdb" (a top list, "after:N" seconds after the rows came on the
 /// iPhone; "row:N" brings its Nth movie into view, and
-/// "send:plus" or "send:sheet" then asks for it with its + or from its sheet), "section:device" (scrolls Downloads to this
+/// "send:plus" or "send:sheet" then asks for it with its + or from its sheet), "send:stay" (with "choose:N", asks for that
+/// title and stays), "failed:Twelfth" (on Books, the question about the failed book whose title starts so), "section:device" (scrolls Downloads to this
 /// phone's, or On This iPad; "section:downloaded" scrolls Home to On This iPhone), "clear:30" (on Settings' server page,
 /// After 30 Days picked: the question), "remove:now" (on Settings' Downloads page, the first download watched and Right
 /// Away picked: the question), "download:2" (downloads the first two movies, each as best suits this phone; the stand-in sends
@@ -32,7 +33,11 @@ import Foundation
 /// "pick:1" then picks the most seeded copy and presses Download),
 /// "list:hugo" (a top list), "genre:Fantasy" (a genre's books, "_" for a space) and "scroll:next" (Discover from Next
 /// in Your Series down; "scroll:lists" and "scroll:browse" from Top Lists and Browse; "scroll:koreader" Settings → Books
-/// from KOReader Sync down).
+/// from KOReader Sync down). "notice:movie:<TMDB number>", "notice:show:<TVDB number>", "notice:book:<Audiobookshelf ID>",
+/// "notice:download" (the first in trouble) or "notice:server" follows a notification about that as a tap on it does, four
+/// seconds in, or "after:N" seconds. "limit:5" types that in Download Limit on Settings' server page. "narrow:6" shows the
+/// iPad's window as narrow as a phone after 6 seconds, and "wide:6" as it was 6 seconds after that. "sidebar:1" opens its
+/// tabs down the side.
 nonisolated enum Preview {
     private static let words = (ProcessInfo.processInfo.environment["MEDIA_MANAGER_STATE"] ?? "").split(separator: " ")
 
@@ -44,6 +49,22 @@ nonisolated enum Preview {
 
     /// A picture run: nothing it does is the person's, so no place goes to the KOReader sync server.
     static var isOn: Bool { !words.isEmpty }
+
+    /// Goes where a notification leads, as "notice:" asks, by what the notification itself would hold.
+    @MainActor static func notice(_ store: Store) async {
+        guard let words = word("notice")?.split(separator: ":", maxSplits: 1).map(String.init), let kind = words.first else { return }
+        // In a task of its own, as the one it is called from can end before then.
+        _ = await Task { try? await Task.sleep(for: .seconds(number("after") ?? 4)) }.value
+        let id = words.last ?? ""
+        let link: NoticeLink? = switch kind {
+        case "movie": NoticeLink(.movie(Int(id) ?? 0), title: "")
+        case "show": store.library?.shows?.first { String($0.tvdbId) == id }?.picture.map(NoticeLink.show)
+        case "book": .audiobook(id)
+        case "download": (store.downloads?.downloads.first { $0.group == .problem }?.hash).map(NoticeLink.download)
+        default: .server
+        }
+        if let link, let kept = NoticeLink(link.info) { store.follow(kept) }
+    }
 
     @MainActor private static var hasPlayed = false
 
@@ -82,6 +103,8 @@ nonisolated enum Preview {
                 }
             }
         }
+        // "forget:kept" removes the first download, as Remove Download does.
+        if word("forget") != nil, let title = Downloaded.shared.titles.first { Downloaded.shared.remove(title) }
         guard let what = word("play") else { return }
         let player = Player.shared
         var playable: Playable?

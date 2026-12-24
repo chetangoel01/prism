@@ -90,7 +90,13 @@ struct RememberedPicks: View {
                     Text("Each show plays with the audio and subtitles last picked in it, on every device.")
                 }
                 Section {
-                    Button("Forget All", role: .destructive) { isForgettingAll = true }
+                    Button("Forget All…", role: .destructive) { isForgettingAll = true }
+                        .confirmationDialog("Forget the audio and subtitles picked in \(rows.count == 1 ? "1 show" : "\(rows.count) shows")?",
+                                            isPresented: $isForgettingAll, titleVisibility: .visible) {
+                            Button("Forget All", role: .destructive) { Preferences.shared.forget(rows.map(\.id)) }
+                        } message: {
+                            Text("Every show plays with Playback’s audio and subtitles again, on every device.")
+                        }
                 }
             }
         }
@@ -102,11 +108,6 @@ struct RememberedPicks: View {
         }
         .navigationTitle("Remembered Picks")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Forget All Remembered Picks?", isPresented: $isForgettingAll, titleVisibility: .visible) {
-            Button("Forget All", role: .destructive) { Preferences.shared.forget(rows.map(\.id)) }
-        } message: {
-            Text("Every show plays with Playback’s audio and subtitles again, on every device.")
-        }
     }
 
     /// Its name in the library, by Jellyfin's ID as the show's episodes give it, else as a download of it has it.

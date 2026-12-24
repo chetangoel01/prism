@@ -8,35 +8,28 @@ struct RequestPage: View {
     let title: SearchResults.Title
     @Environment(Store.self) private var store
     @Environment(\.openURL) private var openURL
-    @State private var details: TitleDetails?
-    @State private var seasons: Set<Int> = []
-    /// What Seerr said to the request, or why the title couldn't be read.
-    @State private var result: String?
-    @State private var isSending = false
+    @State private var asking: Asking
     @State private var deleting: Deletable?
+    @State private var choosing: CopyChoice?
     @State private var abouts = Abouts.shared
     @State private var requests = RequestStore.shared
 
-    // Written out: private state makes the one Swift writes private to this file. Opens with the request state and
-    // seasons the server read ahead, when Discover's answers brought them; `read` asks for them again as it opens.
-    init(title: SearchResults.Title) {
+    /// `season` starts ticked alone, when the page was opened to ask for that one.
+    init(title: SearchResults.Title, season: Int? = nil) {
         self.title = title
-        let kept: TitleDetails? = Screens.shared.peek("title", ["type": title.type, "id": title.id])
-        _details = State(initialValue: kept)
-        _seasons = State(initialValue: kept.map { Preferences.startingSeasons($0.requestable) } ?? [])
+        _asking = State(initialValue: Asking(title, season: season))
     }
 
     private var about: TitleAbout? { abouts[title.type, title.id] }
+    private var details: TitleDetails? { asking.details }
     /// Its request, while it is asked for and not all in the library.
     private var request: ActiveRequest? { requests.active.first { $0.type == title.type && $0.tmdbId == title.id } }
-    private var requestable: Set<Int> { details?.requestable ?? [] }
-    private var canSend: Bool { details?.canRequest == true && !isSending && (title.type == "movie" || !seasons.isEmpty) }
 
-    /// "Requested" or "In your library", once there is nothing to ask for.
-    private var state: String? {
-        guard let details, !details.canRequest else { return nil }
-        let note = SearchResults.Title.note(details.status ?? title.status)
-        return note.isEmpty ? nil : note
+    /// Its page in the library, which has some of it: Your Requests lists a show until all of it is there.
+    private var owned: TitleLink? {
+        let library = LibraryStore.shared.library
+        return title.type == "movie" ? library?.movies?.first { $0.tmdbId == title.id }.map { .movie($0.id) }
+                                     : library?.shows?.first { $0.tmdbId == title.id }.map { .show($0.id) }
     }
 
     /// Radarr knows a movie by its TMDB number and Sonarr a show by its TVDB one.
@@ -53,33 +46,50 @@ struct RequestPage: View {
                 if let ratings = about?.shownRatings, ratings.hasScores { PlainRatings(ratings: ratings).padding(.top, 10) }
                 let summary = title.summary.isEmpty ? details?.summary ?? "" : title.summary
                 if !summary.isEmpty { Overview(text: summary).padding(.top, 14) }
-                actions.padding(.top, 26)
-                if let line = result ?? (state == nil ? details?.message : nil), !line.isEmpty {
-                    Text(line)
+                // As one, or a new button's words are in their new place while its shape is still on the way.
+                actions.geometryGroup().padding(.top, 26)
+                if !asking.line.isEmpty {
+                    Text(asking.line)
                         .font(.system(size: 13))
                         .foregroundStyle(.white.opacity(0.7))
+                        .readableOnPicture()
                         .frame(maxWidth: 480, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 12)
+                        .transition(.onceThereIsRoom)
                 }
             }
+            // The line that answers a press makes its room under the button: everything over it moves up, not at once.
+            .animation(Motion.layout, value: asking.line)
             if title.type == "tv", let all = details?.seasons, !all.isEmpty { seasonGrid(all) }
-            if let jobs = request?.looking, !jobs.isEmpty { reasons(jobs) }
+            if let jobs = request?.looking, !jobs.isEmpty {
+                WhyNotHere(name: "Why It Isn’t Here Yet", jobs: jobs) { choosing = $0 }
+            }
             MoreLikeThis(titles: about?.more ?? [])
             Information(rows: information)
         }
         .navigationTitle(title.title)
         .deletes($deleting)
-        .task(id: store.reloads) { await read() }
+        .sheet(item: $choosing) { CopiesSheet(type: title.type, tmdb: title.id, name: title.title, season: $0.season) }
+        .task(id: store.reloads) { await asking.read() }
         .task(id: store.reloads) { await requests.load() }
         .task { await abouts.load(title.type, title.id) }
         .task {
-            // tests/screens.py: "send:sheet" presses Request once the title is read, then goes back once it has answered.
-            guard Preview.word("send") == "sheet" else { return }
-            for _ in 0..<50 where details == nil && result == nil { try? await Task.sleep(for: .milliseconds(100)) }
-            await send()
+            // tests/screens.py: "send:sheet" presses Request once the title is read, then goes back once it has answered;
+            // "send:stay" stays.
+            guard let send = Preview.word("send"), send != "plus" else { return }
+            for _ in 0..<50 where details == nil && asking.unread == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            await asking.send()
+            guard send == "sheet" else { return }
             try? await Task.sleep(for: .seconds(1.5))
             if store.pages.count > 0 { store.pages.removeLast() }
+        }
+        .task(id: request?.looking.first?.id) {
+            // tests/screens.py: "bypass:open" (and "bypass:allow", "bypass:confirm") opens Choose a Copy once the
+            // selector's reason is in.
+            guard Preview.word("bypass") != nil, choosing == nil, let job = request?.looking.first else { return }
+            try? await Task.sleep(for: .seconds(1))
+            choosing = CopyChoice(season: job.season)
         }
         .task(id: deletable != nil) {
             // tests/screens.py: "delete:ask" asks to take the request back, as Delete… in the "…" menu does; "delete:yes"
@@ -97,25 +107,32 @@ struct RequestPage: View {
         return [title.year.isEmpty ? details?.year ?? "" : title.year, about?.genres.first ?? "", length, about?.certification ?? ""]
     }
 
-    /// Request, or where it stands once there is nothing to ask for; the trailer beside it. A request that can be taken
-    /// back has the "…" menu instead, with the trailer in it.
+    /// Request, or where it stands once there is nothing to ask for; the trailer beside it. Try Again after a read or a
+    /// request that failed. A request that can be taken back has the "…" menu instead, with the trailer in it.
     private var actions: some View {
         HStack(spacing: 12) {
-            if let state {
+            if let state = asking.state {
                 StatusCapsule(state: state)
             } else {
-                Button { Task { await send() } } label: {
-                    Label(title.type == "tv" && details != nil ? seasonsName(seasons, of: Set(details?.seasons.map(\.number) ?? []))
-                                                               : "Request", systemImage: "plus")
+                Button { Task { await asking.press() } } label: {
+                    Label(asking.button.name, systemImage: asking.button.symbol)
                 }
                 .buttonStyle(PrimaryButton())
-                .disabled(!canSend)
+                .disabled(!asking.canPress)
                 .keyboardShortcut(.defaultAction)
             }
             if let deletable {
                 MoreMenu {
+                    if let owned {
+                        Button(title.type == "movie" ? "Go to Movie" : "Go to Show", systemImage: title.symbol) { store.pages.append(owned) }
+                        Divider()
+                    }
                     if let trailer = about?.trailerURL {
                         Button("Trailer", systemImage: "play.rectangle") { openURL(trailer) }
+                        Divider()
+                    }
+                    if title.type == "movie", let job = request?.looking.first {
+                        Button("Choose a Copy…", systemImage: "list.bullet.rectangle") { choosing = CopyChoice(season: job.season) }
                         Divider()
                     }
                     Button("Delete…", systemImage: "trash", role: .destructive) { deleting = deletable }
@@ -126,7 +143,7 @@ struct RequestPage: View {
                     .help("Trailer")
                     .accessibilityLabel("Trailer")
             }
-            if isSending { ProgressView().controlSize(.small) }
+            if asking.isBusy { ProgressView().controlSize(.small) }
         }
     }
 
@@ -136,43 +153,27 @@ struct RequestPage: View {
             HStack(alignment: .firstTextBaseline) {
                 SectionHeader("Seasons")
                 Spacer()
-                if requestable.count > 1, state == nil {
-                    Button(seasons == requestable ? "Clear" : "Select All") { seasons = seasons == requestable ? [] : requestable }
+                if asking.requestable.count > 1, asking.state == nil {
+                    let isAll = asking.seasons == asking.requestable
+                    Button(isAll ? "Clear" : "Select All") { asking.seasons = isAll ? [] : asking.requestable }
                         .buttonStyle(QuietLink())
-                        .disabled(isSending)
+                        .disabled(asking.isSending)
                 }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: Look.gap, alignment: .leading)], alignment: .leading,
                       spacing: 12) {
                 ForEach(all) { season in
-                    Toggle(isOn: Binding(get: { seasons.contains(season.number) || !season.requestable },
-                                         set: { if $0 { seasons.insert(season.number) } else { seasons.remove(season.number) } })) {
+                    Toggle(isOn: Binding(get: { asking.seasons.contains(season.number) || !season.requestable },
+                                         set: { if $0 { asking.seasons.insert(season.number) } else { asking.seasons.remove(season.number) } })) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Season \(season.number)")
-                            Text(season.requestable ? "^[\(season.episodes) episode](inflect: true)" : "Asked for or in your library")
+                            Text(season.requestable ? "^[\(season.episodes) episode](inflect: true)" : "Requested or in your library")
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     .toggleStyle(.checkbox)
-                    .disabled(!season.requestable || state != nil || isSending)
+                    .disabled(!season.requestable || asking.state != nil || asking.isSending)
                 }
-            }
-        }
-        .padding(.horizontal, Look.page)
-    }
-
-    /// The selector's reasons, a season at a time.
-    private func reasons(_ jobs: [RequestList.Looking]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SectionHeader("Why It Isn’t Here Yet")
-            ForEach(jobs.sorted { ($0.season ?? 0) < ($1.season ?? 0) }) { job in
-                VStack(alignment: .leading, spacing: 3) {
-                    if let season = job.season {
-                        Text("Season \(season) · " + episodeNames(job.episodes)).font(.system(size: 13, weight: .semibold))
-                    }
-                    Text(job.reason).font(.system(size: 13)).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                .frame(maxWidth: 640, alignment: .leading)
             }
         }
         .padding(.horizontal, Look.page)
@@ -194,34 +195,33 @@ struct RequestPage: View {
         if yours.isEmpty { return list(about.streaming) }
         return others.isEmpty ? "\(list(yours)), which you have" : "\(list(yours)), which you have. Also on \(list(others))."
     }
+}
 
-    private func read() async {
-        do {
-            let found: TitleDetails = try await Helper.call("title", ["type": title.type, "id": title.id])
-            // Ticks made since the page opened stay, unless the seasons that can be asked for changed.
-            if details == nil || found.requestable != requestable { seasons = Preferences.startingSeasons(found.requestable) }
-            details = found
-        } catch is CancellationError {
-        } catch {
-            result = error.localizedDescription
-        }
-    }
+/// The selector's reasons, a season at a time, each with Choose a Copy: every copy found and what turned it down, to
+/// download one anyway or let some rules go once. On a request's page, and on a show's for its seasons still to come.
+struct WhyNotHere: View {
+    let name: String
+    let jobs: [RequestList.Looking]
+    let choose: (CopyChoice) -> Void
 
-    private func send() async {
-        guard canSend else { return }
-        isSending = true
-        defer { isSending = false }
-        do {
-            let reply: RequestOutcome = try await Helper.call("request", [
-                "type": title.type, "id": title.id,
-                "seasons": title.type == "tv" ? seasons.sorted() : NSNull()], timeout: 60)
-            result = [reply.message, reply.detail].compactMap(\.self).joined(separator: " ")
-            if !["unavailable", "failed"].contains(reply.outcome) { QuickRequests.shared.requested(title) }
-        } catch {
-            result = changeProblem(error)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(name)
+            ForEach(jobs.sorted { ($0.season ?? 0) < ($1.season ?? 0) }) { job in
+                VStack(alignment: .leading, spacing: 3) {
+                    if let season = job.season {
+                        Text("Season \(season) · " + episodeNames(job.episodes)).font(.system(size: 13, weight: .semibold))
+                    }
+                    Text(job.words).font(.system(size: 13)).foregroundStyle(.secondary).textSelection(.enabled)
+                    if let line = job.allowedLine { Text(line).font(.system(size: 13)).foregroundStyle(.secondary) }
+                    Button("Choose a Copy…") { choose(CopyChoice(season: job.season)) }
+                        .buttonStyle(.bordered)
+                        .padding(.top, 6)
+                }
+                .frame(maxWidth: 640, alignment: .leading)
+            }
         }
-        await read()
-        await requests.load()
+        .padding(.horizontal, Look.page)
     }
 }
 

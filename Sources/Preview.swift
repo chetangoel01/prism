@@ -319,6 +319,9 @@ enum Preview {
     /// Play button does, without a click; "subtitles:" and "quality:" with it use those menus. "read:<book id>"
     /// opens the reader on that book, as its Read button does; "listen:1" with it presses Listen Along. "window:server"
     /// and "window:settings" open Server Details or Settings. Each prints its window's number on the next line.
+    /// "notice:movie:<TMDB number>", "notice:show:<TVDB number>", "notice:book:<Audiobookshelf ID>", "notice:download" (the
+    /// first in trouble) or "notice:server" follows a notification about that as a click on it does, four seconds in, or
+    /// "after:N" seconds.
     struct Lifecycle: ViewModifier {
         @Environment(Store.self) private var store
         @Environment(\.openWindow) private var openWindow
@@ -444,6 +447,12 @@ enum Preview {
                         fflush(stdout)
                     }
                 }
+                // "forget:movie:19" removes that download, as Remove Download does, and prints "forgot".
+                if let id = Preview.word("forget"), let title = Downloaded.shared.titles.first(where: { $0.id == id }) {
+                    Downloaded.shared.remove(title)
+                    print("forgot")
+                    fflush(stdout)
+                }
                 if let id = Preview.word("read") {
                     let library: BookLibrary? = try? await Helper.call("bookLibrary", timeout: 60)
                     if let book = library?.books.first(where: { $0.id == id }), let ebook = book.ebook {
@@ -470,6 +479,7 @@ enum Preview {
                         }
                     }
                 }
+                await followNotice()
                 guard Preview.word("life") != nil else { return }
                 await report("opened")
                 for window in NSApp.windows where window.canBecomeMain { window.performClose(nil) }
@@ -480,6 +490,21 @@ enum Preview {
             }
         }
 
+        /// By what the notification itself would hold.
+        private func followNotice() async {
+            guard let words = Preview.word("notice")?.split(separator: ":", maxSplits: 1).map(String.init), let kind = words.first else { return }
+            try? await Task.sleep(for: .seconds(Preview.number("after") ?? 4))
+            let id = words.last ?? ""
+            let link: NoticeLink? = switch kind {
+            case "movie": NoticeLink(.movie(Int(id) ?? 0), title: "")
+            case "show": LibraryStore.shared.library?.shows?.first { String($0.tvdbId) == id }?.picture.map(NoticeLink.show)
+            case "book": .audiobook(id)
+            case "download": (store.list?.downloads.first { $0.group == .problem }?.hash).map(NoticeLink.download)
+            default: .server
+            }
+            if let link, let kept = NoticeLink(link.info) { await store.follow(kept) }
+        }
+
         private func report(_ step: String) async {
             try? await Task.sleep(for: .seconds(3))
             let facts: [String: Any] = [
@@ -487,7 +512,7 @@ enum Preview {
                 "windows": NSApp.windows.count { $0.canBecomeMain && $0.isVisible },
                 "inDock": NSApp.activationPolicy() == .regular,
                 "menuBarItem": NSApp.windows.contains { $0.className.contains("StatusBar") },
-                "label": MenuBarLabel.text(list: store.list, failure: store.failure),
+                "label": MenuBarLabel.text(list: store.list, failure: store.outage),
                 "copies": NSWorkspace.shared.runningApplications.count { $0.bundleURL == Bundle.main.bundleURL },
                 "read": store.updated != nil]
             print(String(decoding: (try? JSONSerialization.data(withJSONObject: facts, options: .sortedKeys)) ?? Data(), as: UTF8.self))

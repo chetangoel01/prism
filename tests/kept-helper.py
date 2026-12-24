@@ -13,8 +13,10 @@ What is checked:
 - The kept helper says "+" for each call it takes and answers it as the helper run anew would, as the device the front
   door names (a phone or a Mac) and from its address; calls at once are answered at once; it ends at the next call
   once helper.py or settings.json changed, without taking that call.
+- It ends the same way once the Python it runs on is deleted, as a Homebrew upgrade does to the old version.
 - The front door's /call goes to it once it is ready, runs the helper as before when it never took the call, and
-  starts it again once it ended.
+  starts it again once it ended. The front door ends itself once its Python is deleted, for launchd to start again.
+- A helper that ended without a word is a 504 (not answering), and only one whose file is gone a 502 (not installed).
 - A Mac over ssh pairs itself: it gets a key the front door takes, as a Mac; pairing again by the same name replaces
   its key; a call through the front door, or one not over ssh, can't pair.
 """
@@ -128,6 +130,22 @@ def main():
         serving.wait(10)
         check('once settings.json changes it ends at the next call, without taking it', not taken and reply is None
               and serving.poll() is not None and not path.exists())
+
+        # Python upgraded under it: Homebrew deletes the old version's files. Here its json is a copy, then deleted.
+        python = home / 'python'
+        shutil.copytree(Path(json.__file__).parent, python / 'json')
+        serving = subprocess.Popen([sys.executable, str(HELPER), '--serve', str(path)], stdout=subprocess.PIPE,
+                                   env=dict(environment, PYTHONPATH=str(python)))
+        serving.stdout.readline()
+        taken, reply = ask(path, {'action': 'serverInfo'}, {'caller': 'mac'})
+        shutil.rmtree(python / 'json')
+        taken2, reply2 = ask(path, {'action': 'serverInfo'}, {'caller': 'mac'})
+        try:
+            serving.wait(10)
+        except subprocess.TimeoutExpired:
+            pass
+        check('once the Python it runs on is deleted it ends at the next call, without taking it',
+              taken and reply == same and not taken2 and reply2 is None and serving.poll() is not None, f'{taken} {taken2}')
     finally:
         if serving.poll() is None:
             serving.terminate()
@@ -189,6 +207,14 @@ def main():
         (home / 'settings.json').write_text(json.dumps(settings))
         status, _ = call({'action': 'serverInfo'})
         check('a call it never took runs the helper as before', status == 502)     # Here, the helper that isn't there.
+        # The apps say for a 502 that the helper isn't installed, and for a 504 that the server isn't answering.
+        (home / 'mute.py').write_text('')
+        fd.HELPER = [sys.executable, str(home / 'mute.py')]
+        status, _ = call({'action': 'serverInfo'})
+        check('a helper that ends without a word is not answering', status == 504, str(status))
+        fd.HELPER = [sys.executable, str(home / 'gone.py')]
+        status, _ = call({'action': 'serverInfo'})
+        check('one whose file is gone is not installed', status == 502, str(status))
         fd.HELPER = helper
         status, reply = call({'action': 'serverInfo'})
         for _ in range(100):
@@ -199,6 +225,15 @@ def main():
         status2, reply2 = call({'action': 'serverInfo'})
         check('and it starts again once it ended', status == 200 and fd.KEPT.ready and status2 == 200 and reply2 == same,
               f'{status} {fd.KEPT.ready} {status2} {fd.KEPT.process.poll() if fd.KEPT.process else None}')
+
+        # The front door ends once the Python it runs on is deleted, so launchd starts it on the new one.
+        stopped, stop = [], fd.stop
+        fd.PYTHON, fd.stop = home / 'deleted-python/json/__init__.py', lambda *_: stopped.append(True)
+        watching = threading.Thread(target=fd.watch_python, daemon=True)
+        watching.start()
+        watching.join(5)
+        fd.stop = stop
+        check('the front door ends once the Python it runs on is deleted', stopped == [True])
     finally:
         fd.KEPT.stop()
         server.shutdown()

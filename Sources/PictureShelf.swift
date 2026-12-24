@@ -28,7 +28,7 @@ nonisolated enum PictureShelf {
         #endif
     }()
 
-    /// About 4,000 posters, or 1,500 backdrops.
+    /// About 4,000 posters, or 1,500 backdrops, or 150 of the full-size ones a page across a window shows.
     static let largest = 400 << 20
     /// Bytes kept since the shelf was last tidied.
     private static let written = Mutex(0)
@@ -70,7 +70,8 @@ nonisolated enum PictureShelf {
     }
 
     /// Brings the shelf down to three quarters of `largest` once it holds more, taking the pictures shown longest ago
-    /// first. At launch, and after every 40 MB kept.
+    /// first, and full-size ones before any others: a smaller copy shows in their place, and one takes the room of 30
+    /// posters. At launch, and after every 40 MB kept.
     @concurrent static func tidy() async {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .totalFileAllocatedSizeKey]
         guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
@@ -81,7 +82,8 @@ nonisolated enum PictureShelf {
         }
         var total = kept.reduce(0) { $0 + $1.size }
         guard total > largest else { return }
-        for picture in kept.sorted(by: { $0.shown < $1.shown }) {
+        let order = { (picture: (file: URL, shown: Date, size: Int)) in (picture.size > 1 << 20 ? 0 : 1, picture.shown) }
+        for picture in kept.sorted(by: { order($0) < order($1) }) {
             guard total > largest / 4 * 3 else { break }
             try? FileManager.default.removeItem(at: picture.file)
             total -= picture.size

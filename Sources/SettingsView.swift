@@ -100,12 +100,14 @@ private struct DownloadSettings: View {
     var body: some View {
         Form {
             if ServerParts.shared.has("vpn") {     // qBittorrent runs only behind the VPN: without one, nothing downloads.
-                if let settings = store.settings {
+                if let away = store.away {     // Nothing here can change now, and what it last was would look as if it could.
+                    Section("Downloads") { Outcome(away) }
+                } else if let settings = store.settings {
                     QueueSettings(settings: settings)
                     FinishSettings(settings: settings)
                     ClearFinishedSettings(settings: settings)
                 } else if let failure {
-                    Section("Downloads") { Warning(text: failure) }
+                    Section("Downloads") { Outcome(failure) }
                 } else {
                     // Section titles with a progress row, so the tab has its shape before the values arrive.
                     ForEach(["Queue", "When a Download Finishes", "Finished Downloads"], id: \.self) { title in
@@ -145,31 +147,34 @@ private struct OnThisMacSettings: View {
         let total = space.movies + space.shows + space.books
         Section {
             SpaceUsed(space: space, free: free)
-            Picker("Quality", selection: $quality) {
+            Picker(selection: $quality) {
                 Text("Ask each time").tag("ask")
                 Text("Best for this Mac").tag("best")
                 Text("Original").tag("original")
                 Text("1080p").tag("1080")
                 Text("720p").tag("720")
+            } label: {
+                let best = DownloadChoice.suited == 0 ? "the original" : "\(DownloadChoice.suited)p"
+                Text("Quality")
+                Text("Best for this Mac is \(best), HDR kept.")
             }
             Toggle(isOn: $nextEpisode) {
                 Text("Download next episode")
                 Text("When you finish a downloaded episode")
             }
-            Picker("Remove watched", selection: Binding(get: { removeWatched }, set: choose)) {
+            Picker(selection: Binding(get: { removeWatched }, set: choose)) {
                 Text("Never").tag("never")
                 Text("Right away").tag("now")
                 Text("After 1 day").tag("1")
                 Text("After 7 days").tag("7")
                 Text("After 30 days").tag("30")
-            }
-            LabeledContent {
-                Button("Remove All Downloads…", role: .destructive) { isRemovingAll = true }.disabled(total == 0)
             } label: {
-                let best = DownloadChoice.suited == 0 ? "the original" : "\(DownloadChoice.suited)p"
-                Text("Best for this Mac is \(best), HDR kept. Watched ones go from this Mac only; your place stays.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                Text("Remove watched")
+                Text("From this Mac only. Your place stays.")
+            }
+            HStack {
+                Spacer()
+                Button("Remove All Downloads…", role: .destructive) { isRemovingAll = true }.disabled(total == 0)
             }
         } header: {
             Text("On This Mac")
@@ -218,13 +223,15 @@ private struct OnThisMacSettings: View {
     }
 }
 
-/// How much the downloads take, by kind, against the room left on this Mac, as macOS's own storage bar draws it.
+/// How much the downloads take, by kind, against the room left on this Mac, as macOS's own storage bar draws it. A kind
+/// that takes none is left out.
 private struct SpaceUsed: View {
     let space: (movies: Int, shows: Int, books: Int)
     let free: Int64
 
     var body: some View {
         let parts = [("Movies", space.movies, Color.blue), ("Shows", space.shows, Color.purple), ("Books", space.books, Color.orange)]
+            .filter { $0.1 > 0 }
         let used = parts.reduce(0) { $0 + $1.1 }
         let whole = max(Double(used) + Double(free), 1)
         VStack(alignment: .leading, spacing: 8) {
@@ -235,7 +242,7 @@ private struct SpaceUsed: View {
             }
             GeometryReader { proxy in
                 HStack(spacing: 2) {
-                    ForEach(parts.filter { $0.1 > 0 }, id: \.0) { part in
+                    ForEach(parts, id: \.0) { part in
                         // A sliver at least, so a kind that takes little still shows.
                         part.2.frame(width: max(proxy.size.width * Double(part.1) / whole, 4))
                     }
@@ -246,27 +253,21 @@ private struct SpaceUsed: View {
                 .clipShape(.rect(cornerRadius: 4))
             }
             .frame(height: 14)
-            HStack(spacing: 14) {
-                ForEach(parts, id: \.0) { part in
-                    HStack(spacing: 5) {
-                        Circle().fill(part.2).frame(width: 8, height: 8)
-                        Text("\(part.0) \(fileSize(part.1))")
+            if !parts.isEmpty {
+                HStack(spacing: 14) {
+                    ForEach(parts, id: \.0) { part in
+                        HStack(spacing: 5) {
+                            Circle().fill(part.2).frame(width: 8, height: 8)
+                            Text("\(part.0) \(fileSize(part.1))")
+                        }
                     }
                 }
+                .font(.callout)
+                .foregroundStyle(.secondary)
             }
-            .font(.callout)
-            .foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
-    }
-}
-
-private struct Warning: View {
-    let text: String
-
-    var body: some View {
-        Label(text, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
     }
 }
 
@@ -398,10 +399,10 @@ struct FinishSettings: View {
                 }
             }
             if !settings.finishRuleIsSafe {
-                Warning(text: "qBittorrent is set to remove finished downloads. Applying a choice here changes that to stopping them.")
+                Outcome("qBittorrent is set to remove finished downloads. Applying a choice here changes that to stopping them.")
             }
             if !settings.cleanupIsOff {
-                Warning(text: "Radarr or Sonarr may remove finished downloads. Turn that off there before changing this.")
+                Outcome("Radarr or Sonarr may remove finished downloads. Turn that off there before changing this.")
             }
             applyRow(isSaving: isSaving) {
                 isSaving = true
@@ -496,22 +497,15 @@ struct VPNSettings: View {
     @State private var confirming: Action?
     @State private var isSending = false
 
-    private var isChanging: Bool { isSending || vpn?.change?.state == .running }
+    private var isChanging: Bool { isSending || vpn?.isChanging == true }
 
     var body: some View {
         Section("VPN") {
             if let vpn {
                 status(vpn)
-                if let failure, store.server == .answering { Warning(text: failure) }
-                if let change = vpn.change, change.state != .done || Date.now.timeIntervalSince1970 - change.time < 600 {
-                    HStack(spacing: 8) {
-                        if change.state == .running { ProgressView().controlSize(.small) }
-                        if change.state == .failed {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                        }
-                        Text(change.message)
-                            .foregroundStyle(change.state == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
-                    }
+                if let failure, store.serverNow == .answering { Outcome(failure) }
+                if let change = vpn.change, change.state == .failed || change.state == .done && Date.now.timeIntervalSince1970 - change.time < 600 {
+                    Outcome(change.message, isDone: change.state == .done)
                 }
                 if !vpn.location.isEmpty { LabeledContent("Location", value: vpn.location) }
                 if vpn.port > 0 {
@@ -559,24 +553,28 @@ struct VPNSettings: View {
         }
     }
 
-    /// Whether it is connected and whether downloads only go through it, readable at a glance.
-    /// Gray while the last read failed, so an old green shield never looks current.
+    /// Whether it is connected and whether downloads only go through it, readable at a glance. Grey while a change someone
+    /// asked for runs, whose words it then has, and unknown once a read failed or Docker stopped, so an old green shield
+    /// never looks current.
     private func status(_ vpn: VPN) -> some View {
         let (symbol, tint): (String, Color) = !vpn.healthy ? ("xmark.shield.fill", .red)
             : vpn.protected ? ("checkmark.shield.fill", .green) : ("exclamationmark.shield.fill", .orange)
-        // Gray too during a change someone asked for: the row below says what is happening.
-        return header(symbol: symbol, tint: failure != nil || store.server != .answering || isChanging ? .secondary : tint) {
+        let isUnknown = !vpn.isChanging && (failure != nil || store.serverNow != .answering)
+        return header(symbol: vpn.isChanging ? nil : isUnknown ? "questionmark" : symbol, tint: isUnknown || isChanging ? .secondary : tint) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(vpn.healthy ? "Connected" : "Not connected").font(.title3.weight(.semibold))
-                Text(vpn.protected ? "Only through the VPN" : "VPN protection needs checking")
-                    .foregroundStyle(vpn.protected || isChanging ? AnyShapeStyle(.secondary) : AnyShapeStyle(Look.amber))
+                Text(vpn.isChanging ? vpn.place : isUnknown ? "Unknown" : vpn.healthy ? "Connected" : "Not connected")
+                    .font(.title3.weight(.semibold))
+                if !isUnknown {
+                    Text(vpn.isChanging ? "Downloads wait until it’s done" : vpn.protected ? "Only through the VPN" : "VPN protection needs checking")
+                        .foregroundStyle(vpn.protected || isChanging ? AnyShapeStyle(.secondary) : AnyShapeStyle(Look.amber))
+                }
             }
             Spacer(minLength: 12)
             Button("Reconnect…") { confirming = .reconnect }.disabled(isChanging)
         }
     }
 
-    /// A round status badge, then the rest of the row. No symbol means still loading.
+    /// A round status badge, then the rest of the row. No symbol means loading, or changing.
     private func header(symbol: String?, tint: Color, @ViewBuilder content: () -> some View) -> some View {
         HStack(spacing: 12) {
             ZStack {
@@ -600,7 +598,8 @@ struct VPNSettings: View {
             if vpn == nil, Preview.word("edit") != nil { country = "Netherlands" }     // For tests/screens.
             (vpn, failure) = (new, nil)
         } catch {
-            failure = error.localizedDescription
+            // A read can fail while it changes, as its parts are made anew.
+            if !isChanging, !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 

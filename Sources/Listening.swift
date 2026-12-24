@@ -13,7 +13,7 @@ struct BookPlayer: View {
             Picture(id: picture, title: playback?.title ?? book?.title ?? "", symbol: "headphones", width: 220)
                 .shadow(color: .black.opacity(0.3), radius: 14, y: 8)
             Text(playback?.title ?? book?.title ?? " ").font(.title2.bold()).multilineTextAlignment(.center).padding(.top, 20)
-            Text(playback?.subtitle ?? book?.author ?? " ").foregroundStyle(.secondary).padding(.top, 2)
+            Text(playback?.subtitle ?? book?.author ?? " ").foregroundStyle(Look.onBackdrop).padding(.top, 2)
             Spacer(minLength: 20)
             ListeningControls(playback: playback, isCompact: false).frame(maxWidth: 520)
         }
@@ -65,7 +65,7 @@ struct ListeningControls: View {
                             clock(span.upperBound - now, left: true)
                         }
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Look.onBackdrop)
                     }
                     // Nothing to place on it until the book is open: the knob would jump from the start.
                     .opacity(playback == nil ? 0 : 1)
@@ -77,7 +77,7 @@ struct ListeningControls: View {
                         }
                         transport
                     }
-                    Text(left(from: now)).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                    Text(left(from: now)).font(.callout).foregroundStyle(Look.onBackdrop).monospacedDigit()
                 }
             }
         }
@@ -87,6 +87,7 @@ struct ListeningControls: View {
         HStack(spacing: isCompact ? 14 : 30) {
             Button("Back \(player.skipBack) Seconds", systemImage: "gobackward.\(player.skipBack)") { player.skip(by: -Double(player.skipBack)) }
                 .font(isCompact ? .title3 : .title)
+                .keyboardShortcut(isCompact ? nil : KeyboardShortcut(.leftArrow, modifiers: []))     // As in a film.
             Button(player.isPaused ? "Play" : "Pause", systemImage: player.isPaused ? "play.fill" : "pause.fill") { player.togglePlay() }
                 .font(isCompact ? .title2 : .system(size: 40))
                 .frame(width: isCompact ? 28 : 52)
@@ -98,6 +99,7 @@ struct ListeningControls: View {
                 player.skip(by: Double(player.skipForward))
             }
                 .font(isCompact ? .title3 : .title)
+                .keyboardShortcut(isCompact ? nil : KeyboardShortcut(.rightArrow, modifiers: []))
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.plain)
@@ -128,7 +130,7 @@ struct ListeningControls: View {
         return Text(left ? "−" + text : text)
             .monospacedDigit()
             .font(isCompact ? .callout : nil)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(isCompact ? .secondary : Look.onBackdrop)
             .frame(minWidth: 44, alignment: left ? .trailing : .leading)
     }
 
@@ -153,8 +155,7 @@ struct ListeningControls: View {
     /// The book's time left at this speed, as Apple's Books counts it; a space while it starts, keeping the line.
     private func left(from time: Double) -> String {
         guard playback != nil else { return " " }
-        let seconds = max(duration - time, 0) / Double(max(player.speed, 0.5))
-        return Duration.seconds(max(seconds, 60)).formatted(.units(allowed: [.hours, .minutes], width: .narrow)) + " left"
+        return timeLeft(max(duration - time, 0) / Double(max(player.speed, 0.5)))
     }
 }
 

@@ -27,6 +27,9 @@ What can go wrong (tests/failure-modes.md, 435 to 450), each checked below:
   read keeps its last copy; Hardcover asked in batches.
 - Genres: only books whose own top three genres hold it.
 - Pictures: only Hardcover's own picture folders become a picture ID.
+- A book that failed or was cancelled comes with Shelfmark's own words for why, unless they hold a link or a path. Try
+  Again has Shelfmark try the same copy, and says so when it can't. Remove leaves it off the list until the book is
+  asked for again, and never one still on its way.
 - The Hardcover token and Shelfmark's password never show in a reply or the output.
 """
 import contextlib
@@ -192,14 +195,14 @@ class Fakes:
     """Hardcover, Shelfmark and Wikidata as the helper sees them. Hardcover's `mode` is ok, hang (answers after 10 s,
     past the helper's 8) or refuse (401); Shelfmark's is ok or down; Wikidata's names the awards it fails for."""
     hardcover, shelfmark, wikidata_down = 'ok', 'ok', set()
-    log, downloads, tasks = [], [], {}
+    log, downloads, tasks, retry = [], [], {}, 200     # `retry`: what Shelfmark answers to a retry.
     lock = threading.Lock()
 
     @classmethod
     def reset(cls):
         with cls.lock:
             cls.hardcover, cls.shelfmark, cls.wikidata_down = 'ok', 'ok', set()
-            cls.log, cls.downloads = [], []
+            cls.log, cls.downloads, cls.retry = [], [], 200
             cls.tasks = {'downloading': {'t1': {'title': 'Signal Lost', 'author': 'Ada Quill', 'content_type': 'ebook',
                                                 'progress': 40, 'added_time': time.time() - 60}},
                          'error': {'t2': {'title': 'Signal Found', 'author': 'Ada Quill', 'content_type': 'ebook',
@@ -282,6 +285,17 @@ class Server(http.server.BaseHTTPRequestHandler):
         if self.path == '/api/auth/login':
             self.note('shelfmark', 'login')
             return self.reply(200, {'success': body == {'username': 'reader', 'password': SHELF_PASSWORD}})
+        if self.path.startswith('/api/download/') and self.path.endswith('/retry'):
+            key = urllib.parse.unquote(self.path.removeprefix('/api/download/').removesuffix('/retry'))
+            self.note('shelfmark', 'retry', task=key)
+            with Fakes.lock:
+                task = next((tasks[key] for tasks in Fakes.tasks.values() if key in tasks), None)
+                if Fakes.retry != 200 or task is None:
+                    return self.reply(Fakes.retry if task else 404, {'error': 'Download cannot be retried'})
+                for tasks in Fakes.tasks.values():
+                    tasks.pop(key, None)
+                Fakes.tasks.setdefault('queued', {})[key] = task
+            return self.reply(200, {'status': 'queued', 'book_id': key})
         if self.path == '/api/releases/download':
             self.note('shelfmark', 'download', release=body)
             with Fakes.lock:
@@ -412,7 +426,9 @@ def main():
     home = Home(server.server_address[1])
     try:
         Fakes.reset()
-        get(home)
+        unfinished(home)
+        Fakes.reset()
+        get(home)     # While the sweeps its bookBrowse started still ask Hardcover: a page goes before them.
         Fakes.reset()
         browse(home)
         Fakes.reset()
@@ -493,6 +509,67 @@ def get(home):
     Fakes.shelfmark = 'down'
     reply, _ = home.ask('bookGet', hardcover=900205, format='ebook')
     check('Shelfmark not answering: refused in a sentence', not reply.get('ok') and reply.get('message'), reply)
+
+
+def unfinished(home):
+    failed = {'title': 'Harbor One', 'author': 'Cy Voss', 'content_type': 'audiobook', 'progress': 12, 'added_time': time.time() - 90}
+    odd = 'prowlarr:https://indexer.example/a b/3?x=1#y'     # An ID as Shelfmark makes them from a release's.
+    Fakes.tasks['error'] = {odd: {**failed, 'status_message': 'No seeders for 30 minutes'},
+                            't3': {**failed, 'title': 'Harbor Two', 'status_message': 'GET http://prowlarr:9696/1/download?apikey=SECRET failed'},
+                            't4': {**failed, 'title': 'Harbor Three', 'status_message': 'Could not move /books/ingest/a.epub'},
+                            't5': {**failed, 'title': 'Harbor Four', 'status_message': None},
+                            't7': {**failed, 'title': 'Harbor Six', 'status_message': 'indexer.example/dl?passkey=0123SECRET refused'},
+                            't8': {**failed, 'title': 'Harbor Seven', 'status_message': "Pool(host='10.0.0.5', port=9696): timed out"}}
+    Fakes.tasks['cancelled'] = {'t6': {**failed, 'title': 'Harbor Five', 'status_message': 'Cancelled'}}
+    listed = lambda: {b['title']: b for b in data(home.ask('books')[0]).get('books') or []}
+    before = listed()
+    going, lost = before['Signal Lost'], before['Harbor One']
+    check('A failed book comes with why', lost['reason'] == 'No seeders for 30 minutes' and before['Harbor Five']['reason'] == 'Cancelled'
+          and going['reason'] == '', [b['reason'] for b in before.values()])
+    check('… but never with a link, an address, a path or a key', all(before[f'Harbor {t}']['reason'] == '' for t in ('Two', 'Three', 'Four', 'Six', 'Seven'))
+          and 'SECRET' not in json.dumps(before))
+
+    reply, _ = home.ask('bookRetry', id=lost['id'])
+    check('Try Again: Shelfmark is asked to try that very one', reply.get('ok') and [c['task'] for c in Fakes.calls('shelfmark', 'retry')] == [odd],
+          (reply, Fakes.calls('shelfmark', 'retry')))
+    again = {b['id']: b for b in data(home.ask('books')[0])['books']}
+    check('… and it is on its way again', again[lost['id']]['state'] == 'queued' and again[lost['id']]['reason'] == '', again[lost['id']])
+    reply, _ = home.ask('bookRetry', id=lost['id'])
+    check('… once: a second press changes nothing', not reply.get('ok') and 'no longer among the ones that failed' in reply.get('message', '')
+          and len(Fakes.calls('shelfmark', 'retry')) == 1, reply)
+    for code in (404, 405, 409):
+        Fakes.retry = code
+        reply, _ = home.ask('bookRetry', id=before['Harbor Four']['id'])
+        check(f'… and one Shelfmark can’t try again says what to do ({code})', not reply.get('ok') and 'choose another one' in reply.get('message', '').lower(), reply)
+    Fakes.retry = 200
+
+    reply, _ = home.ask('bookRemove', id=before['Harbor Four']['id'])
+    now = listed()
+    check('Remove: it’s off the list, and only it', reply.get('ok') and 'Harbor Four' not in now and len(now) == len(before) - 1, sorted(now))
+    reply, _ = home.ask('bookRemove', id=before['Harbor Five']['id'])
+    check('… a second one too, and the first stays off', reply.get('ok') and not {'Harbor Four', 'Harbor Five'} & set(listed()), sorted(listed()))
+    check('… for Discover’s requests as well', not {'Harbor Four', 'Harbor Five'} & {r['title'] for r in data(home.ask('bookBrowse')[0]).get('requests') or []})
+    reply, _ = home.ask('bookRemove', id=going['id'])
+    check('… and one still on its way can’t be removed', not reply.get('ok') and going['title'] in listed(), reply)
+    Fakes.tasks['error']['t5']['added_time'] = time.time()
+    check('Asked for again, it shows again when it fails again', 'Harbor Four' in listed(), sorted(listed()))
+    home.ask('bookRemove', id=before['Harbor Seven']['id'])
+    gone = 'Harbor Seven' not in listed()
+    home.ask('bookRetry', id=before['Harbor Seven']['id'])     # From another device, whose list still had it.
+    Fakes.tasks['error']['t8'] = Fakes.tasks['queued'].pop('t8')     # Shelfmark keeps when it was first asked for.
+    check('… and one tried again from another device too', gone and 'Harbor Seven' in listed(), sorted(listed()))
+    del Fakes.tasks['cancelled']['t6']
+    home.ask('bookRemove', id=before['Harbor Two']['id'])
+    check('What Shelfmark no longer lists is forgotten here too', set(home.kept('removed-books.json')) == {before['Harbor Four']['id'], before['Harbor Two']['id']},
+          home.kept('removed-books.json'))
+    (home.path / 'removed-books.json').write_text('[')
+    check('A damaged list hides nothing', 'Harbor Two' in listed())
+    refused = [home.ask(action, id=id)[0].get('message', '') for id in ('t5', '', 'A' * 64, None) for action in ('bookRetry', 'bookRemove')]
+    check('Anything but a book’s ID is refused', all('not allowed' in words for words in refused), refused)
+    Fakes.shelfmark = 'down'
+    reply, _ = home.ask('bookRemove', id=before['Harbor Three']['id'])
+    check('Shelfmark not answering: Remove says so', not reply.get('ok') and 'did not answer' in reply.get('message', ''), reply)
+    Fakes.shelfmark = 'ok'
 
 
 def browse(home):

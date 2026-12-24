@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import SwiftUI
 import VideoToolbox
 
@@ -14,7 +15,7 @@ nonisolated struct Kept: Codable, Sendable {
     let next: Playback.Next?
     let segments: [Playback.Segment]
     let position: Double
-    let played: Bool
+    var played: Bool
     let size: Int
     /// The download's audio language ("hin"), which picks its subtitles, and the title's original language. Nil from
     /// a helper older than Dec 7: the language is then read from the file once.
@@ -30,7 +31,10 @@ nonisolated struct Kept: Codable, Sendable {
 /// the file once they have come (`Packer`), so Apple's menu lists them, and the overlay still draws them from their
 /// files. The file has the original picture, HDR and Dolby Vision kept, wherever this Mac plays it (`plays`), or is a
 /// smaller copy the server makes at the height the person picks, HDR kept (`DownloadChoice`). An audiobook is one file
-/// of AAC sound with its chapters.
+/// of AAC sound with its chapters. Through the front door, a download cut off part way (the network dropped, the Mac
+/// slept or the app quit) goes on from where it got to: the part that came is kept in its own folder (`partial`), with
+/// the tag the front door gave it, and the front door, which keeps what it makes, sends only the rest. The list of
+/// what waits is kept too (waiting.json), so a download carries on when the app opens again.
 @Observable final class Downloaded {
     static let shared = Downloaded()
 
@@ -62,6 +66,8 @@ nonisolated struct Kept: Codable, Sendable {
         var height: Int? = nil
         /// When it was played to the end, here or per Jellyfin, for Remove Watched.
         var watched: Date? = nil
+        /// Played to the end, here or elsewhere, and not begun again. Past nine tenths of it is the end, as in Jellyfin.
+        var isWatched: Bool { place > 0 ? place >= kept.duration * 0.9 : watched != nil || kept.played }
 
         var card: String { "kept:" + id }
 
@@ -78,6 +84,33 @@ nonisolated struct Kept: Codable, Sendable {
         let height: Int
         var id: String { Downloaded.key(playable) }
         var card: String { "waiting:" + id }
+
+        /// As waiting.json keeps it.
+        nonisolated struct Kept: Codable {
+            let id: String
+            let picture: String?
+            let title, subtitle, language: String
+            let height: Int
+        }
+
+        var kept: Kept { Kept(id: id, picture: playable.picture, title: title, subtitle: subtitle, language: language, height: height) }
+
+        init(playable: Playable, title: String, subtitle: String, language: String, height: Int) {
+            (self.playable, self.title, self.subtitle, self.language, self.height) = (playable, title, subtitle, language, height)
+        }
+
+        init(_ kept: Kept) {
+            let parts = kept.id.split(separator: ":", maxSplits: 1).map(String.init)
+            self.init(playable: Playable(kind: Playable.Kind(rawValue: parts[0]) ?? .movie, id: parts.last ?? "", picture: kept.picture),
+                      title: kept.title, subtitle: kept.subtitle, language: kept.language, height: kept.height)
+        }
+    }
+
+    /// What of the first one waiting has come, kept beside its part of the file (about.json): the front door's tag for
+    /// it, and about how large it will be.
+    nonisolated struct Partial: Codable {
+        var tag: String?
+        var size: Int
     }
 
     enum State: Equatable {
@@ -86,13 +119,19 @@ nonisolated struct Kept: Codable, Sendable {
 
     private(set) var titles: [Title] = []
     /// Asked for and not yet downloaded, in order: the first is downloading.
-    private(set) var waiting: [Waiting] = []
+    private(set) var waiting: [Waiting] = [] {
+        didSet { if waiting != oldValue { saveWaiting() } }
+    }
+    /// Why the first one waiting isn't coming just now, when it was cut off and is tried again: "Reconnecting".
+    private(set) var pause: String?
     /// How the first one waiting is coming: how far, how fast, and how far the server has re-encoded it.
     private(set) var pace = Pace()
     /// How far the first one waiting has got.
     var progress: Double { pace.fraction }
     /// Why the last download didn't finish, for the window's alert.
     var failure: String?
+    /// The one Remove Download was chosen for, which the main window asks about.
+    var removing: Removal?
     @ObservationIgnored private var task: Task<Void, Never>?
     /// `pace` as it is measured, given to `pace` twice a second at most.
     @ObservationIgnored private var measuring = Pace()
@@ -111,15 +150,41 @@ nonisolated struct Kept: Codable, Sendable {
         return (beside ?? .temporaryDirectory).appending(path: "media-manager-downloaded")
     }()
     private static let index = root.appending(path: "index.json")
+    private static let waitingIndex = root.appending(path: "waiting.json")
+    /// Downloads removed with a place the server hasn't had: kept (owed.json) until it answers for each.
+    private static let owedIndex = root.appending(path: "owed.json")
+    @ObservationIgnored private var owed: [Title] = [] {
+        didSet { try? JSONEncoder().encode(owed).write(to: Self.owedIndex, options: .atomic) }
+    }
+    /// The list of downloads (index.json) was there and couldn't be read, as one a later build kept can be. It is left
+    /// as it is, with every download, for a build that reads it: nothing is kept over it, and nothing downloads.
+    private(set) var isUnreadable = false
+    /// Says so: in the first window to open each time the app runs, and when a download is asked for.
+    var isSayingUnreadable = false
+    static let unreadable = "Prism can’t read its list of downloads on this Mac. They are still here, and nothing new downloads until it can."
+
+    /// A list as it was kept: nil when its file isn't there yet. Throws when the file is there and can't be read.
+    private static func read<Value: Decodable>(_ file: URL) throws -> Value? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return try JSONDecoder().decode(Value.self, from: Data(contentsOf: file))
+    }
 
     private init() {
-        titles = (try? JSONDecoder().decode([Title].self, from: Data(contentsOf: Self.index))) ?? []
+        do { titles = try Self.read(Self.index) ?? [] } catch { (isUnreadable, isSayingUnreadable) = (true, true) }
         titles.removeAll { !FileManager.default.fileExists(atPath: Self.file($0).path) }
-        // Anything else in the folder is a download that never finished: the app quit, or crashed, while it came. Books
-        // holds the downloaded ebooks (Reader).
-        let known = Set(titles.map(\.kept.id) + ["index.json", "Books"])
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: Self.root.path)) ?? [] where !known.contains(name) {
-            try? FileManager.default.removeItem(at: Self.root.appending(path: name))
+        let owing: [Title]? = try? Self.read(Self.owedIndex) ?? []
+        owed = owing ?? []
+        let kept: [Waiting.Kept]? = try? Self.read(Self.waitingIndex) ?? []
+        waiting = (kept ?? []).map(Waiting.init).filter { wanted in !titles.contains { $0.id == wanted.id } }
+        // A part of a download that isn't waiting to go on never finished: the app quit, or crashed, while it came.
+        // Nothing else in the folder goes: a folder neither list names may be a download one of them lost. And nothing
+        // goes while either list couldn't be read.
+        if !isUnreadable, kept != nil {
+            let wanted = Set(waiting.map { Self.partial($0).lastPathComponent })
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: Self.root.path)) ?? []
+            where name.hasPrefix("partial-") && !wanted.contains(name) {
+                try? FileManager.default.removeItem(at: Self.root.appending(path: name))
+            }
         }
         for title in titles {
             for suffix in ["mp4", "m4v", "mov"] {     // A packing the app quit during.
@@ -130,25 +195,57 @@ nonisolated struct Kept: Codable, Sendable {
             }
         }
         packNext()     // Downloads from before packing, in place.
+        // What was coming when the app quit goes on from where it got to.
+        if !waiting.isEmpty { Task { startNext() } }
     }
 
     static func key(_ playable: Playable) -> String { playable.kind.rawValue + ":" + playable.id }
     private static func folder(_ title: Title) -> URL { root.appending(path: title.kept.id) }
     private static func file(_ title: Title) -> URL { folder(title).appending(path: "video.mp4") }
+    /// Where a download waiting keeps what has come of it, until it is whole.
+    private static func partial(_ wanted: Waiting) -> URL {
+        root.appending(path: "partial-" + wanted.id.replacing(":", with: "-"))
+    }
 
     func title(for playable: Playable) -> Title? { titles.first { $0.id == Self.key(playable) } }
+    /// While it is still to come, or coming.
+    func wanted(_ playable: Playable) -> Waiting? { waiting.first { $0.id == Self.key(playable) } }
+
+    /// "35%" while it comes, "Waiting" until it does, for an episode in its row.
+    func comingWords(for playable: Playable) -> String? {
+        switch state(of: playable) {
+        case .downloading(let progress): percentDone(progress)
+        case .waiting: "Waiting"
+        case .none, .kept: nil
+        }
+    }
 
     func state(of playable: Playable) -> State {
         let key = Self.key(playable)
         if titles.contains(where: { $0.id == key }) { return .kept }
-        if waiting.first?.id == key, task != nil { return .downloading(progress) }
+        if waiting.first?.id == key, task != nil, pause == nil { return .downloading(progress) }
         return waiting.contains { $0.id == key } ? .waiting : .none
+    }
+
+    /// How far a download that was cut off part way had come, while it waits to go on: nil for one that hasn't started.
+    func soFar(of playable: Playable) -> Double? {
+        guard let wanted = waiting.first(where: { $0.id == Self.key(playable) }), state(of: playable) == .waiting,
+              let about = Self.partialAbout(wanted), about.size > 0 else { return nil }
+        let have = Self.had(wanted)
+        return have > 0 ? min(Double(have) / Double(about.size), 0.99) : nil
+    }
+
+    /// What a waiting download's row says while it doesn't come: out of reach, that it waits for the server; cut off
+    /// and tried again, "Reconnecting"; else "Waiting".
+    func waitingWords(for wanted: Waiting) -> String {
+        !Reach.shared.isOnline ? "Waiting for \(Helper.serverName)" : waiting.first?.id == wanted.id ? pause ?? "Waiting" : "Waiting"
     }
 
     /// `language` picks the audio, as the show's remembered language does when it streams; "" takes Settings' audio
     /// language, and Original there the original language. `height` is one of its `DownloadChoice`s.
     func download(_ playable: Playable, title: String, subtitle: String, language: String = "", height: Int) {
         guard state(of: playable) == .none else { return }
+        guard !isUnreadable else { return isSayingUnreadable = true }
         let preferred = Preferences.shared.values.audioLanguage
         let language = language.isEmpty && preferred != "original" && playable.kind != .book ? preferred : language
         waiting.append(Waiting(playable: playable, title: title, subtitle: subtitle, language: language, height: height))
@@ -159,13 +256,29 @@ nonisolated struct Kept: Codable, Sendable {
         let key = Self.key(playable)
         if waiting.first?.id == key, let task {
             task.cancel()
-        } else {
+        } else if let wanted = waiting.first(where: { $0.id == key }) {
             waiting.removeAll { $0.id == key }
+            forget(wanted)
         }
     }
 
+    /// A download no longer wanted: what came of it goes, and so does the server's copy.
+    private func forget(_ wanted: Waiting) {
+        try? FileManager.default.removeItem(at: Self.partial(wanted))
+        Helper.forgetSave(Self.fields(wanted))
+    }
+
+    private func saveWaiting() {
+        try? FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(waiting.map(\.kept)).write(to: Self.waitingIndex, options: .atomic)
+    }
+
     func remove(_ title: Title) {
-        if title.unsent != nil { Task { _ = await exchange(title) } }     // Its place still goes to Jellyfin.
+        // Its place still goes to Jellyfin: now, or when the server next answers.
+        if title.unsent != nil {
+            owed = owed.filter { $0.id != title.id } + [title]
+            Task { _ = await exchange(title) }
+        }
         // A book's ebook goes with its audiobook.
         if title.playable.kind == .book,
            let ebook = BookShelf.shared.books?.first(where: { $0.audiobook?.item == title.playable.id })?.ebook {
@@ -182,88 +295,168 @@ nonisolated struct Kept: Codable, Sendable {
     func reachable() { startNext() }
 
     private func startNext() {
-        guard task == nil, Reach.shared.isOnline, let first = waiting.first else { return }
-        (pace, measuring) = (Pace(), Pace())
+        guard task == nil, !isUnreadable, Reach.shared.isOnline, let first = waiting.first else { return }
+        (pace, measuring, pause) = (Pace(), Pace(), nil)
         task = Task {
             let waits = await fetch(first)
             watching?.cancel()
             task = nil
+            pause = nil
             if waits { return }
             waiting.removeAll { $0.id == first.id }
             startNext()
         }
     }
 
-    /// Returns whether it waits for the server, which went away part way.
+    /// The request for a download, the same each time it is asked for, so the front door finds what it kept of it.
+    private static func fields(_ wanted: Waiting) -> sending [String: Any] {
+        ["what": wanted.playable.kind.rawValue, "device": Player.device, "language": wanted.language,
+         "id": wanted.playable.kind == .movie ? Int(wanted.playable.id) ?? 0 : wanted.playable.id,
+         "plays": plays, "height": wanted.height]
+    }
+
+    /// How many bytes of a download waiting have come.
+    private static func had(_ wanted: Waiting) -> Int {
+        (try? partial(wanted).appending(path: "video.mp4").resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+    }
+
+    private static func partialAbout(_ wanted: Waiting) -> Partial? {
+        (try? Data(contentsOf: partial(wanted).appending(path: "about.json"))).flatMap { try? JSONDecoder().decode(Partial.self, from: $0) }
+    }
+
+    /// Seconds before each try again of a download cut off while the server still answers.
+    private static let tries: [Double] = [3, 10, 30, 60, 120]
+
+    /// Returns whether it waits for the server, which went away part way. Cut off while the server still answers, it
+    /// is tried again, going on from where it got to, until five tries in a row bring nothing; a refusal, a file that
+    /// isn't whole, or no room end it.
     private func fetch(_ wanted: Waiting) async -> Bool {
-        let partial = Self.root.appending(path: "partial-" + UUID().uuidString)
-        // Not while it downloads: a Mac asleep drops the link, and the download starts again from nothing.
+        var again = 0
+        while true {
+            let had = Self.had(wanted)
+            do {
+                try await fetchOnce(wanted)
+                return false
+            } catch is CancellationError {
+                forget(wanted)
+                return false
+            } catch let error as Helper.Failure where error.isNoAnswer {
+                // Cut off: by the server going away, it waits and goes on by itself once the server answers.
+                if await !Reach.shared.isThere() { return true }
+                if Self.had(wanted) > had { again = 0 }     // It got further: the tries start over.
+                guard again < Self.tries.count else {
+                    failure = "\(wanted.title) didn’t download. " + error.localizedDescription
+                    break
+                }
+                pause = "Reconnecting"
+                do { try await Task.sleep(for: .seconds(Self.tries[again])) } catch {
+                    forget(wanted)
+                    return false
+                }
+                again += 1
+                pause = nil
+                (pace, measuring) = (Pace(), Pace())
+            } catch {
+                failure = "\(wanted.title) didn’t download. " + error.localizedDescription
+                break
+            }
+        }
+        forget(wanted)
+        return false
+    }
+
+    /// One try: the file from where it got to, its subtitles and poster, then it is kept. Throws `Helper.Failure.noAnswer`
+    /// when cut off, keeping what came.
+    private func fetchOnce(_ wanted: Waiting) async throws {
+        let partial = Self.partial(wanted)
+        // Not while it downloads: a Mac asleep drops the link.
         let activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
                                                              reason: "Downloading \(wanted.title)")
-        defer {
-            ProcessInfo.processInfo.endActivity(activity)
-            try? FileManager.default.removeItem(at: partial)
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+        let id = wanted.id, root = Self.root, video = partial.appending(path: "video.mp4")
+        try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
+        let about = partial.appending(path: "about.json")
+        let noted = Self.partialAbout(wanted)
+        let have = noted?.tag == nil ? 0 : (try? video.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        let tag = OSAllocatedUnfairLock<String?>(initialState: nil)
+        var kept: Kept = try await Helper.save(Self.fields(wanted), into: video, tag: noted?.tag) { given in
+            tag.withLock { $0 = given }
+        } start: { kept in
+            let free = (try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+                .volumeAvailableCapacityForImportantUsage ?? .max
+            guard Int64(max(kept.size - have, 0)) + 2_000_000_000 <= free else {
+                let size = Int64(kept.size).formatted(.byteCount(style: .file))
+                throw Helper.Failure.refused("There isn’t room on this Mac: it needs about \(size).")
+            }
+            // Kept before any of the file comes, so it can go on after a quit: the tag it comes under, and its size.
+            try? JSONEncoder().encode(Partial(tag: tag.withLock { $0 }, size: kept.size)).write(to: about, options: .atomic)
+            Task { @MainActor in
+                if Downloaded.shared.waiting.first?.id == id { Downloaded.shared.started(kept) }
+            }
+        } progress: { bytes in
+            Task { @MainActor in
+                if Downloaded.shared.waiting.first?.id == id { Downloaded.shared.wrote(bytes) }
+            }
         }
-        let id = wanted.id, root = Self.root
-        do {
-            try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
-            let fields: [String: Any] = ["what": wanted.playable.kind.rawValue, "device": Player.device, "language": wanted.language,
-                                         "id": wanted.playable.kind == .movie ? Int(wanted.playable.id) ?? 0 : wanted.playable.id,
-                                         "plays": Self.plays, "height": wanted.height]
-            var kept: Kept = try await Helper.save(fields, into: partial.appending(path: "video.mp4")) { kept in
-                let free = (try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
-                    .volumeAvailableCapacityForImportantUsage ?? .max
-                guard Int64(kept.size) + 2_000_000_000 <= free else {
-                    let size = Int64(kept.size).formatted(.byteCount(style: .file))
-                    throw Helper.Failure.refused("There isn’t room on this Mac: it needs about \(size).")
-                }
-                Task { @MainActor in
-                    if Downloaded.shared.waiting.first?.id == id { Downloaded.shared.started(kept) }
-                }
-            } progress: { bytes in
-                Task { @MainActor in
-                    if Downloaded.shared.waiting.first?.id == id { Downloaded.shared.wrote(bytes) }
-                }
+        // Text subtitles, as files.
+        var subtitles: [Playback.Subtitles] = []
+        for track in kept.subtitles {
+            let text = try? await Helper.subtitles(id: kept.id, source: kept.source, index: track.index)
+            if let text, (try? Data(text.utf8).write(to: partial.appending(path: "\(track.index).vtt"))) != nil {
+                subtitles.append(track)
             }
-            // Text subtitles, as files.
-            var subtitles: [Playback.Subtitles] = []
-            for track in kept.subtitles {
-                let text = try? await Helper.subtitles(id: kept.id, source: kept.source, index: track.index)
-                if let text, (try? Data(text.utf8).write(to: partial.appending(path: "\(track.index).vtt"))) != nil {
-                    subtitles.append(track)
-                }
-            }
-            kept.subtitles = subtitles
-            try Task.checkCancellation()
-            // Jellyfin's file ends cleanly even when its encoding died part way: its length tells.
-            let length = try await AVURLAsset(url: partial.appending(path: "video.mp4")).load(.duration).seconds
-            guard abs(length - kept.duration) <= 15 else { throw Helper.Failure.refused("\(Helper.serverName) stopped sending it part way.") }
-            if let picture = wanted.playable.picture {
-                await Pictures.shared.load(picture)
-                if let tiff = Pictures.shared.images[picture]?.tiffRepresentation,
-                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                    try? png.write(to: partial.appending(path: "poster.png"))
-                }
-            }
-            try Task.checkCancellation()
-            let folder = root.appending(path: kept.id)
-            try? FileManager.default.removeItem(at: folder)
-            try FileManager.default.moveItem(at: partial, to: folder)
-            let bytes = (try? folder.appending(path: "video.mp4").resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? kept.size
-            titles.removeAll { $0.id == id }
-            titles.append(Title(id: id, kept: kept, picture: wanted.playable.picture, bytes: bytes, added: .now,
-                                place: kept.played ? 0 : kept.position, unsent: nil, height: wanted.height))
-            save()
-            Notifier.shared.downloaded(wanted.title)
-            packNext()
-        } catch is CancellationError {
-        } catch {
-            // Cut off by the server going away: it waits, and starts again by itself once the server answers.
-            await Reach.shared.check()
-            if !Reach.shared.isOnline { return true }
-            failure = "\(wanted.title) didn’t download. " + error.localizedDescription
         }
-        return false
+        kept.subtitles = subtitles
+        try Task.checkCancellation()
+        // Ended early but cleanly, between two of the front door's pieces: it goes on from where it got to.
+        guard Self.isWhole(video) else { throw Helper.Failure.noAnswer }
+        // Jellyfin's file ends cleanly even when its encoding died part way: its length tells.
+        let length = try await AVURLAsset(url: video).load(.duration).seconds
+        guard abs(length - kept.duration) <= 15 else { throw Helper.Failure.refused("\(Helper.serverName) stopped sending it part way.") }
+        if let picture = wanted.playable.picture {
+            await Pictures.shared.load(picture)
+            if let tiff = Pictures.shared[picture]?.tiffRepresentation,
+               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                try? png.write(to: partial.appending(path: "poster.png"))
+            }
+        }
+        try Task.checkCancellation()
+        try? FileManager.default.removeItem(at: about)
+        let folder = root.appending(path: kept.id)
+        try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.moveItem(at: partial, to: folder)
+        let bytes = (try? folder.appending(path: "video.mp4").resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? kept.size
+        titles.removeAll { $0.id == id }
+        titles.append(Title(id: id, kept: kept, picture: wanted.playable.picture, bytes: bytes, added: .now,
+                            place: kept.played ? 0 : kept.position, unsent: nil, height: wanted.height))
+        save()
+        Notifier.shared.downloaded(wanted.title, wanted.playable)
+        Helper.forgetSave(Self.fields(wanted))     // It's here: the server's copy can go.
+        packNext()
+    }
+
+    /// An MP4 is a run of boxes, each giving its own size, and in a file cut short the last runs past its end. As the
+    /// phone's.
+    nonisolated private static func isWhole(_ file: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: file), let end = try? handle.seekToEnd() else { return false }
+        defer { try? handle.close() }
+        var at: UInt64 = 0
+        while at < end {
+            guard (try? handle.seek(toOffset: at)) != nil, let head = try? handle.read(upToCount: 16), head.count >= 8 else {
+                return false
+            }
+            let number = { (bytes: Data) in bytes.reduce(UInt64(0)) { $0 << 8 | UInt64($1) } }
+            var size = number(head.prefix(4))
+            if size == 1 {     // A size too large for 32 bits follows the box's type.
+                guard head.count == 16 else { return false }
+                size = number(head.suffix(8))
+            } else if size == 0 {
+                return true     // The last box, to the end of the file.
+            }
+            guard size >= 8, size <= end - at else { return false }
+            at += size
+        }
+        return end > 0
     }
 
     private func started(_ kept: Kept) {
@@ -358,6 +551,7 @@ nonisolated struct Kept: Codable, Sendable {
     }
 
     private func save() {
+        guard !isUnreadable else { return }
         try? FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
         try? JSONEncoder().encode(titles).write(to: Self.index, options: .atomic)
     }
@@ -368,7 +562,7 @@ nonisolated struct Kept: Codable, Sendable {
     /// here and says where Jellyfin has them; otherwise it plays at once from where this Mac last knew.
     func playback(of title: Title, fromStart: Bool) async -> Playback {
         var place = title.place
-        if Helper.isAnswering, let seen = await exchange(title) {
+        if Helper.isAnswering, let seen = await exchange(title, timeout: 3) {     // Play waits no longer for it.
             place = seen.played ? 0 : seen.position
             if let index = titles.firstIndex(where: { $0.id == title.id }), titles[index].unsent == nil {
                 titles[index].place = place
@@ -418,7 +612,7 @@ nonisolated struct Kept: Codable, Sendable {
 
     /// Tells Jellyfin where the person got to in each title watched here since it last heard.
     func sendPlaces() async {
-        for title in titles where title.unsent != nil { _ = await exchange(title) }
+        for title in titles + owed where title.unsent != nil { _ = await exchange(title) }
     }
 
     /// Where the server has the person in what is downloaded, from a read of the library, the books or a show's
@@ -426,16 +620,18 @@ nonisolated struct Kept: Codable, Sendable {
     /// here that the server hasn't had yet.
     func follow(_ action: String, _ reply: Data) {
         var places: [String: Double] = [:]
-        var played: Set<String> = []
+        var played: Set<String> = [], unplayed: Set<String> = []
         switch action {
         case "library":
             let library: Library? = try? Helper.decode(reply)
             for movie in library?.movies ?? [] { places["movie:\(movie.tmdbId)"] = movie.viewing.map { $0.played ? 0 : $0.position } ?? 0 }
             played = Set((library?.movies ?? []).filter { $0.viewing?.played == true }.map { "movie:\($0.tmdbId)" })
+            unplayed = Set((library?.movies ?? []).filter { $0.viewing?.played == false }.map { "movie:\($0.tmdbId)" })
         case "episodes":
             let list: Episodes? = try? Helper.decode(reply)
             for episode in list?.episodes ?? [] { places["episode:" + episode.id] = episode.played ? 0 : episode.position }
             played = Set((list?.episodes ?? []).filter(\.played).map { "episode:" + $0.id })
+            unplayed = Set((list?.episodes ?? []).filter { !$0.played }.map { "episode:" + $0.id })
         case "bookLibrary":
             let books: BookLibrary? = try? Helper.decode(reply)
             for audio in books?.books.compactMap(\.audiobook) ?? [] { places["book:" + audio.item] = audio.resumeAt ?? 0 }
@@ -446,9 +642,18 @@ nonisolated struct Kept: Codable, Sendable {
         for index in titles.indices where titles[index].unsent == nil {
             if let place = places[titles[index].id], place != titles[index].place { (titles[index].place, changed) = (place, true) }
         }
-        // Watched elsewhere since it came: not one that was already watched when it was downloaded, to watch again.
-        for index in titles.indices where played.contains(titles[index].id) && titles[index].watched == nil && !titles[index].kept.played {
-            (titles[index].watched, changed) = (.now, true)
+        for index in titles.indices where titles[index].unsent == nil {
+            let title = titles[index]
+            // Watched elsewhere since it came: not one that was already watched when it was downloaded, to watch again, nor
+            // one marked as unwatched here just now, as this reply may have been asked for before that.
+            if played.contains(title.id), title.watched == nil, !title.kept.played,
+               unmarked[title.id].map({ $0.timeIntervalSinceNow < -120 }) ?? true {
+                (titles[index].watched, changed) = (.now, true)
+            }
+            // Marked as unwatched elsewhere, or being watched again: Remove Watched leaves it here.
+            if unplayed.contains(title.id), title.watched != nil || title.kept.played {
+                (titles[index].watched, titles[index].kept.played, changed) = (nil, false, true)
+            }
         }
         if changed {
             save()
@@ -459,7 +664,8 @@ nonisolated struct Kept: Codable, Sendable {
     // MARK: Watched, and room
 
     /// A download played to its end here: kept as watched, for Remove Watched, and with Download Next Episode on, the
-    /// episode after it downloads too, at the same height where it comes in that, else the nearest below. As the phone's.
+    /// episode after it downloads too, at the same height where it comes in that, else the nearest below. Out of reach of
+    /// the server, it waits with the other downloads until the server answers. As the phone's.
     func watched(_ id: String) {
         guard let index = titles.firstIndex(where: { $0.kept.id == id }) else { return }
         if titles[index].watched == nil {
@@ -467,26 +673,39 @@ nonisolated struct Kept: Codable, Sendable {
             save()
         }
         let title = titles[index]
-        guard UserDefaults.standard.bool(forKey: "downloadNextEpisode"), Reach.shared.isOnline, let next = title.kept.next,
+        guard UserDefaults.standard.bool(forKey: "downloadNextEpisode"), let next = title.kept.next,
               state(of: .episode(next.id)) == .none else { return }
         let show = OnThisMac.names(title.kept.title, title.kept.subtitle, .episode).0
         Task {
-            // The show's episodes say what the next can be: its show is found in the library by name. Else it comes
-            // as the original.
+            // The show's episodes say what the next can be: its show is found in the library by name. Unread, the server
+            // picks the nearest to the height asked for.
             struct Rows: Decodable {
                 struct Row: Decodable { let id: String; let choices: [DownloadChoice] }
                 let episodes: [Row]
             }
             var choices: [DownloadChoice] = []
-            if let tvdb = LibraryStore.shared.library?.shows?.first(where: { $0.title == show })?.tvdbId,
+            if Reach.shared.isOnline, let tvdb = LibraryStore.shared.library?.shows?.first(where: { $0.title == show })?.tvdbId,
                let rows: Rows = try? await Helper.call("episodes", ["tvdb": tvdb], timeout: 40) {
                 choices = rows.episodes.first { $0.id == next.id }?.choices ?? []
             }
             download(.episode(next.id, picture: title.picture), title: next.title,
                      subtitle: show.isEmpty ? next.subtitle : "\(show) · \(next.subtitle)", language: title.kept.language ?? "",
-                     height: DownloadChoice.nearest(title.height ?? 0, in: choices)?.height ?? 0)
+                     height: DownloadChoice.nearest(title.height ?? 0, in: choices)?.height ?? title.height ?? 0)
         }
     }
+
+    /// Marked as unwatched: its tick goes, it starts from the beginning next, and Remove Watched leaves it here.
+    func unwatched(_ playable: Playable) {
+        guard let index = titles.firstIndex(where: { $0.id == Self.key(playable) }) else { return }
+        unmarked[titles[index].id] = .now
+        titles[index].watched = nil
+        titles[index].kept.played = false
+        (titles[index].place, titles[index].unsent) = (0, nil)
+        save()
+    }
+
+    /// When a title was last marked as unwatched here, since the app opened.
+    @ObservationIgnored private var unmarked: [Title.ID: Date] = [:]
 
     /// Removes the downloads watched long enough ago, as Settings' Remove watched has it.
     func sweep() {
@@ -522,14 +741,14 @@ nonisolated struct Kept: Codable, Sendable {
     /// Sends the place watched here, if Jellyfin hasn't had it, and returns where Jellyfin has the person after: nil
     /// when the server didn't answer. Jellyfin keeps it only if nothing played the title since. A book's goes to
     /// Audiobookshelf (`bookPlace`), by the same rule.
-    private func exchange(_ title: Title) async -> Viewing? {
+    private func exchange(_ title: Title, timeout: TimeInterval = 10) async -> Viewing? {
         let isBook = title.kept.what == "book"
         var fields: [String: Any] = ["id": title.kept.id, "position": title.unsent == nil ? NSNull() : title.place,
                                      "at": (title.unsent ?? .now).timeIntervalSince1970]
         if !isBook { fields.merge(["what": title.kept.what, "device": Player.device]) { $1 } }
         let seen: Viewing?
         do {
-            seen = try await Helper.call(isBook ? "bookPlace" : "place", fields, timeout: 10)
+            seen = try await Helper.call(isBook ? "bookPlace" : "place", fields, timeout: timeout)
         } catch Helper.Failure.refused {
             // A helper older than `bookPlace` refuses it: a book's place waits here for one that knows it.
             if isBook { return nil }
@@ -542,6 +761,7 @@ nonisolated struct Kept: Codable, Sendable {
             titles[index].unsent = nil
             save()
         }
+        if title.unsent != nil { owed.removeAll { $0.id == title.id && $0.unsent == title.unsent } }
         return seen
     }
 }
@@ -554,6 +774,8 @@ nonisolated struct DownloadChoice: Codable, Hashable, Identifiable, Sendable {
     let label: String
     /// About how large it comes to, in bytes.
     let size: Int
+    /// The height the original's picture comes under, as 1080, or 2160 for 4K. Not from a helper before Dec 23, 2026.
+    var own: Int?
     var id: Int { height }
 
     /// The height that suits this Mac's main display: the standard one nearest its panel's own width in pixels, as a
@@ -581,15 +803,17 @@ nonisolated struct DownloadChoice: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
-    /// This height, else the nearest below it, else the original.
+    /// This height, else the nearest below it, else the original: which is what an original no larger than that comes as.
     static func nearest(_ height: Int, in choices: [DownloadChoice]) -> DownloadChoice? {
-        choices.filter { $0.height > 0 && $0.height <= height }.max { $0.height < $1.height } ?? choices.first { $0.height == 0 }
+        let original = choices.first { $0.height == 0 }
+        if let own = original?.own, own <= height { return original }
+        return choices.filter { $0.height > 0 && $0.height <= height }.max { $0.height < $1.height } ?? original
     }
 }
 
 /// What a menu offers for a movie's or an episode's download to this Mac: what it can be and about how large each is,
 /// the one that suits this Mac first; then Stop while it comes, or Remove once it is here. Nothing to download while
-/// Jellyfin hasn't added it, or the server can't be reached. A book's is BookDownloadItems.
+/// Jellyfin hasn't added it. A book's is BookDownloadItems.
 struct DownloadItems: View {
     let playable: Playable
     let title, subtitle: String
@@ -600,11 +824,11 @@ struct DownloadItems: View {
         let downloads = Downloaded.shared
         switch downloads.state(of: playable) {
         case .none:
-            if Reach.shared.isOnline, let picked = DownloadChoice.picked(of: choices) {
+            if let picked = DownloadChoice.picked(of: choices) {
                 Button("Download to This Mac", systemImage: "arrow.down.circle") {
                     downloads.download(playable, title: title, subtitle: subtitle, language: language, height: picked.height)
                 }
-            } else if Reach.shared.isOnline, let best = DownloadChoice.best(of: choices) {
+            } else if let best = DownloadChoice.best(of: choices) {
                 Menu("Download to This Mac", systemImage: "arrow.down.circle") {
                     Section("Best for This Mac") { item(best) }
                     Section { ForEach(choices.filter { $0 != best }) { item($0) } }
@@ -614,7 +838,7 @@ struct DownloadItems: View {
             Button("Stop Download", systemImage: "stop.circle") { downloads.cancel(playable) }
         case .kept:
             if let title = downloads.title(for: playable) {
-                Button("Remove Download", systemImage: "minus.circle") { downloads.remove(title) }
+                Button("Remove Download…", systemImage: "minus.circle") { downloads.removing = Removal(title) }
             }
         }
     }
@@ -627,12 +851,42 @@ struct DownloadItems: View {
     }
 }
 
+/// On a movie's page while it comes to this Mac: a ring for how far it has come, whose menu says how it is going, with
+/// Stop Download.
+struct ComingButton: View {
+    let playable: Playable
+
+    var body: some View {
+        let downloads = Downloaded.shared
+        if let wanted = downloads.wanted(playable) {
+            let isComing = downloads.state(of: playable) != .waiting
+            let soFar = isComing ? nil : downloads.soFar(of: playable)     // Cut off part way, waiting to go on.
+            let words = isComing ? downloads.pace.words()
+                : [soFar.map(percentDone), downloads.waitingWords(for: wanted)].compactMap(\.self).joined(separator: " · ")
+            Menu {
+                Section("To This Mac") {
+                    Text(words)
+                    Button("Stop Download", systemImage: "stop.circle") { downloads.cancel(playable) }
+                }
+            } label: {
+                DownloadRing(fraction: isComing ? downloads.progress : soFar ?? 0)
+            }
+            .menuStyle(.button)
+            .buttonStyle(GlassButton(round: true))
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("To this Mac · " + words)
+            .accessibilityLabel("Downloading to This Mac")
+            .accessibilityValue(words)
+        }
+    }
+}
+
 /// The On This Mac section of Downloads: what is on this Mac, and what is on its way, as wide cards with how much room
-/// is left on its right. A card plays. It needs nothing from the server. Nothing shows
-/// while there is nothing on this Mac.
+/// is left on its right. A card plays. Nothing shows while there is nothing on this Mac. Out of reach, the offline page
+/// lists the same (OfflineShelves).
 struct OnThisMac: View {
     @Environment(\.openWindow) private var openWindow
-    @State private var removing: Downloaded.Title?
 
     static var isEmpty: Bool {
         Downloaded.shared.waiting.isEmpty && Downloaded.shared.titles.isEmpty && Downloaded.shared.ebooksAlone.isEmpty
@@ -656,12 +910,14 @@ struct OnThisMac: View {
                 ForEach(downloads.waiting, id: \.card) { wanted in
                     let state = downloads.state(of: wanted.playable)
                     let (name, episode) = Self.names(wanted.title, wanted.subtitle, wanted.playable.kind)
-                    let isComing = state != .waiting && Reach.shared.isOnline     // Out of reach, it waits, whatever ssh holds.
+                    let isComing = state != .waiting
+                    // Cut off part way, it shows how far it had come while it waits to go on.
+                    let soFar = isComing ? nil : downloads.soFar(of: wanted.playable)
                     WideCard(backdrop: Self.backdrop(wanted.playable, show: name), poster: wanted.playable.picture,
                              symbol: Self.symbol(wanted.playable.kind), title: name,
-                             note: [episode, isComing ? downloads.pace.words() : Reach.shared.isOnline ? "Waiting" : "Waiting for \(Helper.serverName)"].filter { !$0.isEmpty }.joined(separator: " · "),
+                             note: [episode, isComing ? downloads.pace.words() : [soFar.map(percentDone) ?? "", downloads.waitingWords(for: wanted)].filter { !$0.isEmpty }.joined(separator: " · ")].filter { !$0.isEmpty }.joined(separator: " · "),
                              detail: isComing ? downloads.pace.makingWords ?? "" : "",
-                             progress: { if case .downloading(let progress) = state { progress } else { nil } }()) {
+                             progress: { if case .downloading(let progress) = state { progress } else { soFar } }()) {
                         EmptyView()
                     } actions: {
                         EmptyView()
@@ -683,7 +939,7 @@ struct OnThisMac: View {
                     .help(title.kept.title)
                     .contextMenu {
                         Button("Play", systemImage: "play.fill") { play(title) }
-                        Button("Remove Download…", systemImage: "minus.circle") { removing = title }
+                        Button("Remove Download…", systemImage: "minus.circle") { downloads.removing = Removal(title) }
                     }
                 }
                 ForEach(ebooks) { book in
@@ -702,13 +958,6 @@ struct OnThisMac: View {
                         Button("Remove Download", systemImage: "minus.circle") { book.ebook.map { Reader.shared.forget($0.item) } }
                     }
                 }
-            }
-            .confirmationDialog("Remove “\(removing?.kept.title ?? "")” from this Mac?",
-                                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                                presenting: removing) { title in
-                Button("Remove Download", role: .destructive) { downloads.remove(title) }
-            } message: { title in
-                Text("Downloading it again takes about as long as it did the first time. It stays on \(Helper.serverName).")
             }
         }
     }

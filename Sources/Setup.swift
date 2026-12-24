@@ -465,10 +465,22 @@ import SwiftUI
     /// ask.
     static func password() async -> String? {
         if isReplay { return "example-password" }
-        let arguments = ["find-generic-password", "-a", "admin", "-s", "Media Manager", "-w"]
+        return await inKeychain(passwordName(), ["-w"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// That item's name: Prism, or Media Manager on a server set up while the app was called so.
+    static func passwordName() async -> String {
+        if isReplay { return "Prism" }
+        if await inKeychain("Prism") == nil, await inKeychain("Media Manager") != nil { return "Media Manager" }
+        return "Prism"
+    }
+
+    /// What `security` says of an item, or with -w its password. Nil when there is no such item.
+    private static func inKeychain(_ name: String, _ more: [String] = []) async -> String? {
+        let arguments = ["find-generic-password", "-a", "admin", "-s", name] + more
         guard let (output, status) = try? await Helper.run("/usr/bin/security", arguments, input: Data(), timeout: 10),
               status == 0 else { return nil }
-        return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(decoding: output, as: UTF8.self)
     }
 
     /// The bundled setup.sh, opened in the app for plain text: the default for a shell script may be Terminal.

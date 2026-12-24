@@ -167,12 +167,19 @@ nonisolated struct DownloadList: Codable {
 /// A device asking to connect to the server, from the helper's `joining`: it shows the same number while it waits.
 nonisolated struct JoinRequest: Codable, Identifiable, Hashable {
     let id, number, name, model: String
-    /// "iphone", "ipad" or "mac".
+    /// "iphone", "ipad", "mac", "appletv" or "googletv".
     let kind: String
     /// When it asked, in seconds since 1970. A request lasts five minutes.
     let asked: Double
 
-    var symbol: String { kind == "mac" ? "laptopcomputer" : kind }
+    var symbol: String {
+        switch kind {
+        case "mac": "laptopcomputer"
+        case "ipad", "appletv": kind
+        case "googletv": "tv"
+        default: "iphone"
+        }
+    }
     var isCurrent: Bool { Date.now.timeIntervalSince1970 - asked < 300 }
 }
 
@@ -180,7 +187,7 @@ nonisolated struct JoinRequest: Codable, Identifiable, Hashable {
 nonisolated struct Devices: Codable {
     struct Device: Codable, Identifiable {
         let id, name, model: String
-        /// "server", "mac", "iphone" or "ipad".
+        /// "server", "mac", "iphone", "ipad", "appletv" or "googletv".
         let kind: String
         let added, seen: Double?
 
@@ -189,6 +196,8 @@ nonisolated struct Devices: Codable {
             case "server": "server.rack"
             case "mac": model.hasPrefix("MacBook") ? "laptopcomputer" : "desktopcomputer"
             case "ipad": "ipad"
+            case "appletv": "appletv"
+            case "googletv": "tv"
             default: "iphone"
             }
         }
@@ -250,27 +259,32 @@ nonisolated struct Finding: Codable, Identifiable, Hashable {
     /// one episode, which one it works on first: "Episode 3: trying 3 copies".
     var words: String {
         let file = { (bytes: Int) in bytes.formatted(.byteCount(style: .file, spellsOutZero: false)) }
-        var said: String
-        switch state {
-        case "searching": said = "Looking for copies"
-        case "probing":
-            said = copies == 0 ? "Checking the copies"
-                : "Trying \(copies) \(copies == 1 ? "copy" : "copies")" + (speed > 0 ? " · \(file(speed))/s" : "")
-        case "moving", "grabbing": said = "Starting the download"
-        case "waiting":
-            switch waits {
-            case "retry" where next > 0: said = "Looking again " + Self.at(next)
-            case "downloads": said = "Waiting for other downloads to finish"
-            default: said = after.isEmpty ? "Waiting its turn" : "Waiting its turn, after \(after)" + (afterUpgrade ? "’s 4K check" : "")
-            }
-        case "cooldown": said = "No copy found yet" + (next > 0 ? " · looking again " + Self.at(next) : "")
-        case "stopped": said = "Stopped looking"
-        default: said = "Finding a copy"
+        var said = Self.words(state, next: next, reason: "")
+        if state == "probing", copies > 0 {
+            said = "Trying \(copies) \(copies == 1 ? "copy" : "copies")" + (speed > 0 ? " · \(file(speed))/s" : "")
+        } else if state == "waiting", waits == "downloads" {
+            said = "Waiting for other downloads to finish"
+        } else if state == "waiting", waits == "turn", !after.isEmpty {
+            said += ", after \(after)" + (afterUpgrade ? "’s 4K check" : "")
         }
         if isWorking, episodes.count > 1, let episode {
             said = "Episode \(episode): " + said.prefix(1).lowercased() + said.dropFirst()
         }
         return said
+    }
+
+    /// The words for where the selector is with a title, with nothing known of the rest: all that a request's page has
+    /// (RequestList.Looking).
+    static func words(_ state: String, next: Double, reason: String) -> String {
+        switch state {
+        case "searching": "Looking for copies"
+        case "probing": "Checking the copies"
+        case "moving", "grabbing": "Starting the download"
+        case "waiting": next > 0 ? "Looking again " + at(next) : "Waiting its turn"
+        case "cooldown": "No copy found yet" + (next > 0 ? " · looking again " + at(next) : "")
+        case "stopped": reason.isEmpty ? "Stopped looking" : "Stopped looking: " + reason
+        default: "Finding a copy"
+        }
     }
 
     /// "at 7:40 PM", "tomorrow at 7:40 PM" or "Mon at 7:40 PM".
@@ -478,11 +492,26 @@ extension Download {
     /// "42% of 31.2 GB".
     var amount: String { percent + " of " + fileSize(size) }
 
-    /// Why it couldn't import, as its row says it.
-    var problemWords: String {
-        guard let why = messages.first else { return detail }
-        return "Couldn’t import: " + why.prefix(1).lowercased() + why.dropFirst()
+    /// Why it couldn't import: what Radarr or Sonarr said of it, without the folder they name, which is one inside the
+    /// server, and in the app's words when they found nothing to import. Empty when they gave no reason.
+    var reasons: [String] {
+        var reasons: [String] = []
+        for message in messages {
+            let reason = if message.hasPrefix("No files found are eligible for import") {
+                kind == .tv ? "Sonarr found no episode in what was downloaded" : "Radarr found no movie in what was downloaded"
+            } else {
+                message.replacing(/(?: in|:)? \/[^\/\s]+\/.*$/, with: "")
+            }
+            if !reasons.contains(reason) { reasons.append(reason) }
+        }
+        return reasons
     }
+
+    /// The first of them, for its row.
+    var why: String? { reasons.first }
+
+    /// The same as its row says it: "Didn’t import. Radarr found no movie in what was downloaded."
+    var problemWords: String { why.map { "Didn’t import. " + $0 + ($0.hasSuffix(".") ? "" : ".") } ?? detail }
 
     /// "48 seeds, 12 peers", or with the whole swarm, "48 of 230 seeds, 12 of 40 peers".
     func connected(_ info: DownloadInfo?) -> String {
@@ -492,7 +521,12 @@ extension Download {
         return "\(seeds) of \(info.seedsInSwarm) seeds, \(peers) of \(info.peersInSwarm) peers"
     }
 
-    /// What Remove from Downloads asks under its question.
+    /// Remove asks first, but for a finished one: its files are where they belong, and stay there.
+    var asksToRemove: Bool { group != .finished }
+    var removeTitle: String { asksToRemove ? "Remove from Downloads…" : "Remove from Downloads" }
+
+    /// What Remove from Downloads asks, and what it says under it.
+    var removalQuestion: String { "Remove “\(shortTitle)” from Downloads?" }
     var removalMessage: String {
         var lines = ["Downloaded files stay on the drive."]
         if !isComplete, isMovieOrShow {
@@ -501,11 +535,12 @@ extension Download {
         return lines.joined(separator: "\n\n")
     }
 
-    /// Find Another Copy's question, and what it says happens.
+    /// Find Another Copy's question, and what it says happens. From a row, before the download's details have said
+    /// which program does it, it is the server that does.
     var findAnotherQuestion: String { "Find another copy of “\(shortTitle)”?" }
 
     func findAnotherMessage(_ info: DownloadInfo?) -> String {
-        let manager = info?.manager ?? (kind == .tv ? "Sonarr" : "Radarr")
+        let manager = info == nil ? Helper.serverName : info?.manager ?? (kind == .tv ? "Sonarr" : "Radarr")
         guard info?.selectorFindsAnother == true else {
             return isComplete
                 ? "\(manager) deletes this copy, won’t take it again, and looks for another."
@@ -587,6 +622,13 @@ nonisolated struct VPN: Codable {
     let portMatches: Bool
     let countries: [String]
     let change: Change?
+
+    /// A change someone asked for is under way. It is down meanwhile on purpose, and comes back by itself.
+    var isChanging: Bool { change?.state == .running }
+    /// What is wrong with it. Nothing while it changes.
+    var trouble: String? { isChanging ? nil : !healthy ? "Not connected" : !protected ? "Needs checking" : nil }
+    /// On one line, once nothing is wrong: "Changing to Netherlands" while it does, else where it comes out.
+    var place: String { isChanging ? change?.message ?? "" : location.isEmpty ? country : location }
 }
 
 nonisolated struct SearchResults: Codable {
@@ -828,6 +870,9 @@ nonisolated struct TitleDetails: Codable {
 nonisolated struct RequestOutcome: Codable {
     let outcome, message: String
     let detail: String?
+    /// Seerr has the request: not when it was turned down, or may never have got there.
+    var wasSent: Bool { ["requested", "pending", "duplicate"].contains(outcome) }
+    var words: String { [message, detail].compactMap(\.self).joined(separator: " ") }
 }
 
 nonisolated struct RequestList: Codable {
@@ -851,10 +896,93 @@ nonisolated struct RequestList: Codable {
         let upgrade: Bool?
         /// The title's IDs, when Radarr or Sonarr named it.
         var tmdbId, tvdbId: Int?
+        /// The rules let go once for it (CopyList.Rule ids). Missing from a helper older than Dec 19, 2026.
+        var allowed: [String]?
+        /// Where the selector is with it, as DownloadList.Finding has it, and when it looks again, in seconds since 1970, or
+        /// 0. Missing from a helper older than release 8.
+        var state: String?
+        var next: Double?
         var symbol: String { id.hasPrefix("tv:") ? "tv" : "film" }
+        /// Why it isn't here yet, in Downloads' words: the selector's own where the helper doesn't say where it is.
+        var words: String { state.map { Finding.words($0, next: next ?? 0, reason: reason) } ?? reason }
+        /// "Allowed once: Subtitle Tags and Fewer Seeders", while rules are let go for it.
+        var allowedLine: String? {
+            guard let allowed, !allowed.isEmpty else { return nil }
+            return "Allowed once: " + allowed.map { CopyList.Rule.name(of: $0) }.formatted(.list(type: .and))
+        }
     }
     let requests: [Request]
     let looking: [Looking]
+}
+
+/// Every copy Radarr or Sonarr found for a title still being looked for, with what turned each down, and the rules
+/// Allow Once can let go for it (the helper's `copies`). Allow Once has the selector look again with those let go,
+/// this title alone, until a copy starts downloading; Choose a Copy downloads the one picked, whatever turned it down.
+nonisolated struct CopyList: Codable {
+    struct Copy: Codable, Identifiable, Hashable {
+        struct Block: Codable, Hashable {
+            /// A Rule's id, or "other" for one Allow Once can't let go.
+            let rule, words: String
+        }
+        let id, title, quality, group, indexer: String
+        /// "", "Season pack", "Episode 3".
+        let episodes: String
+        let resolution, size, seeders, leechers, age: Int
+        /// Radarr's or Sonarr's order of preference.
+        let order: Int
+        let languages: [String]
+        let blocks: [Block]
+
+        var sizeText: String { size.formatted(.byteCount(style: .file)) }
+        /// What turned it down, in a line: "Tagged ESub, which Radarr reads as burned in. 3 seeders, under the 5 Radarr wants".
+        var turnedDown: String { blocks.map(\.words).joined(separator: ". ") }
+        /// Whether letting these rules go would let it through.
+        func passes(letting allowed: Set<String>) -> Bool { blocks.allSatisfy { allowed.contains($0.rule) } }
+        /// "1080p Bluray · 3.6 GB · 27 seeders · 1337x", and a show's episodes first.
+        var facts: String {
+            [episodes, quality, sizeText, seeders == 1 ? "1 seeder" : "\(seeders) seeders", indexer]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+    }
+    struct Rule: Codable, Identifiable, Hashable {
+        let id, name, detail: String
+        /// How many copies it turned down.
+        let copies: Int
+
+        /// A rule's name when only its id is known (a request's "Allowed once").
+        static func name(of id: String) -> String {
+            switch id {
+            case "subtitles": "Subtitle Tags"
+            case "seeders": "Fewer Seeders"
+            case "quality": "720p"
+            case "size": "Size Limits"
+            case "groups": "Skipped Groups"
+            case "language": "Audio Language"
+            default: id
+            }
+        }
+    }
+    /// "Radarr" or "Sonarr".
+    let app: String
+    let copies: [Copy]
+    let rules: [Rule]
+    /// The rules let go for it now.
+    let allowed: [String]
+    /// Whether the server has a media selector. Without one, Allow Once downloads the best copy those let through.
+    let selector: Bool
+    let canAllow, canChoose: Bool
+    /// Why the list is only to read, when it is.
+    let note: String
+
+    /// The fields `copies`, `allowOnce` and `takeCopy` ask with: the title's TMDB id, and a show's season.
+    static func fields(type: String, tmdb: Int, season: Int?) -> [String: Any] {
+        ["type": type, "id": tmdb, "season": season ?? NSNull()]
+    }
+}
+
+/// What Allow Once or Choose a Copy did.
+nonisolated struct CopyOutcome: Codable {
+    let message: String
 }
 
 nonisolated struct BookResults: Codable {
@@ -885,6 +1013,10 @@ nonisolated struct BookDownloads: Codable {
         /// 0 to 1, and when it was asked for. Missing from a helper older than Dec 2.
         let state, format: String?
         let progress, added: Double?
+        /// Why it failed, in Shelfmark's words, or "" when it doesn't say. Missing from a helper older than release 6, which
+        /// can't try one again or take it off the list either.
+        let reason: String?
+        var didntFinish: Bool { state == "error" || state == "cancelled" }
     }
     let books: [Book]
 }
@@ -1073,8 +1205,8 @@ nonisolated struct ActiveRequest: Identifiable {
 
     var symbol: String { type == "movie" ? "film" : "tv" }
     var seasons: [Int] { Set(requests.flatMap(\.seasons) + looking.compactMap(\.season)).sorted() }
-    /// The selector's reason when it has a job, otherwise where the newest request stands.
-    var note: String { looking.first?.reason ?? requests.first?.status ?? "" }
+    /// What the selector is doing when it has a job, otherwise where the newest request stands.
+    var note: String { looking.first?.words ?? requests.first?.status ?? "" }
     var status: String? { requests.first?.status }
 
     /// Every title asked for and not yet fully in the library, each once. Titles are matched by their IDs; by name only
@@ -1159,16 +1291,32 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
     (episodes.count == 1 ? "Episode " : "Episodes ") + episodes.map(String.init).joined(separator: ", ")
 }
 
+/// Whether a book's chapters have their numbers in their names, as "Chapter 3", "3. The Letter" and "Part Two" do, so that
+/// a count beside them would say it twice. A chapter without a name is called by its number. Opening credits and the
+/// like have none, so it goes by most of them.
+nonisolated func numberThemselves(_ chapters: [String]) -> Bool {
+    let numbered = chapters.filter { name in
+        let name = name.lowercased()
+        return name.isEmpty || name.hasPrefix("chapter ") || name.hasPrefix("part ") || name.contains(where: \.isNumber)
+    }
+    return numbered.count * 2 > chapters.count
+}
+
 /// Which of the optional parts the server has, so the screens offer only what works there: "books" (Audiobookshelf),
 /// "bookDownloads" (Shelfmark), "vpn" (and with it qBittorrent), "selector", "readAlong", "smallerCopies", "hardcover"
 /// (a Hardcover token, for books' ratings and reviews) and "koreaderSync" (a KOReader sync login). Kept on the device with the last reply, so a missing part doesn't
 /// show for a moment at launch.
 @Observable final class ServerParts {
     static let shared = ServerParts()
-    private struct Info: Decodable { let parts: [String]? }
+    private struct Info: Decodable {
+        let parts: [String]?
+        let release: Int?
+    }
 
     /// Nil from a server before Dec 8, 2026, whose replies have no `parts`: it has them all.
     private(set) var parts: Set<String>? = (Remembered.value("serverInfo") as Info?)?.parts.map(Set.init)
+    /// The helper's release, for what an older one can't do. 0 from one before Dec 23, 2026.
+    private(set) var release: Int = (Remembered.value("serverInfo") as Info?)?.release ?? 0
 
     func has(_ part: String) -> Bool { parts?.contains(part) ?? true }
 
@@ -1177,7 +1325,7 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
     var cannotDownload: String { "\(Helper.serverName) can’t download until it has a VPN. Run setup again with your VPN’s config." }
 
     func read() async {
-        if let info: Info = try? await Helper.call("serverInfo") { parts = info.parts.map(Set.init) }
+        if let info: Info = try? await Helper.call("serverInfo") { (parts, release) = (info.parts.map(Set.init), info.release ?? 0) }
     }
 }
 
@@ -1186,9 +1334,13 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
 @Observable final class Store {
     private(set) var list: DownloadList?
     private(set) var updated: Date?
-    /// Why the list's last read failed: ServerState tells a refusal from no answer.
+    /// Why the list's last read failed: ServerState tells a refusal from no answer. Not a read while the server is out of
+    /// reach (Reach): the tabs stay as they were under the offline page.
     private(set) var downloadsError: (any Error)?
     var failure: String? { downloadsError?.localizedDescription }
+    /// The list couldn't be read since it last was: once it comes again, the screens read theirs too, as what kept it, such
+    /// as Docker stopped, kept more than the list.
+    private var isBehind = false
     private(set) var isChanging = false
     /// Changes when the screen on show should load again.
     private(set) var reloads = 0
@@ -1217,14 +1369,73 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
     private(set) var ahead: [NavigationPath] = []
     private var isGoingForward = false
 
-    func goBack() { if !pages.isEmpty { pages.removeLast() } }
+    /// The server can't be reached: the offline page is over the screen and the pages on it, which stay as they were
+    /// until it answers.
+    private(set) var isAway = !Reach.shared.isOnline
+    /// The show open on the offline page, over it.
+    var awayShows: [OfflineShow] = [] {
+        didSet {
+            guard awayShows.count != oldValue.count else { return }
+            arrival = Arrival(number: arrival.number + 1, way: awayShows.count > oldValue.count ? .forward : .back)
+        }
+    }
+    /// What is on the window's stack: the pages, then out of reach the offline page over them, and what is open on that.
+    var stack: NavigationPath {
+        get {
+            var stack = pages
+            if isAway {
+                stack.append(OfflinePlace())
+                for show in awayShows { stack.append(show) }
+            }
+            return stack
+        }
+        set {
+            guard isAway else { return pages = newValue }
+            // Back from a show. Only the server answering takes the offline page away.
+            let shows = newValue.count - pages.count - 1
+            if (0..<awayShows.count).contains(shows) { awayShows.removeLast(awayShows.count - shows) }
+        }
+    }
+
+    /// As Reach has it, whether or not a window is open.
+    private func followReach() async {
+        for await isOnline in Observations({ Reach.shared.isOnline }) where isAway == isOnline {
+            (isAway, isBehind) = (!isOnline, false)
+            awayShows = []
+            arrival = Arrival(number: arrival.number + 1, way: .tab)     // It fades in as another tab does, and out.
+            guard isOnline else { continue }
+            // At once, as a poll can be seconds away, and whatever comes of the list: a server that has just started
+            // answers before Docker does, and refuses the list until then.
+            catchUp()
+            Task { await refresh() }
+        }
+    }
+
+    /// The server is back, or answers again: the screens read theirs, and what was watched here meanwhile goes up.
+    private func catchUp() {
+        reloads += 1
+        Task { await readServices() }     // Or Docker stopped would still show.
+        Task { await Downloaded.shared.sendPlaces() }
+    }
+
+    var canGoBack: Bool { isAway ? !awayShows.isEmpty : !pages.isEmpty }
+    var canGoForward: Bool { !isAway && !ahead.isEmpty }
+
+    func goBack() {
+        guard canGoBack else { return }
+        if isAway { awayShows.removeLast() } else { pages.removeLast() }
+    }
 
     func goForward() {
-        guard let next = ahead.popLast() else { return }
+        guard canGoForward, let next = ahead.popLast() else { return }
         isGoingForward = true
         pages = next
         isGoingForward = false
     }
+
+    /// Another screen on show, from the View menu's ⌘-numbers or the menu bar item. The offline page stays.
+    func show(_ wanted: ContentView.Section) { if !isAway { section = wanted } }
+
     /// How what fills the window last changed, set in the same moment as the change, so the content's arrival
     /// (`Arriving`) starts on the frame it shows.
     private(set) var arrival = Arrival()
@@ -1235,10 +1446,44 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
     var services: ServiceStatus?
     /// The part Server Details scrolls to as it opens: Home's row for it was clicked.
     var serverFocus: String?
-    /// The VPN as it was last read, for the server's popover.
+    /// The VPN as it was last read, for the server's popover, and whether the last try failed, as with Docker stopped.
     private(set) var vpn: VPN?
+    private(set) var vpnIsUnknown = false
     /// The download speed over the last ten minutes, one reading each time the list is read.
     private(set) var history: [(time: Date, speed: Int)] = []
+    /// Words the library has no title for, which Discover looks for as it comes on show.
+    var toDiscover: String?
+    /// The download whose details Downloads shows once its list is here: a notification about it was clicked, or Home's
+    /// row for it.
+    var toShow: String?
+    /// Opens a window for a clicked notification, which can come while none is open. From the menu bar item and the main
+    /// window.
+    @ObservationIgnored var open: OpenWindowAction?
+
+    /// Shows what a clicked notification is about: a title's or a book's page over the screen on show, so Back returns
+    /// there; a download's details on Downloads; Server Details for the VPN. Out of reach the window has only what is on
+    /// this Mac.
+    func follow(_ link: NoticeLink) async {
+        for _ in 0..<50 where open == nil { try? await Task.sleep(for: .milliseconds(100)) }     // The click opened the app.
+        open?(id: link == .server ? "server" : "main")
+        NSApp.activate()
+        guard Reach.shared.isOnline else { return }
+        switch link {
+        case .title(let title): pages.append(TitleLink.title(title))
+        case .show(let picture):
+            if LibraryStore.shared.library == nil { await LibraryStore.shared.load() }
+            let show = LibraryStore.shared.library?.shows?.first { $0.picture == picture }
+            if let show { pages.append(TitleLink.show(show.id)) }
+        case .audiobook(let item):
+            if BookShelf.shared.books == nil { await BookShelf.shared.load() }
+            let book = BookShelf.shared.books?.first { $0.audiobook?.item == item }
+            if let book { pages.append(BookLink(id: book.id)) }
+        case .download(let hash):
+            section = .downloads
+            toShow = hash
+        case .server: break
+        }
+    }
     /// What the screen on show wants in the toolbar's search, and whether its field is open.
     var find: Find?
     var isSearching = false
@@ -1272,6 +1517,7 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
     init() {
         Notifier.shared.store = self
         Task { await keepRefreshing() }
+        Task { await followReach() }
         for (name, open) in [(NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false)] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.menuOpened = open ? .now : nil }
@@ -1288,7 +1534,11 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
                 try? await Task.sleep(for: .seconds(1))
                 continue
             }
-            if Store.isOnShow || lastRead.timeIntervalSinceNow < -25 { await refresh() }
+            if Store.isOnShow || lastRead.timeIntervalSinceNow < -25 {
+                // With no window nothing else asks whether the server is back (Reach), and the notifications wait for it.
+                if !Store.isOnShow, !Reach.shared.isOnline { await Reach.shared.check() }
+                await refresh()
+            }
             // At once the first time a window is on show, for what needs attention.
             if Store.isOnShow, turn % 6 == 0 || services == nil { Task { await readServices() } }
             if turn % 24 == 0 { Task { await Notifier.shared.check() } }     // Requests in the library, the VPN down.
@@ -1297,7 +1547,9 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
         }
     }
 
+    /// Refresh, ⌘R, and Try Again. Out of reach, it asks whether the server is back, which reads everything.
     func refreshEverything() async {
+        guard Reach.shared.isOnline else { return await Reach.shared.check() }
         Screens.shared.begin(fresh: true)     // Every screen's answers at once, read anew, for the screens reading again.
         reloads += 1
         await refresh()
@@ -1318,9 +1570,19 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
         ContentView.Section.allCases.filter { $0 != .books || ServerParts.shared.has("books") }
     }
 
+    /// While it changes, again every five seconds, for as long as what asked is on show. A read can fail then too, as its
+    /// parts are made anew, and says nothing.
     func readVPN() async {
         guard ServerParts.shared.has("vpn") else { return }
-        if let read: VPN = try? await Helper.call("vpn", timeout: 40) { vpn = read }
+        while !Task.isCancelled {
+            do {
+                (vpn, vpnIsUnknown) = (try await Helper.call("vpn", timeout: 40), false)
+            } catch where !Task.isCancelled {
+                vpnIsUnknown = vpn?.isChanging != true
+            } catch {}
+            guard vpn?.isChanging == true else { return }
+            try? await Task.sleep(for: .seconds(5))
+        }
     }
 
     /// qBittorrent's, which runs only behind the VPN.
@@ -1359,22 +1621,19 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
         guard started == changes else { return }
         switch result {
         case .success(let new):
-            if failure != nil {     // It is answering again.
-                reloads += 1
-                Task { await readServices() }     // Or Docker stopped would still show.
-                Task { await Downloaded.shared.sendPlaces() }
-            }
-            (list, updated, downloadsError) = (new, .now, nil)
+            if isBehind { catchUp() }
+            (list, updated, downloadsError, isBehind) = (new, .now, nil, false)
             Notifier.shared.notice(new)
             history.append((.now, new.downloadSpeed))
             history.removeAll { $0.time.timeIntervalSinceNow < -600 }
             Task { await findPictures(for: Set(new.downloads.map(\.hash))) }
         case .failure(let error):
+            isBehind = true
             // Unanswered: the failure waits for the ping, so a window going offline never shows it for a moment first.
-            if case Helper.Failure.noAnswer = error, Reach.shared.isOnline { await Reach.shared.check() }
+            if case Helper.Failure.noAnswer = error, Reach.shared.isOnline { _ = await Reach.shared.isThere() }
             // Refused for the first time: the stack's parts at once, so Docker stopped shows as that without waiting.
             if downloadsError == nil, case Helper.Failure.refused = error { Task { await readServices() } }
-            downloadsError = error
+            if Reach.shared.isOnline { downloadsError = error }
         }
     }
 
@@ -1409,9 +1668,9 @@ nonisolated func episodeNames(_ episodes: [Int]) -> String {
 #endif
 
 func changeProblem(_ error: any Error) -> String {
-    if case Helper.Failure.noAnswer = error {
+    switch error {
+    case Helper.Failure.noAnswer, Helper.Failure.unreadable:
         "\(Helper.serverName) did not confirm the change. Check whether it happened before trying again."
-    } else {
-        error.localizedDescription
+    default: error.localizedDescription
     }
 }

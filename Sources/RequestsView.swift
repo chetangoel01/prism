@@ -14,7 +14,10 @@ struct RequestsView: View {
     @State private var genres: [Genre] = []
     /// Why the last search failed.
     @State private var failure: String?
-    @State private var isSearching = false
+    /// The words being looked for. Another search drops this one.
+    @State private var searching: String?
+    /// The words the results are for.
+    @State private var searched = ""
     /// Changes with the list's contents, so each new list starts at the top.
     @State private var listID = 0
     @State private var position = ScrollPosition()
@@ -29,8 +32,6 @@ struct RequestsView: View {
     @State private var requests = RequestStore.shared
     /// The window's height, which the picture at the top takes most of.
     @State private var height: CGFloat = 800
-    /// Scrolled past the picture: the toolbar's edge effect comes back for the rows under it.
-    @State private var isPastHero = false
     @State private var browseWidth: CGFloat = 0
 
     private var featured: [SearchResults.Title] { results == nil ? discovery?.featured ?? [] : [] }
@@ -43,14 +44,7 @@ struct RequestsView: View {
     private var heroHeight: CGFloat { max(height - 392, 400) }
 
     var body: some View {
-        Group {
-            if Reach.shared.isOnline {
-                home
-            } else {
-                ContentUnavailableView("Discover Needs \(Helper.serverName)", systemImage: "sparkle.magnifyingglass",
-                                       description: Text("Search and requests come back when \(Helper.serverName) can be reached."))
-            }
-        }
+        home
             // The pages go on the window's stack (`store.pages`), over whichever screen is on show.
             .navigationDestination(for: Page.self) { page in
                 Group {
@@ -70,12 +64,18 @@ struct RequestsView: View {
             .whileOnShow(id: store.reloads) { await readRows() }
             // What is on the person's services, left out or put back (Settings → Discover): the helper leaves it out.
             .onChange(of: Preferences.shared.hidden) { Task { await readRows(again: true) } }
-            .onChange(of: quick.sent) { Task { await requests.load() } }
             .overlay(alignment: .bottom) { QuickRequestBar() }
+            // Words typed in Movies or TV Shows that nothing there has.
+            .onChange(of: store.toDiscover, initial: true) { _, words in
+                guard let words else { return }
+                (query, store.toDiscover) = (words, nil)
+                store.isSearching = true     // The toolbar doesn't notice words put in its field from here.
+                Task { await search() }
+            }
             .task {
                 if genres.isEmpty, let found: Genres = try? await Helper.call("genres") { genres = Genre.all(found) }
                 // tests/screens.py starts with a search done and, if asked, a title's page open.
-                guard !query.isEmpty else { return }
+                guard Preview.word("search")?.isEmpty == false else { return }
                 await search()
                 if let n = Preview.number("open"), let results, results.results.indices.contains(n - 1) { open(results.results[n - 1]) }
             }
@@ -86,7 +86,7 @@ struct RequestsView: View {
     }
 
     private var home: some View {
-        let featured = featured, heroed = !featured.isEmpty || awaitingHero, threshold = heroHeight - 120
+        let featured = featured, heroed = !featured.isEmpty || awaitingHero
         return ScrollView {
             // Not lazy: under a picture about a window tall, a lazy stack let go of the rows at each return to the top
             // and built them again on the way down, a stall of about 200 ms each time on the server. Each row of
@@ -99,8 +99,7 @@ struct RequestsView: View {
                 }
                 // The banner above already says when the server is not answering.
                 if let problem = failure ?? requests.failure, store.server == .answering, results != nil || requests.list != nil {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.multicolor)
+                    Outcome(problem)
                         .padding(.horizontal, Look.page)
                 }
                 if let results {
@@ -140,8 +139,8 @@ struct RequestsView: View {
             .padding(.top, heroed ? 0 : Look.page / 2)
             .padding(.bottom, Look.page)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .opacity(isSearching ? 0.3 : 1)
-            .allowsHitTesting(!isSearching)
+            .opacity(searching == nil ? 1 : 0.3)
+            .allowsHitTesting(searching == nil)
         }
         .scrollPosition($position)
         // No scroll bar where the Mac shows them always: over the picture it reads as a stripe, and in a short window
@@ -150,16 +149,14 @@ struct RequestsView: View {
         .id(listID)
         // The picture runs under the toolbar, with the tabs on it.
         .ignoresSafeArea(.container, edges: heroed ? .top : [])
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > threshold } action: { isPastHero = $1 }
-        .scrollEdgeEffectHidden(heroed && !isPastHero, for: .top)
-        .onChange(of: heroed && !isPastHero, initial: true) { _, under in
-            if under { store.heroesUnderToolbar.insert(.requests) } else { store.heroesUnderToolbar.remove(.requests) }
-        }
+        .pictureUnderToolbar(heroed, until: heroHeight - 120, on: .requests)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .overlay { placeholder }
         .findable($query, prompt: "Find a movie, show or person") { Task { await search() } }
         .onChange(of: query) {
-            if query.isEmpty, results != nil {
+            guard query.isEmpty else { return }
+            (searching, failure) = (nil, nil)
+            if results != nil {
                 results = nil
                 listID += 1
             }
@@ -168,10 +165,16 @@ struct RequestsView: View {
 
     /// Something deliberate whenever there are no posters to show.
     @ViewBuilder private var placeholder: some View {
-        if isSearching {
+        if searching != nil {
             ProgressView().controlSize(.large)
         } else if let results, results.results.isEmpty, results.people?.isEmpty ?? true, matching.isEmpty {
-            ContentUnavailableView("Nothing found.", systemImage: "magnifyingglass")
+            let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if typed == searched {
+                ContentUnavailableView.search(text: searched)
+            } else {
+                ContentUnavailableView("Search Discover", systemImage: "magnifyingglass",
+                                       description: Text("Press Return to look for “\(typed)”."))
+            }
         } else if results == nil, requests.list == nil, discovery == nil {
             Placeholder(isLoading: true, failure: requests.failure)
         }
@@ -208,7 +211,7 @@ struct RequestsView: View {
                         RequestRow(picture: job.picture, symbol: job.symbol, title: job.title, status: "Waiting for a 4K copy")
                     }
                     .buttonStyle(Pressable())
-                    .help([job.title, job.reason].joined(separator: "\n"))
+                    .help([job.title, job.words].joined(separator: "\n"))
                 }
             }
         }
@@ -333,14 +336,12 @@ struct RequestsView: View {
 
     /// A title's page, to ask for it; one in the library opens its library page.
     private func open(_ title: SearchResults.Title) {
-        store.pages.append(TitleLink.request(title))
+        store.pages.append(TitleLink.title(title))
     }
 
-    /// A request's page. One the selector couldn't name has no TMDB number, and no page.
+    /// A request's page. One the selector couldn't name has none.
     private func open(_ item: ActiveRequest) {
-        guard let tmdb = item.tmdbId else { return }
-        open(SearchResults.Title(id: tmdb, type: item.type, title: item.title, year: item.year, summary: "",
-                                 status: item.status == "Partly in your library" ? 4 : 2, picture: item.picture))
+        if let title = item.listed { store.pages.append(TitleLink.request(title)) }
     }
 
     /// Discover's rows: read again after a refresh, once they are a quarter of an hour old, or `again`.
@@ -371,18 +372,15 @@ struct RequestsView: View {
 
     private func search() async {
         let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !wanted.isEmpty, !isSearching else { return }
-        isSearching = true
-        defer { isSearching = false }
+        guard !wanted.isEmpty else { return }
+        searching = wanted
         do {
             let found: SearchResults = try await Helper.call("search", ["query": wanted])
-            if !query.isEmpty {
-                results = found
-                listID += 1
-            }
-            failure = nil
+            guard searching == wanted else { return }
+            (results, searched, searching, failure) = (found, wanted, nil, nil)
+            listID += 1
         } catch {
-            failure = error.localizedDescription
+            if searching == wanted { (searching, failure) = (nil, error.localizedDescription) }
         }
     }
 }
@@ -416,8 +414,8 @@ private struct TitleGrid: View {
 }
 
 /// A title in Discover, with a check or a clock on its corner once it is in the library or asked for. A click opens its
-/// page; the + in its middle under the pointer asks for a movie at once, with a few seconds to undo, and opens a show's
-/// page for its seasons.
+/// page, the library's once the library has any of it; the + in its middle under the pointer asks for a movie at once,
+/// with a few seconds to undo, and opens a show's page to ask for its seasons.
 struct DiscoverTile: View {
     let title: SearchResults.Title
     /// Under a wide card in place of the year: "Out Dec 16".
@@ -426,6 +424,7 @@ struct DiscoverTile: View {
     var wide = false
     let choose: (SearchResults.Title) -> Void
 
+    @Environment(Store.self) private var store
     @State private var requests = QuickRequests.shared
 
     /// Written out, as the private state would make the one Swift writes private to this file.
@@ -465,7 +464,7 @@ struct DiscoverTile: View {
     }
 
     private func ask() {
-        if title.type == "movie" { requests.request(title) } else { choose(title) }
+        if title.type == "movie" { requests.request(title) } else { store.pages.append(TitleLink.request(title)) }
     }
 }
 
@@ -479,6 +478,7 @@ private struct FeaturedHero: View {
     @State private var isHovered = false
     @State private var abouts = Abouts.shared
     @State private var requests = QuickRequests.shared
+    @Environment(Store.self) private var store
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -490,6 +490,7 @@ private struct FeaturedHero: View {
                 .textCase(.uppercase)
                 .tracking(1.2)
                 .foregroundStyle(.white.opacity(0.7))
+                .readableOnPicture()
             Button { open(title) } label: { HeroMark(logo: nil, asking: false, title: title.title, width: 360, height: 140) }
                 .buttonStyle(.plain)
                 .help("Show Details")
@@ -508,11 +509,15 @@ private struct FeaturedHero: View {
         }
         .id(title.id)
         .transition(.opacity)
-        .overlay(alignment: .bottomTrailing) { dots.padding(.trailing, Look.page).padding(.bottom, 12 + 19) }
+        .overlay(alignment: .bottomTrailing) { HeroDots(names: titles.map(\.title), index: $index, bottom: 12) }
         .onHover { isHovered = $0 }
+        .turns($index, among: titles.count, isHeld: isHovered)
         .accessibilityElement(children: .contain)
-        .task(id: title.id) { await abouts.load(title.type, title.id) }
-        .task(id: titles.map(\.id)) { await turn() }
+        .task(id: title.id) {
+            await abouts.load(title.type, title.id)
+            // The next one at its largest, so it is sharp a moment after the picture turns to it.
+            if let next = titles[(index + 1) % titles.count].backdrop { await Pictures.shared.prefetch("largest:" + next) }
+        }
     }
 
     /// Request, or where it stands once it can't be asked for; the trailer beside it.
@@ -521,7 +526,7 @@ private struct FeaturedHero: View {
             if requests.isAsked(title) || !title.canAsk {
                 StatusCapsule(state: requests.isAsked(title) ? "Requested" : title.note)
             } else {
-                Button { if title.type == "movie" { requests.request(title) } else { open(title) } } label: {
+                Button { if title.type == "movie" { requests.request(title) } else { store.pages.append(TitleLink.request(title)) } } label: {
                     Label(title.type == "movie" ? "Request" : "Request Seasons", systemImage: "plus")
                 }
                 .buttonStyle(PrimaryButton())
@@ -532,33 +537,6 @@ private struct FeaturedHero: View {
                     .help("Trailer")
                     .accessibilityLabel("Trailer")
             }
-        }
-    }
-
-    /// Where the carousel is: the one on show is a short bar. A click shows that one.
-    private var dots: some View {
-        HStack(spacing: 6) {
-            ForEach(titles.indices, id: \.self) { i in
-                let isShown = i == index % titles.count
-                Button { withAnimation(.easeInOut(duration: 0.5)) { index = i } } label: {
-                    Capsule().fill(.white.opacity(isShown ? 0.95 : 0.45)).frame(width: isShown ? 18 : 6, height: 6)
-                        .padding(.vertical, 6)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(titles[i].title)
-            }
-        }
-        .opacity(titles.count > 1 ? 1 : 0)
-        .animation(Motion.layout, value: index)
-    }
-
-    private func turn() async {
-        guard titles.count > 1, !Preview.isOn else { return }     // tests/screens.py photographs the first.
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(9))
-            if Task.isCancelled { return }
-            if !isHovered { withAnimation(.easeInOut(duration: 0.8)) { index = (index + 1) % titles.count } }
         }
     }
 }
@@ -594,7 +572,7 @@ private struct Portrait: View {
     var body: some View {
         ZStack {
             Circle().fill(.quaternary)
-            if let image = id.flatMap({ Pictures.shared.images[$0] }) {
+            if let image = id.flatMap({ Pictures.shared[$0] }) {
                 Image(nsImage: image).resizable().scaledToFill().transition(.opacity)
             } else {
                 Text(name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined())
@@ -606,7 +584,7 @@ private struct Portrait: View {
         .clipShape(.circle)
         .overlay { Circle().strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
-        .animation(Motion.appear, value: id.flatMap { Pictures.shared.images[$0] } != nil)
+        .animation(Motion.appear, value: id.flatMap { Pictures.shared[$0] } != nil)
         .accessibilityHidden(true)
         .task(id: id) { if let id { await Pictures.shared.load(id) } }
     }
@@ -644,6 +622,7 @@ private struct PersonPage: View {
         }
         .background(alignment: .top) { Backdrop(picture: person.picture).frame(height: 300).ignoresSafeArea() }
         .overlay { if details == nil { Placeholder(isLoading: true, failure: failure) } }
+        .overlay(alignment: .bottom) { QuickRequestBar() }
         .navigationTitle(person.name)
         .task(id: "\(store.reloads) \(refresh)") {
             do {
@@ -663,7 +642,7 @@ private struct PersonPage: View {
                 let born = (try? Date(details.born, strategy: .iso8601.year().month().day()))?
                     .formatted(Date.FormatStyle(date: .long, time: .omitted, timeZone: .gmt))
                 let facts = [details.department, born.map { "Born \($0)" } ?? "", details.place].filter { !$0.isEmpty }
-                if !facts.isEmpty { Text(facts.joined(separator: " · ")).foregroundStyle(.secondary) }
+                if !facts.isEmpty { Facts(facts).foregroundStyle(Look.onBackdrop) }
                 if !details.biography.isEmpty {
                     Text(details.biography).lineLimit(4).fixedSize(horizontal: false, vertical: true).help(details.biography)
                         .frame(maxWidth: 640, alignment: .leading)

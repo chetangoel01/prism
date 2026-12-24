@@ -31,6 +31,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,8 +77,8 @@ private sealed class Step {
 }
 
 /**
- * Connect, as on the Apple TV: the server's address (the last one, or typed with the remote), then Connect, which asks
- * the devices already connected to allow this TV by matching a number; or a code from Prism on a Mac.
+ * Connect, as on the Apple TV: the server (found on the home network, the last one, or typed with the remote), then
+ * Connect, which asks the devices already connected to allow this TV by matching a number; or a code from Prism on a Mac.
  */
 @Composable
 fun ConnectFlow() {
@@ -123,16 +129,35 @@ private fun AddressScreen(chosen: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     var failure by remember { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
+    val firstFound = remember { FocusRequester() }
+    val context = LocalContext.current
+    DisposableEffect(Unit) {
+        Nearby.start(context)
+        onDispose { Nearby.stop() }
+    }
     fun go() {
         val server = Connection.address(text)
-        if (server == null) failure = "That isn’t a server’s address. It looks like 100.64.0.1 or server.example.ts.net."
+        if (server == null) failure = "That isn’t a server’s address. It looks like 192.168.1.20."
         else chosen(server)
     }
     // Scrolls rather than squeezes when the keyboard comes up, so the field keeps its height and stays in sight.
     Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.Center) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Header("Prism", "Your movies and shows, on this TV. Type your server’s Tailscale address, as Prism on your Mac or iPhone shows it.")
+        Header("Prism", "Your movies and shows, on this TV. Choose your server, or type its address.")
         Spacer(Modifier.height(28.dp))
+        if (Nearby.servers.isEmpty()) {
+            Text("Looking for servers on this network…", color = Color.Gray)
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Nearby.servers.forEachIndexed { index, found ->
+                    Button(onClick = { chosen(found.address) },
+                        modifier = Modifier.width(420.dp).then(if (index == 0) Modifier.focusRequester(firstFound) else Modifier)) {
+                        Text(found.name, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                    }
+                }
+            }
+        }
+        Text("Or type its address", color = Color.Gray, modifier = Modifier.padding(top = 32.dp, bottom = 10.dp))
         BasicTextField(
             value = text, onValueChange = { text = it; failure = null }, singleLine = true,
             textStyle = TextStyle(color = Color.White, fontSize = 20.sp),
@@ -144,7 +169,7 @@ private fun AddressScreen(chosen: (String) -> Unit) {
                 .background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             decorationBox = { field ->
-                if (text.isEmpty()) Text("100.64.0.1 or server.example.ts.net", color = Color.Gray, fontSize = 20.sp)
+                if (text.isEmpty()) Text("192.168.1.20", color = Color.Gray, fontSize = 20.sp)
                 field()
             },
         )
@@ -152,7 +177,11 @@ private fun AddressScreen(chosen: (String) -> Unit) {
         Button(onClick = { go() }, modifier = Modifier.padding(top = 20.dp)) { Text("Continue") }
     }
     }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    // The first server found, if one answers within a moment; otherwise the address, with the keyboard.
+    LaunchedEffect(Unit) {
+        withTimeoutOrNull(2000) { snapshotFlow { Nearby.servers.size }.first { it > 0 } }
+        if (Nearby.servers.isEmpty() || runCatching { firstFound.requestFocus() }.isFailure) focus.requestFocus()
+    }
 }
 
 @Composable
@@ -165,6 +194,8 @@ private fun ServerScreen(server: String, asked: (Asking) -> Unit, useCode: () ->
     val scope = rememberCoroutineScope()
     val connectFocus = remember { FocusRequester() }
     val name = hello?.name ?: android.net.Uri.parse(server).host ?: server
+    /** Its door for TVs on the home network, rather than the tailnet's. */
+    val isHome = server.toHttpUrlOrNull()?.let { Pins.applies(it) } == true
 
     fun connect() {
         isAsking = true
@@ -200,7 +231,8 @@ private fun ServerScreen(server: String, asked: (Asking) -> Unit, useCode: () ->
         } catch (error: Failure.Refused) {
             trouble = error.message
         } catch (error: Failure) {
-            trouble = "$name isn’t answering. Check that Tailscale is on, on this TV and on the server."
+            trouble = if (isHome) "$name isn’t answering. Check that it’s on, and on the same network as this TV."
+                else "$name isn’t answering. Check that Tailscale is on, on this TV and on the server."
         }
     }
     LaunchedEffect(hello, trouble) { if (hello != null && trouble == null) runCatching { connectFocus.requestFocus() } }
@@ -221,7 +253,11 @@ private fun ServerScreen(server: String, asked: (Asking) -> Unit, useCode: () ->
                     Box(Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF34C759)))
                     val owner = helloNow.owner.removeSuffix("@github")
                     Text(helloNow.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
-                    Text(if (owner.isEmpty()) " · on your tailnet" else " · on your tailnet as $owner", color = Color.Gray)
+                    Text(when {
+                        isHome -> " · on this network"
+                        owner.isEmpty() -> " · on your tailnet"
+                        else -> " · on your tailnet as $owner"
+                    }, color = Color.Gray)
                 }
                 else -> Text("Looking for $name…", color = Color.Gray)
             }
@@ -268,7 +304,7 @@ private fun WaitingScreen(server: String, asking: Asking, back: () -> Unit) {
                 "allowed" -> {
                     val hello = runCatching { Hello.from(FrontDoor.ask(server, "GET", "hello") as JSONObject) }.getOrNull()
                     Connection.paired(Pairing(server, answer.optString("key"), answer.optString("id"), answer.optString("name"),
-                        hello?.name, hello?.owner))
+                        hello?.name, hello?.owner, Pins.seen(server)))
                     return@LaunchedEffect
                 }
                 "denied" -> {
@@ -314,7 +350,7 @@ private fun CodeScreen(server: String, back: () -> Unit) {
                     .put("kind", FrontDoor.KIND)) as JSONObject
                 val hello = runCatching { Hello.from(FrontDoor.ask(server, "GET", "hello") as JSONObject) }.getOrNull()
                 Connection.paired(Pairing(server, paired.optString("key"), paired.optString("id"), paired.optString("name"),
-                    hello?.name, hello?.owner))
+                    hello?.name, hello?.owner, Pins.seen(server)))
             } catch (error: Failure) {
                 failure = error.message
             }

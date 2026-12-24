@@ -8,10 +8,11 @@
 
 It is the stand-in front door (tests/fixture/stand-in.py, the library as captured from a real server, with posters)
 on 127.0.0.1:4180, and its test pattern streamed as HLS with subtitles from 127.0.0.1:4181, said on the local network
-with Bonjour as "Sample Server". A TV that asks to connect is let in after five seconds, where a real server waits for
-an iPhone, iPad or Mac to allow it. What it keeps (each TV's key, where playback stopped, what was marked as watched)
-is in ~/Library/Application Support/Prism Sample Server, so a TV stays connected from one time to the next. Nothing
-real changes. Its ports are not tests/phone-screens.py's, so the tests can run while a simulator is open.
+with Bonjour as "Sample Server". Its door for TVs on the home network, as a server's (frontdoor.py --lan-port), is
+HTTPS on 127.0.0.1:4182 with its streams on 4183, said with Bonjour as a TV looks for it. A TV that asks to connect
+is let in after five seconds, where a real server waits for an iPhone, iPad or Mac to allow it. What it keeps (each
+TV's key, its certificate, where playback stopped, what was marked as watched) is in ~/Library/Application
+Support/Prism Sample Server, so a TV stays connected from one time to the next. Nothing real changes. Its ports are not tests/phone-screens.py's, so the tests can run while a simulator is open.
 """
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-PORT, STREAM = 4180, 4181
+PORT, STREAM, HOME_NETWORK = 4180, 4181, 4182     # And HOME_NETWORK + 1, its streams.
 HOME = Path.home() / 'Library/Application Support/Prism Sample Server'
 PID = HOME / 'server.pid'
 PYTHON = '/opt/homebrew/bin/python3' if Path('/opt/homebrew/bin/python3').exists() else sys.executable
@@ -56,7 +57,7 @@ def serve():
                MEDIA_MANAGER_STAND_IN_NAME='Sample Server', MEDIA_MANAGER_STAND_IN_ALLOW='after:5')
     log = open(HOME / 'server.log', 'a')
     return [subprocess.Popen([PYTHON, ROOT / 'server/frontdoor.py', '--stand-in', ROOT / 'tests/fixture/stand-in.py',
-                              '--port', str(PORT)], env=env, stdout=log, stderr=log),
+                              '--port', str(PORT), '--lan-port', str(HOME_NETWORK)], env=env, stdout=log, stderr=log),
             subprocess.Popen([PYTHON, '-m', 'http.server', str(STREAM), '--bind', '127.0.0.1', '--directory', hls],
                              env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
 

@@ -12,15 +12,20 @@ through the front door's own ssh key still runs as a Mac, through a private sshd
 authorized_keys line install-frontdoor.sh prints. A denied device and a removed key are told which device did it
 ("by": the calling device, by the front door's MEDIA_MANAGER_DEVICE or device=<id> over its ssh key, or the server
 itself), and only requests still waiting count toward the five. Then it does the same through the stand-in
-(frontdoor.py --stand-in), which the screen tests use. See failure-modes.md (243 to 255, 280).
+(frontdoor.py --stand-in), which the screen tests use. See failure-modes.md (243 to 255, 280). Last, the home network's
+door for TVs (--lan-port) on the stand-in: its own certificate, only a TV and a TV's actions, and streams read through
+it without Jellyfin's sign-in.
 """
 import getpass
+import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -498,6 +503,197 @@ def joining_stand_in():
         door.wait(10)
 
 
+# The home network's door, for TVs without Tailscale
+
+def ask_tv(port, method, path, body=None, key=None, timeout=60):
+    """A request to a home-network door on 127.0.0.1, over its HTTPS as a TV makes it: the status, the reply's JSON and
+    the SHA-256 of the certificate the door showed, which a TV pins rather than checks against an authority."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    connection = http.client.HTTPSConnection('127.0.0.1', port, context=context, timeout=timeout)
+    try:
+        connection.connect()
+        seen = hashlib.sha256(connection.sock.getpeercert(binary_form=True)).hexdigest()
+        connection.request(method, path, body=json.dumps(body).encode() if body is not None else None,
+                           headers={'Content-Type': 'application/json', **({'Authorization': f'Bearer {key}'} if key else {})})
+        response = connection.getresponse()
+        return response.status, json_of(response.read()), seen
+    except OSError:
+        return 0, {}, None
+    finally:
+        connection.close()
+
+
+def read(url, headers=None):
+    """A plain GET, as a TV's player makes it: the status, the body and the headers."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}), timeout=60) as response:
+            return response.status, response.read(), response.headers
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), error.headers
+    except OSError:
+        return 0, b'', {}
+
+
+RULES = """
+import json, sys
+server, stand_in = sys.argv[1:3]
+sys.argv = ['frontdoor.py', '--stand-in', stand_in, '--port', '1', '--lan-port', '7000', '--lan-stream-port', '7001']
+sys.path.insert(0, server)
+import frontdoor as f
+nearby = {a: f.is_nearby(a) for a in ('192.168.1.20', '10.0.0.5', '172.20.1.2', '127.0.0.1', 'fe80::1', '::ffff:192.168.1.20',
+                                       '100.64.0.7', '8.8.8.8', 'fd7a:115c:a1e0::1', '::ffff:8.8.8.8', 'nonsense')}
+title = 'http://127.0.0.1:8096/videos/0a1b2c3d4e5f60718293a4b5c6d7e8f9/master.m3u8?MediaSourceId=x&api_key=SECRET'
+piece = 'http://127.0.0.1:8096/videos/0a1b2c3d4e5f60718293a4b5c6d7e8f9/hls1/main/0.ts?api_key=SECRET&runtimeTicks=0'
+other = 'http://127.0.0.1:8096/videos/ffffffffffffffffffffffffffffffff/master.m3u8?api_key=SECRET'
+away = 'http://127.0.0.1:1/away/' + 'a' * 32 + '/master.m3u8'
+picture = 'https://image.tmdb.org/t/p/w500/abc.jpg'
+changed = {u: f.lan_url(u, '192.168.1.5') for u in (title, piece, other, away, picture)}
+playlist = f.lan_playlist('#EXTM3U\\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?api_key=SECRET&x=1"\\nmain.m3u8?ApiKey=SECRET\\n',
+                          '192.168.1.5')
+print(json.dumps({'nearby': nearby, 'changed': changed, 'playlist': playlist, 'urls': [title, piece, other, away, picture]}))
+"""
+
+
+def home_network_rules():
+    """What the home network's door answers and how it changes a stream's address, from frontdoor.py itself."""
+    done = subprocess.run([PYTHON, '-c', RULES, str(ROOT / 'server'), str(ROOT / 'tests/fixture/stand-in.py')],
+                          capture_output=True, text=True, timeout=60,
+                          env=plain_environment(MEDIA_MANAGER_HOME=str(SCRATCH / 'lan-rules')))
+    found = json_of(done.stdout)
+    nearby = found.get('nearby', {})
+    check('The home network is private addresses and this Mac, not the tailnet or the internet',
+          [k for k, v in nearby.items() if v] == ['192.168.1.20', '10.0.0.5', '172.20.1.2', '127.0.0.1', 'fe80::1',
+                                                  '::ffff:192.168.1.20'], nearby or done.stderr[-300:])
+    title, piece, other, away, picture = found.get('urls') or [''] * 5
+    changed = found.get('changed', {})
+
+    def key(url):
+        played = re.fullmatch(r'http://192\.168\.1\.5:7001/play/([A-Za-z0-9_-]{32})/videos/.*', url or '')
+        return played and played.group(1)
+    check("Jellyfin's addresses go through the stream port, under a key, without its sign-in",
+          all(key(changed.get(u)) for u in (title, piece, other))
+          and not any('SECRET' in changed.get(u, '') for u in (title, piece, other))
+          and changed.get(piece, '').endswith('/hls1/main/0.ts?runtimeTicks=0'), changed)
+    check("One title's addresses share a key, and another title's has its own",
+          key(changed.get(title)) == key(changed.get(piece)) != key(changed.get(other)), changed)
+    check("The server's own encodings go to the stream port as they are, and other addresses stay",
+          changed.get(away) == 'http://192.168.1.5:7001/away/' + 'a' * 32 + '/master.m3u8'
+          and changed.get(picture) == picture, changed)
+    check("A playlist's own addresses lose Jellyfin's sign-in", found.get('playlist') ==
+          '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?x=1"\nmain.m3u8\n', found.get('playlist'))
+
+
+# The test pattern's HLS as Jellyfin serves a stream: a part of a file when asked for one, as http.server doesn't.
+RANGED = """
+import functools, http.server, io, os, re, sys
+class Ranged(http.server.SimpleHTTPRequestHandler):
+    def send_head(self):
+        found = re.fullmatch(r'bytes=(\\d+)-(\\d*)', self.headers.get('Range', ''))
+        path = self.translate_path(self.path)
+        if not found or not os.path.isfile(path):
+            return super().send_head()
+        size = os.path.getsize(path)
+        start, end = int(found[1]), min(int(found[2] or size - 1), size - 1)
+        with open(path, 'rb') as file:
+            file.seek(start)
+            part = file.read(end - start + 1)
+        self.send_response(206)
+        self.send_header('Content-Type', self.guess_type(path))
+        self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        self.send_header('Content-Length', str(len(part)))
+        self.end_headers()
+        return io.BytesIO(part)
+
+    def log_message(self, *_):
+        pass
+port, folder = int(sys.argv[1]), sys.argv[2]
+http.server.ThreadingHTTPServer(('127.0.0.1', port), functools.partial(Ranged, directory=folder)).serve_forever()
+"""
+
+
+def home_network():
+    """The stand-in with its home network's door, letting a TV in after a second, and its test pattern as HLS."""
+    home_network_rules()
+    port, lan, streams, hls_port = free_port(), free_port(), free_port(), free_port()
+    home = SCRATCH / 'lan-home'
+    home.mkdir()
+    hls = Path(tempfile.gettempdir()) / 'media-manager-fixture-media/hls'     # Where the stand-in makes its HLS.
+    hls.mkdir(parents=True, exist_ok=True)
+    hls_server = started([PYTHON, '-c', RANGED, str(hls_port), str(hls)], hls_port)
+    door = None
+    try:
+        door = started([PYTHON, str(ROOT / 'server/frontdoor.py'), '--stand-in', str(ROOT / 'tests/fixture/stand-in.py'),
+                        '--port', str(port), '--lan-port', str(lan), '--lan-stream-port', str(streams)], port,
+                       PATH='/opt/homebrew/bin:' + os.environ.get('PATH', ''),     # The stand-in's ffmpeg.
+                       MEDIA_MANAGER_FIXTURE_STATE=str(SCRATCH / 'lan-stand-in.json'), MEDIA_MANAGER_HOME=str(home),
+                       MEDIA_MANAGER_STAND_IN_ALLOW='after:1', MEDIA_MANAGER_FIXTURE_HLS=str(hls_port))
+        certificate = home / 'lan/cert.pem'
+        pin = certificate.exists() and hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate.read_text())).hexdigest()
+        status, reply, seen = ask_tv(lan, 'GET', '/hello')
+        hello = reply.get('data') or {}
+        check("The home network's door speaks HTTPS with the server's own certificate, made once and kept",
+              status == 200 and seen and seen == pin and (home / 'lan/key.pem').stat().st_mode & 0o777 == 0o600, status)
+        check('Its /hello names the server but not its owner or tailnet address',
+              hello.get('name') == 'Media Server' and 'owner' not in hello and 'address' not in hello
+              and hello.get('posters'), sorted(hello))
+        status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Test iPhone', 'model': 'iPhone 18 Pro', 'kind': 'iphone'})
+        check('It refuses a phone, which connects with Tailscale', status == 403 and 'only a TV' in reply.get('message', ''),
+              reply)
+        status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Living Room', 'model': 'Google TV Streamer',
+                                                          'kind': 'googletv'})
+        asked = reply.get('data') or {}
+        check('A Google TV asks to connect and gets a number to match', status == 200
+              and re.fullmatch(r'[0-9a-f]{8}', asked.get('id', '')) and re.fullmatch(r'\d{4}', str(asked.get('number', ''))),
+              reply)
+        answer = (ask_tv(lan, 'GET', f"/join/{asked.get('id')}")[1].get('data') or {}) if asked else {}
+        key = answer.get('key')
+        check('Once allowed, it gets its key', answer.get('state') == 'allowed' and key, answer)
+        status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'library'}, key=key)
+        library = reply.get('data') or {}
+        check('With its key it reads the library', status == 200 and library.get('movies'), status)
+        status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'devices'}, key=key)
+        check("It can't do what the TV apps don't", status == 403, reply)
+        status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'removeDevice', 'id': '5e0c9a71'}, key=key)
+        check('It removes only itself', status == 403 and 'itself' in reply.get('message', ''), reply)
+        status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'library'})
+        check('Without a key, nothing', status == 401, status)
+        movie = (library.get('movies') or [{}])[0]
+        status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'play', 'what': 'movie', 'id': movie.get('tmdbId'),
+                                                          'device': 'Living Room', 'fromStart': True, 'audio': -1, 'burn': -1,
+                                                          'maxBitrate': None},
+                                  key=key, timeout=180)
+        master = (reply.get('data') or {}).get('master') or ''
+        found = re.fullmatch(rf'http://127\.0\.0\.1:{streams}/play/([A-Za-z0-9_-]{{32}})/[^/]+/master\.m3u8', master)
+        check("Play's stream is read through the stream port, under a key", status == 200 and found, master or reply)
+        if not found:
+            return
+        status, body, _ = read(master)
+        text = body.decode('utf-8', 'replace')
+        named = re.findall(r'URI="([^"]+)"', text) + [line for line in text.splitlines() if line and not line.startswith('#')]
+        check('Its playlist comes through, naming its subtitles and video', status == 200 and text.startswith('#EXTM3U')
+              and len(named) >= 2, text[:200])
+        base = master.rsplit('/', 1)[0] + '/'
+        playlists = [(name, read(urllib.parse.urljoin(base, name))) for name in named]
+        check('Its subtitles and video playlists come through', playlists and all(r[0] == 200 for _, r in playlists),
+              [(name, r[0]) for name, r in playlists])
+        video = next((r[1].decode() for name, r in playlists if name.startswith('video')), '')
+        segment = urllib.parse.urljoin(base, next((line for line in video.splitlines() if line.endswith('.ts')), 'none.ts'))
+        status, body, headers = read(segment, {'Range': 'bytes=0-99'})
+        check('Its pieces come through, a part of one when asked', status == 206 and len(body) == 100
+              and headers.get('Content-Range', '').startswith('bytes 0-99/'), (status, len(body)))
+        check('An unknown key reads nothing', read(master.replace(found.group(1), 'x' * 32))[0] == 404)
+        check("A key reads only its title's folder", read(base + '../other/master.m3u8')[0] == 404
+              and read(f'http://127.0.0.1:{streams}/play/{found.group(1)}/elsewhere/master.m3u8')[0] == 404
+              and read(base + '%2e%2e/x')[0] == 404)
+    finally:
+        for running in (door, hls_server):
+            if running is not None:
+                running.terminate()
+                running.wait(10)
+
+
 def slow_lookup(server):
     """A reverse lookup that hangs, as one can on a Mac soon after it starts: a second front door, with Python's
     lookup made to take a minute, still listens and answers within five seconds, as it makes no lookup."""
@@ -537,6 +733,7 @@ def joining():
     finally:
         server.stop()
     joining_stand_in()
+    home_network()
 
 
 if __name__ == '__main__':

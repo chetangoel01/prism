@@ -31,6 +31,12 @@ with a 401, which says who removed its device ("by") for 30 days after.
 While --forwarded-port listens, the front door is advertised on the local network (Bonjour, _mediamanager._tcp) with
 its tailnet address, which is what a phone connects to.
 
+With --lan-port it also opens a door on the home network for TVs that don't use Tailscale, HTTPS with the server's own
+certificate, which a TV pins when it connects (LanDoor, below): /hello, /join and /pair for a TV, /call with a TV's key for
+what the TV apps do. Its streams are on --lan-stream-port (LanStream): /away/<key>/ and /play/<key>/, Jellyfin's
+streams read through this door so Jellyfin's sign-in stays on the server. Nothing there answers an address that isn't
+on a private network.
+
 A reply over 1 KB goes gzipped to a device that accepts it. Tailscale's whois answer for an address is kept a minute,
 as a phone opens a connection for each call it makes at once. The front door also has the helper read ahead what the
 screens open with (helper.py --warm): everything every ten minutes, and the books and the downloads' pictures every
@@ -55,6 +61,7 @@ import gzip
 import hashlib
 import hmac
 import http.server
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -64,12 +71,15 @@ import shutil
 import signal
 import socket
 import socketserver
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 
 RELEASE = 6     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
@@ -85,6 +95,8 @@ def options():
     parser = argparse.ArgumentParser(description='Prism front door for phones.')
     parser.add_argument('--port', type=int, default=4171)
     parser.add_argument('--forwarded-port', type=int, help="where serve's TCP forwarder sends connections by address")
+    parser.add_argument('--lan-port', type=int, help='the door on the home network, for TVs without Tailscale (HTTPS)')
+    parser.add_argument('--lan-stream-port', type=int, help="where those TVs' players read streams (HTTP); --lan-port + 1")
     parser.add_argument('--stand-in', help="the stand-in's path, for previews: no checks, nothing real")
     parser.add_argument('--configure', action='store_true', help="write frontdoor.json from Tailscale's status, then stop")
     parser.add_argument('--spool', help="the front door starts this: makes one download into saves/<name>, then stops")
@@ -1019,6 +1031,10 @@ class Door(http.server.BaseHTTPRequestHandler):
         given = self.body()
         if given is None:
             return
+        self.posted(path, given)
+
+    def posted(self, path, given):
+        """A POST whose caller and key were checked, with its body."""
         if path == '/join':
             return self.join(given)
         if path == '/call':
@@ -1239,9 +1255,358 @@ class Server(http.server.ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def advertise(port, address):
+# The home network (--lan-port), for a TV that doesn't use Tailscale: an Apple TV or a Google TV on the same network as
+# the server. It answers only an address on a private network (LanServer.verify_request), never one on the internet or
+# the tailnet, and only a TV: /hello, /join and /pair for a TV kind, and /call with a TV's key for what the TV apps do
+# (TV_ACTIONS: their screens, playing, their own settings; a TV removes only itself). It speaks HTTPS with this server's
+# own certificate (lan/cert.pem, made once), which a TV pins the first time it connects and checks every time after.
+# A TV's player reads streams over plain HTTP on --lan-stream-port, as Apple's player can't be told to trust a pinned
+# certificate: the server's own encodings by their keys (/away/<key>/, as on the tailnet), and Jellyfin's through
+# this door (/play/<key>/), each under a key of its own, so Jellyfin's sign-in, which a stream's address carries,
+# never goes over the network. Every address in a reply to a TV is changed to these. Bonjour says where the door is,
+# as _prism-tv._tcp with the server's address on the network.
+TV_KINDS = ('appletv', 'googletv')
+TV_ACTIONS = frozenset({
+    'ping', 'screen', 'library', 'episodes', 'episodeStill', 'movieLogo', 'search', 'title', 'genres', 'abouts', 'serverInfo',
+    'play', 'played', 'link', 'thumbnails', 'subtitles', 'markWatched', 'leaveWatching', 'preferences', 'setPreferences',
+    'removeDevice', 'downloads', 'pictures', 'services', 'books', 'bookLibrary',
+})
+LAN = STATE / 'lan'
+TOKENS = ('api_key', 'apikey')     # How Jellyfin's addresses carry its sign-in, as names are compared in lower case.
+LAN_PLAYS = {}     # A stream key: (where Jellyfin is, its sign-in, the folder the key reaches, when it was last read).
+LAN_PLAYS_LOCK = threading.Lock()
+LAN_PLAY_HOURS = 12
+
+
+def lan_certificate():
+    """This server's own certificate for the home network, made the first time: a TV pins it when it connects."""
+    LAN.mkdir(mode=0o700, parents=True, exist_ok=True)
+    certificate, key = LAN / 'cert.pem', LAN / 'key.pem'
+    if not (certificate.exists() and key.exists()):
+        openssl = shutil.which('openssl') or '/usr/bin/openssl'
+        subprocess.run([openssl, 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(key)],
+                       check=True, capture_output=True, timeout=30)
+        os.chmod(key, 0o600)
+        subprocess.run([openssl, 'req', '-new', '-x509', '-sha256', '-key', str(key), '-out', str(certificate), '-days', '7300',
+                        '-subj', '/CN=Prism'], check=True, capture_output=True, timeout=30)
+    return certificate, key
+
+
+def is_nearby(address):
+    """An address on a private network: the home network's, or this Mac itself. Not the tailnet's, which has its own door."""
+    try:
+        ip = ipaddress.ip_address(str(address).split('%')[0])
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip in ipaddress.ip_network('100.64.0.0/10') or ip in ipaddress.ip_network('fd7a:115c:a1e0::/48'):
+        return False
+    return ip.is_loopback or ip.is_link_local or ip.is_private
+
+
+def lan_address():
+    """This server's address on its home network, the one its default route leaves by, or ''. Nothing is sent."""
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(('192.0.2.1', 9))
+        address = probe.getsockname()[0]
+        return address if is_nearby(address) and not ipaddress.ip_address(address).is_loopback else ''
+    return ''
+
+
+def lan_stream_port():
+    return OPTIONS.lan_stream_port or (OPTIONS.lan_port + 1 if OPTIONS.lan_port else 0)
+
+
+def lan_play(origin, token, folder):
+    """The key a TV reads this stream's folder by, the same one for the same stream."""
+    now = time.time()
+    with LAN_PLAYS_LOCK:
+        for key, (o, t, f, used) in list(LAN_PLAYS.items()):
+            if now - used > LAN_PLAY_HOURS * 3600:
+                del LAN_PLAYS[key]
+            elif (o, t, f) == (origin, token, folder):
+                return key
+        if len(LAN_PLAYS) >= 500:
+            del LAN_PLAYS[min(LAN_PLAYS, key=lambda k: LAN_PLAYS[k][3])]
+        key = secrets.token_urlsafe(24)
+        LAN_PLAYS[key] = (origin, token, folder, now)
+        return key
+
+
+def stream_hosts():
+    """Where the helper's addresses for a device's player point: this server on the tailnet, or itself."""
+    return {h for h in (CONFIG.get('streamHost'), '127.0.0.1', 'localhost') if h}
+
+
+def lan_url(url, host):
+    """One of the helper's addresses for a player, as a TV on the home network reads it (above). Others stay."""
+    if not isinstance(url, str) or not url.startswith('http://'):
+        return url
+    parts = urllib.parse.urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        return url
+    if parts.hostname not in stream_hosts() or not port:
+        return url
+    where = f"http://{f'[{host}]' if ':' in host else host}:{lan_stream_port()}"
+    if AWAY_PATH.fullmatch(parts.path) or re.fullmatch(r'/away/[A-Za-z0-9_-]{32}/(sdr/)?', parts.path):
+        return where + parts.path
+    query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    token = tuple((k, v) for k, v in query if k.lower() in TOKENS)
+    if not token and parts.port in {OPTIONS.port, OPTIONS.forwarded_port}:
+        return url     # This door's own, which a TV has no use for.
+    # Its folder as Jellyfin names a title's (/videos/<id>/), its subtitles and pieces within it.
+    folder = '/' + ''.join(f'{part}/' for part in parts.path.split('/')[1:-1][:2])
+    key = lan_play(f'http://{parts.netloc}', token, folder)
+    rest = urllib.parse.urlencode([(k, v) for k, v in query if k.lower() not in TOKENS])
+    return f'{where}/play/{key}{parts.path}' + (f'?{rest}' if rest else '')
+
+
+def lan_strings(value, host):
+    """A reply with each of its addresses changed by lan_url."""
+    if isinstance(value, dict):
+        return {k: lan_strings(v, host) for k, v in value.items()}
+    if isinstance(value, list):
+        return [lan_strings(v, host) for v in value]
+    return lan_url(value, host)
+
+
+def lan_playlist(text, host, folder_url=None):
+    """An HLS playlist for a TV: its addresses changed by lan_url, and Jellyfin's sign-in taken out of those it names
+    relative to itself, as this door adds it to each it passes on."""
+    def changed(address):
+        if address.startswith('http://'):
+            return lan_url(address, host)
+        if '?' in address:
+            path, _, query = address.partition('?')
+            kept = [(k, v) for k, v in urllib.parse.parse_qsl(query, keep_blank_values=True) if k.lower() not in TOKENS]
+            return path + (f'?{urllib.parse.urlencode(kept)}' if kept else '')
+        return address
+    lines = []
+    for line in text.splitlines():
+        if line.startswith('#'):
+            line = re.sub(r'URI="([^"]+)"', lambda found: f'URI="{changed(found.group(1))}"', line)
+        elif line.strip():
+            line = changed(line.strip())
+        lines.append(line)
+    return '\n'.join(lines) + '\n'
+
+
+def lan_host(handler):
+    """This server's address as a TV reached it, for the addresses in the replies to it: the address its request
+    names, as an emulator reaches the Mac by one of its own, or else the one it connected to."""
+    named = urllib.parse.urlsplit('//' + (handler.headers.get('Host') or '')).hostname or ''
+    with contextlib.suppress(ValueError):
+        return str(ipaddress.ip_address(named))
+    return handler.connection.getsockname()[0]
+
+
+class LanServer(Server):
+    """The home network's door, or its streams: an address that isn't nearby is closed at once, unanswered. With a
+    context, each connection is HTTPS, its handshake made on its own thread."""
+    def __init__(self, address, handler, context=None):
+        self.context = context
+        super().__init__(address, handler)
+
+    def verify_request(self, request, client_address):
+        return is_nearby(client_address[0])
+
+    def finish_request(self, request, client_address):
+        if self.context is None:
+            return super().finish_request(request, client_address)
+        request.settimeout(20)
+        try:
+            secured = self.context.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, OSError):
+            return
+        try:
+            self.RequestHandlerClass(secured, client_address, self)
+        finally:
+            with contextlib.suppress(OSError):
+                secured.close()
+
+
+class LanDoor(Door):
+    """The home network's door (above), for TVs."""
+    rewriting = False
+    trimming = False
+
+    def login(self):
+        return None
+
+    def address(self):
+        return self.client_address[0]
+
+    def is_his(self):
+        return True     # The server answered a nearby address only.
+
+    def host(self):
+        return lan_host(self)
+
+    def reply(self, status, body, kind='application/json'):
+        if status == 200 and (self.rewriting or self.trimming):
+            with contextlib.suppress(ValueError, TypeError, AttributeError):
+                reply = json.loads(body)
+                if self.trimming and isinstance(reply.get('data'), dict):
+                    # Who owns the server and its tailnet address are for the owner's devices on the tailnet.
+                    reply['data'] = {k: v for k, v in reply['data'].items() if k not in ('owner', 'address')}
+                if self.rewriting:
+                    reply = lan_strings(reply, self.host())
+                body = json.dumps(reply).encode()
+        super().reply(status, body, kind)
+
+    def refuse_kind(self):
+        self.refuse(403, 'On the home network only a TV connects. Connect this device with Tailscale.')
+
+    def has_key(self):
+        """As the tailnet's, but a stand-in's call without a key is refused too, as a server's is."""
+        if not self.headers.get('Authorization', '').startswith('Bearer '):
+            self.refuse(401, f'This device isn’t connected to {server_name()}. Connect it again.')
+            return False
+        return super().has_key()
+
+    def do_HEAD(self):
+        self.close_connection = True
+        self.send_response(404)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path == '/hello':
+            self.trimming = True
+            return self.run(HELPER + ['--hello'], b'', timeout=60)
+        if re.fullmatch('/join/[0-9a-f]{8}', path):
+            return self.run(HELPER + ['--join-wait', path[6:]], b'', timeout=JOIN_WAIT)
+        self.refuse(404, 'Unknown address.')
+
+    def do_DELETE(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if not re.fullmatch('/join/[0-9a-f]{8}', path):
+            return self.refuse(404, 'Unknown address.')
+        self.run(HELPER + ['--join-cancel', path[6:]], b'', timeout=60)
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        # Read before any refusal: closing HTTPS with a body unread resets the connection, and the TV gets no answer.
+        given = self.body()
+        if given is None:
+            return
+        if path not in ('/call', '/pair', '/join'):
+            return self.refuse(404, 'Unknown address.')
+        if path == '/call':
+            if not self.has_key():
+                return
+            # A stand-in's code pairing gives a key that names no device: taken for a TV's there.
+            if (self.device or {}).get('kind', 'appletv' if STAND_IN else '') not in TV_KINDS:
+                return self.refuse_kind()
+        try:
+            fields = json.loads(given)
+        except ValueError:
+            fields = None
+        if not isinstance(fields, dict):
+            return self.refuse(400, 'The request is not one the server reads.')
+        if path == '/call':
+            action = fields.get('action')
+            if action not in TV_ACTIONS:
+                return self.refuse(403, 'A TV can’t do that on the home network.')
+            if action == 'removeDevice' and self.device and fields.get('id') != self.device.get('id'):
+                return self.refuse(403, 'A TV can only remove itself.')
+            self.rewriting = True
+        elif fields.get('kind') not in TV_KINDS:
+            return self.refuse_kind()
+        self.posted(path, given)
+
+
+class LanStream(Door):
+    """Where a TV on the home network reads its streams (above): plain HTTP, each address carrying its stream's key."""
+    def may_stream(self):
+        return True     # The address is the key: an unknown one is refused for not being found.
+
+    def send_file(self, path, kind, head, quiet=False):
+        if kind != 'application/vnd.apple.mpegurl':
+            return super().send_file(path, kind, head, quiet)
+        try:
+            text = Path(path).read_text()
+        except OSError:
+            return self.refuse(404, 'This stream has ended. Play it again.')
+        self.reply(200, lan_playlist(text, lan_host(self)).encode(), kind)
+
+    def do_HEAD(self):
+        self.do_GET(head=True)
+
+    def do_POST(self):
+        self.refuse(404, 'Unknown address.')
+
+    do_DELETE = do_POST
+
+    def do_GET(self, head=False):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith('/away/'):
+            return self.away(head=head)
+        if path.startswith('/play/'):
+            return self.passed_on(head)
+        self.refuse(404, 'Unknown address.')
+
+    def passed_on(self, head):
+        """A stream of Jellyfin's, read for the TV with Jellyfin's sign-in added here, within its key's folder."""
+        parts = urllib.parse.urlsplit(self.path)
+        found = re.fullmatch(r'/play/([A-Za-z0-9_-]{32})(/[^?#]*)', parts.path)
+        with LAN_PLAYS_LOCK:
+            known = found and LAN_PLAYS.get(found.group(1))
+            if known:
+                LAN_PLAYS[found.group(1)] = (*known[:3], time.time())
+        if not known:
+            return self.refuse(404, 'This stream has ended. Play it again.')
+        origin, token, folder, _ = known
+        wanted = found.group(2)
+        if not wanted.startswith(folder) or '/../' in wanted or '/./' in wanted or '%2' in wanted.lower():
+            return self.refuse(404, 'Unknown address.')
+        query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in TOKENS]
+        query = urllib.parse.urlencode(query + list(token))
+        address = origin + wanted + (f'?{query}' if query else '')
+        asked = urllib.request.Request(address, method='HEAD' if head else 'GET',
+                                       headers={k: self.headers[k] for k in ('Range', 'If-Range') if self.headers.get(k)})
+        try:
+            answer = urllib.request.urlopen(asked, timeout=30)
+        except urllib.error.HTTPError as error:
+            answer = error
+        except (OSError, ValueError):
+            return self.refuse(502, f'{server_name()} isn’t streaming that now.')
+        with answer:
+            kind = answer.headers.get('Content-Type') or 'application/octet-stream'
+            if 'mpegurl' in kind.lower() or wanted.endswith('.m3u8'):
+                text = answer.read().decode('utf-8', 'replace')
+                body = lan_playlist(text, lan_host(self)).encode()
+                self.send_response(answer.status)
+                self.send_header('Content-Type', kind)
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                if not head:
+                    self.wfile.write(body)
+                return
+            self.send_response(answer.status)
+            for name in ('Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'ETag', 'Last-Modified'):
+                if answer.headers.get(name):
+                    self.send_header(name, answer.headers[name])
+            if not answer.headers.get('Content-Length'):
+                self.close_connection = True
+            self.end_headers()
+            if head:
+                return
+            try:
+                shutil.copyfileobj(answer, self.wfile, 1 << 20)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True
+
+
+def advertise(port, address, service='_mediamanager._tcp'):
     """Says on the local network where the front door is, while it runs: dns-sd under the server's name, with the
     tailnet address and port a phone connects to (Tailscale is still needed) and the Mac's model for the row that lists it.
+    The home network's door for TVs is said the same way as _prism-tv._tcp, with the server's address on that network.
     Started again if it ends or the server is renamed."""
     model = 'MacBook Pro' if STAND_IN else str(CONFIG.get('model') or '')[:60]     # As the stand-in's devices say.
     running, name = None, None
@@ -1253,9 +1618,9 @@ def advertise(port, address):
             name = wanted
             text = [f'ip={address}', f'port={port}', 'v=1'] + ([f'model={model}'] if model else [])
             with contextlib.suppress(OSError):
-                running = subprocess.Popen(['/usr/bin/dns-sd', '-R', name, '_mediamanager._tcp', 'local', str(port), *text],
+                running = subprocess.Popen(['/usr/bin/dns-sd', '-R', name, service, 'local', str(port), *text],
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                ADVERTISING[:] = [running]
+                ADVERTISING.append(running)
         time.sleep(30)
 
 
@@ -1318,6 +1683,17 @@ if __name__ == '__main__':
             threading.Thread(target=advertise, args=(OPTIONS.forwarded_port, CONFIG['streamHost']), daemon=True).start()
     if STAND_IN and os.environ.get('MEDIA_MANAGER_STAND_IN_NEARBY'):
         threading.Thread(target=advertise, args=(OPTIONS.port, '127.0.0.1'), daemon=True).start()
+    if OPTIONS.lan_port:
+        # A stand-in's only on this Mac, for its simulators; a server's on every network it is on, answering nearby ones.
+        bind = '127.0.0.1' if STAND_IN else '0.0.0.0'
+        secure = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        secure.minimum_version = ssl.TLSVersion.TLSv1_2
+        secure.load_cert_chain(*lan_certificate())
+        for port, handler, context in ((OPTIONS.lan_port, LanDoor, secure), (lan_stream_port(), LanStream, None)):
+            threading.Thread(target=LanServer((bind, port), handler, context).serve_forever, daemon=True).start()
+        nearby = '127.0.0.1' if STAND_IN else lan_address()
+        if nearby and (not STAND_IN or os.environ.get('MEDIA_MANAGER_STAND_IN_NEARBY')):
+            threading.Thread(target=advertise, args=(OPTIONS.lan_port, nearby, '_prism-tv._tcp'), daemon=True).start()
     if not STAND_IN:
         threading.Thread(target=read_ahead, daemon=True).start()
     open_away(OPTIONS.port, None if STAND_IN else OPTIONS.forwarded_port)

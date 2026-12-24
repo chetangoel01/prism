@@ -70,12 +70,14 @@ data class Show(
     val tvdbId: Int, val year: Int, val owned: Int, val total: Int, val title: String, val status: String,
     val overview: String, val picture: String?, val backdrop: String?, val logo: String?, val added: Double,
     val genres: List<String>, val seasons: Int,
+    /** TMDB's number for it, as Discover knows shows; none when Sonarr doesn't know it. */
+    val tmdbId: Int? = null,
 ) {
     companion object {
         fun from(o: JSONObject) = Show(o.optInt("tvdbId"), o.optInt("year"), o.optInt("owned"), o.optInt("total"),
             o.optString("title"), o.optString("status"), o.optString("overview"), o.text("picture"), o.text("backdrop"),
             o.text("logo"), o.number("added") ?: 0.0, o.texts("genres"),
-            o.optJSONArray("seasons").each { it.optInt("number") }.count { it > 0 })
+            o.optJSONArray("seasons").each { it.optInt("number") }.count { it > 0 }, o.number("tmdbId")?.toInt())
     }
 }
 

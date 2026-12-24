@@ -81,7 +81,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = 7     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 8     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
 TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
                                                            '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
@@ -1258,7 +1258,8 @@ class Server(http.server.ThreadingHTTPServer):
 # The home network (--lan-port), for a TV that doesn't use Tailscale: an Apple TV, a Google TV or an LG TV on the same network as
 # the server. It answers only an address on a private network (LanServer.verify_request), never one on the internet or
 # the tailnet, and only a TV: /hello, /join and /pair for a TV kind, and /call with a TV's key for what the TV apps do
-# (TV_ACTIONS: their screens, playing, their own settings; a TV removes only itself). It speaks HTTPS with this server's
+# (TV_ACTIONS: their screens, playing, their own settings, Discover and its requests, the server's downloads paused,
+# resumed or taken off the list, never deleted; a TV removes only itself). It speaks HTTPS with this server's
 # own certificate (lan/cert.pem, made once), which a TV pins the first time it connects and checks every time after.
 # A TV's player reads streams over plain HTTP on --lan-stream-port, as Apple's player can't be told to trust a pinned
 # certificate: the server's own encodings by their keys (/away/<key>/, as on the tailnet), and Jellyfin's through
@@ -1270,6 +1271,7 @@ TV_ACTIONS = frozenset({
     'ping', 'screen', 'library', 'episodes', 'episodeStill', 'movieLogo', 'search', 'title', 'genres', 'abouts', 'serverInfo',
     'play', 'played', 'link', 'thumbnails', 'subtitles', 'markWatched', 'leaveWatching', 'preferences', 'setPreferences',
     'removeDevice', 'downloads', 'pictures', 'services', 'books', 'bookLibrary',
+    'browse', 'requests', 'about', 'request', 'person', 'chart', 'explore', 'pause', 'resume', 'remove',
 })
 LAN = STATE / 'lan'
 TOKENS = ('api_key', 'apikey')     # How Jellyfin's addresses carry its sign-in, as names are compared in lower case.
@@ -1509,8 +1511,13 @@ class LanDoor(Door):
                     # Who owns the server and its tailnet address are for the owner's devices on the tailnet.
                     reply['data'] = {k: v for k, v in data.items() if k not in ('owner', 'address')}
                 if self.rewriting:
-                    if isinstance(data, dict):
-                        data.pop('joining', None)     # Who else is asking to connect, and their numbers: not a TV's.
+                    # Who else is asking to connect, and their numbers, are not a TV's: in Downloads' reply, also as a
+                    # screen's answer.
+                    for answer in [data, *(data.get('answers') or [] if isinstance(data, dict) else [])]:
+                        if isinstance(answer, dict):
+                            answer.pop('joining', None)
+                            if isinstance(answer.get('data'), dict):
+                                answer['data'].pop('joining', None)
                     reply = lan_strings(reply, self.host(), lan_untold())
                 body = json.dumps(reply).encode()
         super().reply(status, body, kind)

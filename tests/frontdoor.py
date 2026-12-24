@@ -698,8 +698,31 @@ def home_network():
         check("It can't wait on another device's request to connect, or call one off",
               re.fullmatch(r'[0-9a-f]{8}', phone_id) and status == 404 and not (reply.get('data') or {}).get('key')
               and ask_tv(lan, 'DELETE', f'/join/{phone_id}')[0] == 404, (phone, status, reply))
+        # While the phone waits: Downloads names who is asking to connect, for the owner's devices, and not to a TV.
+        status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'downloads'}, key=key)
+        listed = reply.get('data') or {}
+        status_screen, screen_reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'screen', 'names': ['home'], 'fresh': False},
+                                                key=key, timeout=60)
+        answered = [a.get('data') or {} for a in (screen_reply.get('data') or {}).get('answers') or [] if a.get('action') == 'downloads']
+        check("A TV reads Downloads, without who else is asking to connect, there or in Home's answers",
+              status == 200 and 'downloads' in listed and 'joining' not in listed and status_screen == 200 and answered
+              and not any('joining' in a for a in answered), (status, sorted(listed), status_screen, [sorted(a) for a in answered]))
         if re.fullmatch(r'[0-9a-f]{8}', phone_id):
             ask(port, 'DELETE', f'/join/{phone_id}')
+        status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'browse'}, key=key)
+        rows = reply.get('data') or {}
+        status_request, asked, _ = ask_tv(lan, 'POST', '/call', {'action': 'request', 'type': 'movie',
+                                                                  'id': ((rows.get('movies') or [{}])[0]).get('id'), 'seasons': None},
+                                          key=key)
+        check("It reads Discover and requests a title", status == 200 and rows.get('trending') and status_request == 200
+              and (asked.get('data') or {}).get('outcome') == 'requested', (status, status_request, asked))
+        downloads = [d for d in listed.get('downloads') or [] if d.get('group') == 'active']
+        status_pause = ask_tv(lan, 'POST', '/call', {'action': 'pause', 'hashes': [downloads[0]['hash']]}, key=key)[0] \
+            if downloads else 0
+        status_delete = ask_tv(lan, 'POST', '/call', {'action': 'delete', 'what': 'download',
+                                                       'id': downloads[0]['hash'] if downloads else 'x'}, key=key)[0]
+        check("It pauses a download on the server, but can't delete one", status_pause == 200 and status_delete == 403,
+              (status_pause, status_delete))
         status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'library'}, key=key)
         library = reply.get('data') or {}
         check('With its key it reads the library', status == 200 and library.get('movies'), status)

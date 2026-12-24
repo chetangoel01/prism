@@ -18,6 +18,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import kotlinx.coroutines.delay
+import org.json.JSONObject
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,7 +81,10 @@ private fun subtitle(show: Show) = when {
     else -> "${show.seasons} season" + if (show.seasons == 1) "" else "s"
 }
 
-/** Search the library by title, as you type with the TV's keyboard. */
+/**
+ * Search: the library by title as you type with the TV's keyboard, then, once typing stops, what the server finds to
+ * ask for (its `search`, Discover's) and the people of the same name. Each is a row.
+ */
 @Composable
 fun SearchScreen() {
     var text by rememberSaveable { mutableStateOf(Preview.word("search") ?: "") }
@@ -83,6 +92,30 @@ fun SearchScreen() {
     val words = text.trim().lowercase()
     val found: List<Any> = if (words.isEmpty()) emptyList() else
         (library.movies.filter { it.title.lowercase().contains(words) } + library.shows.filter { it.title.lowercase().contains(words) })
+    var results by remember { mutableStateOf<List<Found>>(emptyList()) }
+    var people by remember { mutableStateOf<List<Triple<Int, String, Pair<String, String?>>>>(emptyList()) }
+    var searched by remember { mutableStateOf("") }
+    var failure by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(words) {
+        if (words.length < 2) {
+            results = emptyList()
+            people = emptyList()
+            searched = ""
+            return@LaunchedEffect
+        }
+        delay(700)     // Once typing stops.
+        try {
+            val reply = FrontDoor.call("search", mapOf("query" to words), timeoutSeconds = 30) as? JSONObject ?: return@LaunchedEffect
+            val owned = library.movies.map { "movie:${it.tmdbId}" }.toSet() + library.shows.mapNotNull { it.tmdbId?.let { id -> "tv:$id" } }
+            results = Found.list(reply.optJSONArray("results")).filter { it.key !in owned }.distinctBy { it.key }
+            people = reply.optJSONArray("people").each { Triple(it.optInt("id"), it.optString("name"), it.optString("knownFor") to it.text("picture")) }
+                .filter { it.first > 0 }.distinctBy { it.first }
+            failure = null
+        } catch (error: Failure) {
+            failure = error.message
+        }
+        searched = words
+    }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         BasicTextField(
             value = text, onValueChange = { text = it }, singleLine = true,
@@ -93,15 +126,35 @@ fun SearchScreen() {
                 .background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             decorationBox = { field ->
-                if (text.isEmpty()) Text("Movies and shows in ${Connection.serverName}", color = Color.Gray, fontSize = 20.sp)
+                if (text.isEmpty()) Text("Movies, shows and people", color = Color.Gray, fontSize = 20.sp)
                 field()
             },
         )
+        val nothing = found.isEmpty() && results.isEmpty() && people.isEmpty()
         when {
             words.isEmpty() -> {}
-            found.isEmpty() -> Text("Nothing called “${text.trim()}” in ${Connection.serverName}.", color = Color.Gray,
+            nothing && searched == words -> Text(failure ?: "Nothing found for “${text.trim()}”.", color = Color.Gray,
                 modifier = Modifier.padding(top = 40.dp))
-            else -> TitleGrid(found, top = 20.dp, tabs = false)     // The field stays at the top, under the tabs.
+            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {
+                if (found.isNotEmpty()) {
+                    shelf("In ${Connection.serverName}") {
+                        items(found, key = { if (it is Movie) "m${it.tmdbId}" else "s${(it as Show).tvdbId}" }) { item ->
+                            when (item) {
+                                is Movie -> PosterCard(item.picture, item.title, subtitle(item), onClick = { pages.add(Page.OfMovie(item)) })
+                                is Show -> PosterCard(item.picture, item.title, subtitle(item), onClick = { pages.add(Page.OfShow(item)) })
+                            }
+                        }
+                    }
+                }
+                titles("To Request", results)
+                if (people.isNotEmpty()) {
+                    shelf("People") {
+                        items(people, key = { it.first }) { (id, name, about) ->
+                            PersonCard(about.second, name, about.first) { pages.add(Page.OfPerson(id, name)) }
+                        }
+                    }
+                }
+            }
         }
     }
 }

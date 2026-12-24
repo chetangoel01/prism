@@ -66,6 +66,8 @@ object Connection {
         Pairing.keep(context, null)
         pairing = null
         Store.clear()
+        Discover.clear()
+        Downloads.clear()
         pages.clear()
         Opener.last = null
     }
@@ -110,6 +112,9 @@ object Preferences {
         private set
     var playNextEpisode by mutableStateOf(true)
         private set
+    /** Which seasons of a show its Request ticks first: "all", "first" or "latest", as on the other devices. */
+    var showSeasons by mutableStateOf("all")
+        private set
     /** Bits a second the stream may carry: -1 for Automatic, 0 for the original. As the iPhone's Quality. */
     var quality by mutableStateOf(-1)
         private set
@@ -130,6 +135,17 @@ object Preferences {
         val values = runCatching { FrontDoor.call("preferences") as? JSONObject }.getOrNull() ?: return
         skipIntros = values.optBoolean("skipIntros", false)
         playNextEpisode = values.optBoolean("playNextEpisode", true)
+        showSeasons = values.optString("showSeasons", "all")
+    }
+
+    /** The seasons a show's Request ticks first, of those that can be asked for: not the specials, unless only those. */
+    fun startingSeasons(requestable: Set<Int>): Set<Int> {
+        val numbered = requestable.filter { it > 0 }
+        return when (showSeasons) {
+            "latest" -> numbered.maxOrNull()?.let { setOf(it) } ?: requestable
+            "first" -> numbered.minOrNull()?.let { setOf(it) } ?: requestable
+            else -> requestable
+        }
     }
 
     suspend fun change(key: String, value: Boolean) {
@@ -245,8 +261,8 @@ object Store {
 
 /**
  * Words a preview starts the app with, for tests/googletv-screens.py: `adb shell am start ... --es state "tab:movies"`.
- * "connect:http://127.0.0.1:4178", "join:1", "tab:home|movies|shows|search|settings", "open:movie|show", "search:the",
- * "play:movie|episode", "at:60".
+ * "connect:http://127.0.0.1:4178", "join:1", "tab:home|movies|shows|discover|downloads|search|settings",
+ * "open:movie|show|discover-movie|discover-show|person|list", "ask:seasons", "search:the", "play:movie|episode", "at:60".
  */
 object Preview {
     var words: Map<String, String> = emptyMap()

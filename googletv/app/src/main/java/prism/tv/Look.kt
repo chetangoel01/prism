@@ -126,7 +126,7 @@ fun PosterCard(picture: String?, title: String, subtitle: String, onClick: () ->
         Text(title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 8.dp))
         if (subtitle.isNotEmpty()) {
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -158,7 +158,7 @@ fun WideCard(picture: String?, title: String, subtitle: String, progress: Double
         Text(title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 8.dp))
         if (subtitle.isNotEmpty()) {
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -212,8 +212,9 @@ fun Information(rows: List<Pair<String, String>>) {
 /** One of a card's choices: its name, and what it does, which says why not when it couldn't. */
 class Choice(val name: String, val act: suspend () -> String?)
 
-/** What pressing and holding OK on a card offers: a title, then its choices, and Cancel; Back closes it too. */
-class Choices(val title: String, val choices: List<Choice>)
+/** What pressing and holding OK on a card offers: a title, then its choices, and Cancel; Back closes it too. A question
+ *  has a message under its title. */
+class Choices(val title: String, val choices: List<Choice>, val message: String? = null)
 
 /** The card's choices over the screen, as Google TV shows more options for a long press. */
 @Composable
@@ -227,6 +228,9 @@ fun ChoicesDialog(choices: Choices, dismiss: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(choices.title, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 2,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 6.dp))
+            choices.message?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = Color.LightGray, modifier = Modifier.padding(bottom = 6.dp))
+            }
             choices.choices.forEachIndexed { index, choice ->
                 Button(onClick = { scope.launch { failure = choice.act(); if (failure == null) dismiss() } },
                     modifier = Modifier.fillMaxWidth().let { if (index == 0) it.focusRequester(first) else it }) { Text(choice.name) }

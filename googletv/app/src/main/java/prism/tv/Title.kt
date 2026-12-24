@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -45,19 +46,28 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.Text
 
-/** The top of a title's page: its backdrop, logo or name, facts, overview and buttons. */
+/** The top of a title's page: its backdrop, logo or name, facts, ratings, overview and buttons. */
 @Composable
-private fun TitleTop(backdrop: String?, logo: String?, title: String, facts: String, overview: String,
-                     buttons: @Composable () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(400.dp)) {
-        Backdrop(backdrop, Modifier.fillMaxSize())
+fun TitleTop(backdrop: String?, logo: String?, title: String, facts: String, overview: String, ratings: String = "",
+             note: String? = null, buttons: @Composable () -> Unit) {
+    // At least 400 dp, and taller when the words need it, so nothing runs under what follows.
+    Box(Modifier.fillMaxWidth().heightIn(min = 400.dp)) {
+        Backdrop(backdrop, Modifier.matchParentSize())
         // The words keep to 500 dp; the buttons may run wider, each on one line.
-        Column(Modifier.padding(start = TvLook.margin, top = 110.dp, end = TvLook.margin), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.padding(start = TvLook.margin, top = 110.dp, end = TvLook.margin, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.width(500.dp)) { TitleMark(logo, title) }
             Text(facts, style = MaterialTheme.typography.bodySmall, color = Color.LightGray, modifier = Modifier.width(500.dp))
-            Text(overview, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(500.dp))
+            if (ratings.isNotEmpty()) {
+                Text(ratings, style = MaterialTheme.typography.bodySmall, color = Color.LightGray, modifier = Modifier.width(500.dp))
+            }
+            Text(overview, style = MaterialTheme.typography.bodySmall, maxLines = if (ratings.isEmpty()) 4 else 3,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.width(500.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 4.dp)) { buttons() }
+            // What became of a request, or why one can't be made, right under the buttons.
+            note?.let {
+                Text(it, color = Color.LightGray, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(560.dp))
+            }
         }
     }
 }

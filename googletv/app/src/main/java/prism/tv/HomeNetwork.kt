@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableStateListOf
+import okhttp3.Handshake
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -45,6 +46,18 @@ object Pins {
         origin(server)?.let { seen.remove(it) }
     }
 
+    /**
+     * The certificate a reply came over, when none was seen yet: a connection kept open from before (Disconnect, then
+     * Connect again) checks none, as its certificate was checked when it was made.
+     */
+    fun saw(url: HttpUrl, handshake: Handshake?) {
+        val leaf = handshake?.peerCertificates?.firstOrNull() ?: return
+        seen.putIfAbsent(origin(url), fingerprint(leaf.encoded))
+    }
+
+    private fun fingerprint(certificate: ByteArray) =
+        MessageDigest.getInstance("SHA-256").digest(certificate).joinToString("") { "%02x".format(it) }
+
     /** The client for a home network's door, checking its certificate against the one this TV pinned. */
     fun client(base: OkHttpClient, url: HttpUrl): OkHttpClient {
         val origin = origin(url)
@@ -61,8 +74,7 @@ object Pins {
     }
 
     private fun check(origin: String, chain: Array<X509Certificate>) {
-        val pin = MessageDigest.getInstance("SHA-256").digest(chain.firstOrNull()?.encoded ?: throw NotPinned())
-            .joinToString("") { "%02x".format(it) }
+        val pin = fingerprint(chain.firstOrNull()?.encoded ?: throw NotPinned())
         val pairing = Connection.pairing?.takeIf { origin(it.server) == origin && it.pin != null }
         val expected = pairing?.pin ?: seen.putIfAbsent(origin, pin) ?: return
         if (expected != pin) throw NotPinned()

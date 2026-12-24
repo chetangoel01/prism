@@ -64,7 +64,7 @@ struct PrismTVApp: App {
     func forget() {
         if let pairing {
             Self.last = Last(server: pairing.server, name: Helper.serverName)
-            Helper.Pins.shared.forget(pairing.server)
+            Helper.Pins.shared.forget(pairing.server, pin: pairing.pin)
         }
         server = pairing?.server ?? server
         VideoController.close()

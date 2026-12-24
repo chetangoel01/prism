@@ -111,13 +111,24 @@ data class Episodes(val episodes: List<Episode>, val next: String?, val last: Do
 data class Playback(
     val what: String, val id: String, val session: String, val source: String, val title: String, val subtitle: String,
     val url: String, val master: String?, val position: Double, val duration: Double, val next: Next?,
-    val segments: List<Segment>, val picture: String?, val stream: String?,
+    val segments: List<Segment>, val picture: String?, val stream: String?, val chapters: List<Chapter> = emptyList(),
+    /** A book's file type, where the server knows it ("audio/mp4"). */
+    val mime: String? = null,
 ) {
     data class Next(val id: String, val title: String, val subtitle: String)
     /** An intro, a recap or the credits, as Intro Skipper found them on the server. */
     data class Segment(val kind: String, val start: Double, val end: Double)
+    /** A book's chapter, from where it starts. */
+    data class Chapter(val title: String, val start: Double)
 
     val credits: Segment? get() = segments.firstOrNull { it.kind == "credits" }
+    val isBook: Boolean get() = what == "book"
+
+    /** The chapter playing at `time`: the last that starts by then. */
+    fun chapterAt(time: Double): Int = chapters.indexOfLast { it.start <= time + 0.5 }.coerceAtLeast(0)
+
+    /** Where a chapter ends: the next one's start, else the book's end. */
+    fun chapterEnd(index: Int, length: Double): Double = chapters.getOrNull(index + 1)?.start ?: length
 
     companion object {
         fun from(o: JSONObject) = Playback(o.optString("what"), o.optString("id"), o.optString("session"),
@@ -125,7 +136,9 @@ data class Playback(
             o.optDouble("position", 0.0), o.optDouble("duration", 0.0),
             o.optJSONObject("next")?.let { Next(it.optString("id"), it.optString("title"), it.optString("subtitle")) },
             o.optJSONArray("segments").each { Segment(it.optString("kind"), it.optDouble("start"), it.optDouble("end")) },
-            o.text("picture"), o.text("stream"))
+            o.text("picture"), o.text("stream"),
+            o.optJSONArray("chapters").each { Chapter(it.optString("title"), it.optDouble("start", 0.0)) }.sortedBy { it.start },
+            o.text("mime"))
     }
 }
 
@@ -144,7 +157,8 @@ sealed class Watching {
     }
 }
 
-/** "tmdb:/abc.jpg" as an address; "wide:" first for a backdrop's size, and "small:" for a poster on Connect's wall. */
+/** "tmdb:/abc.jpg" as an address; "wide:" first for a backdrop's size, and "small:" for a poster on Connect's wall. A book's
+ *  "library:<id>" cover comes from the server instead (BookCover). */
 fun pictureUrl(id: String?): String? {
     if (id == null) return null
     val wide = id.startsWith("wide:")
@@ -156,6 +170,10 @@ fun pictureUrl(id: String?): String? {
     return when (rest.substring(0, colon)) {
         "tmdb" -> if (isPath) "https://image.tmdb.org/t/p/${if (wide) "w1280" else if (small) "w185" else "w500"}$name" else null
         "tvdb" -> if (isPath) "https://artworks.thetvdb.com$name" else null
+        // A book's cover, as the iPhone's: Open Library's by its number, Hardcover's from its own picture folders.
+        "openlibrary" -> if (name.isNotEmpty() && name.length <= 12 && name.all { it.isDigit() }) "https://covers.openlibrary.org/b/id/$name-L.jpg?default=false" else null
+        "hardcover" -> if (Regex("""/(edition|editions|external_data|book_mappings|books?)/\d{1,12}/[\w.%\-]{1,200}\.(jpg|jpeg|png|webp)""").matches(name))
+            "https://assets.hardcover.app$name" else null
         else -> null
     }
 }

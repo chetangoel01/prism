@@ -4,6 +4,7 @@
     tests/googletv-screens.py           every state
     tests/googletv-screens.py movie     states whose names contain "movie"
     tests/googletv-screens.py remote    only the walk-through with the remote's buttons
+    tests/googletv-screens.py background    only a book going on under Google TV's Home
 
 Run it on a Mac with the Android SDK, after googletv/build.sh. The emulator is "Prism_Google_TV", Google's own Google TV
 system image at 1080p, made the first time, and runs without a window. As tests/tv-screens.py: the stand-in front door
@@ -62,6 +63,13 @@ SHOTS = {
     'discover-seasons': ('open:discover-show ask:seasons', 10),
     'discover-person': ('open:person', 8),
     'discover-list': ('open:list', 9),
+    # Audiobooks: the tab, a book's page, Now Playing with its chapters and sleep timer, and Search finding books.
+    'books': ('tab:books', 8),
+    'book': ('open:book', 9),
+    'now-playing': ('play:book', 12),
+    'now-playing-chapters': ('play:book ask:chapters', 12),
+    'now-playing-sleep': ('play:book ask:sleep', 12),
+    'search-books': ('tab:search search:doyle', 8),
     'player-movie': ('play:movie at:60', 14),
     'player-episode': ('play:episode', 16),
     # The stand-in's episodes have an intro from 10 to 40 seconds and credits from 560: Skip Intro, then Next Episode.
@@ -91,7 +99,7 @@ WALK = [
     ('19-shows-tab', ['BACK', 'DPAD_RIGHT'], 4),
     ('20-show-page', ['DPAD_DOWN', 'DPAD_CENTER'], 6),
     ('21-show-episodes', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
-    ('22-settings-tab', ['BACK', 'BACK', 'DPAD_RIGHT', 'DPAD_RIGHT', 'DPAD_RIGHT', 'DPAD_RIGHT'], 3),
+    ('22-settings-tab', ['BACK', 'BACK'] + ['DPAD_RIGHT'] * 5, 3),
     ('23-quality', ['DPAD_DOWN', 'DPAD_CENTER'], 3),
     ('24-quality-back', ['BACK'], 2),
     ('25-downloads-tab', ['BACK', 'DPAD_LEFT', 'DPAD_LEFT'], 5),
@@ -113,6 +121,21 @@ WALK = [
     ('41-discover-rows', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
     ('42-hold-request', ['HOLD_CENTER'], 2),
     ('43-hold-closed', ['BACK'], 2),
+    # Audiobooks, left of Discover: a book being listened to plays in Now Playing; Left and Right on its timeline go
+    # back and on; a chapter from its list; the remote's play/pause; Back leaves it under the tabs, paused there.
+    ('44-books-tab', ['BACK', 'DPAD_LEFT'], 6),
+    ('45-books-down', ['DPAD_DOWN'], 2),
+    ('46-now-playing', ['DPAD_CENTER'], 8),
+    ('47-timeline', ['DPAD_UP'], 2),
+    ('48-timeline-forward', ['DPAD_RIGHT'], 2),
+    ('49-chapters', ['DPAD_DOWN', 'DPAD_DOWN', 'DPAD_RIGHT', 'DPAD_CENTER'], 2),
+    ('50-chapter-chosen', ['DPAD_DOWN', 'DPAD_CENTER'], 3),
+    ('51-paused', ['MEDIA_PLAY_PAUSE'], 2),
+    ('52-back-to-books', ['BACK'], 3),
+    ('53-hold-book', ['HOLD_CENTER'], 2),
+    ('54-book-page', ['DPAD_CENTER'], 5),
+    ('55-book-chapters', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
+    ('56-book-back', ['BACK'], 3),
 ]
 
 
@@ -174,8 +197,8 @@ def shoot(app, path, words, wait):
 
 
 def walk(app):
-    """The remote's buttons through Home, the player, Movies, a show, Settings, Downloads and Discover, asking for a
-    movie there; pictures remote-NN-<step>.png."""
+    """The remote's buttons through Home, the player, Movies, a show, Settings, Downloads, Discover, asking for a
+    show there, and Audiobooks, listening to one; pictures remote-NN-<step>.png."""
     launch(app, '')
     for name, keys, wait in WALK:
         for key in keys:
@@ -186,6 +209,23 @@ def walk(app):
             time.sleep(0.6)
         time.sleep(wait)
         picture(OUT / f'remote-{name}.png')
+
+
+def background(app):
+    """A book playing goes on once the person goes to Google TV's Home: its media session says it plays, and its service
+    is in the foreground. Written to background.txt, with a picture of Home."""
+    launch(app, 'play:book')
+    time.sleep(12)
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    time.sleep(15)
+    sessions = adb('shell', 'dumpsys', 'media_session', check=False)
+    services = adb('shell', 'dumpsys', 'activity', 'services', f'{app}/prism.tv.BookService', check=False)
+    ours = sessions[sessions.find(app):][:1500] if app in sessions else ''
+    playing = 'state=PlaybackState {state=PLAYING' in ours or 'state=3' in ours
+    foreground = 'isForeground=true' in services
+    (OUT / 'background.txt').write_text(f'playing on Home: {playing}\nservice in the foreground: {foreground}\n\n{ours}\n\n{services[:1500]}')
+    print(f'Book on Home: playing {playing}, service in the foreground {foreground}')
+    picture(OUT / 'background-home.png')
 
 
 def main():
@@ -216,6 +256,8 @@ def main():
                 shoot(app, OUT / f'{name}.png', words, wait)
         if not wanted or 'remote' in wanted:
             walk(app)
+        if not wanted or 'background' in wanted:
+            background(app)
         adb('shell', 'am', 'force-stop', app)
     finally:
         for server in servers:

@@ -131,7 +131,7 @@ object PlayerKeys {
 
     fun dispatch(event: KeyEvent): Boolean {
         val view = view ?: return false
-        if (!Player.isOpen || event.keyCode == KeyEvent.KEYCODE_BACK) return false
+        if (!Player.onScreen || Player.isBook || event.keyCode == KeyEvent.KEYCODE_BACK) return false
         if (buttonHasFocus) {
             if (event.keyCode in SELECT) return false
             buttonHasFocus = false

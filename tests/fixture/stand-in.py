@@ -25,6 +25,7 @@ playback stops is kept in the state file and read back by the library and the ep
 watched (markWatched) or taken off Continue Watching (leaveWatching). =trouble refuses to play.
 With MEDIA_MANAGER_FIXTURE_HLS=<port>, a movie or episode's reply also names the test pattern as Jellyfin streams it to a phone ("master"):
 HLS with English and French WebVTT subtitles, made in a folder of the temporary folder's hls/, which tests/phone-screens.py serves on 127.0.0.1:<port>.
+A TV's book is the tone from there too (hls/book/), over HTTP as Audiobookshelf sends a book in one file.
 Battleship Potemkin and Twin Peaks have the audio and subtitles tracks.json gives them, a dub as each file's default, and
 start in the audio the helper would pick; their picture names the language of the audio playing. All Quiet on the Western Front there has
 English audio and French subtitles alone.
@@ -331,6 +332,13 @@ def joined(way, argument):
         if time.monotonic() >= ends:
             return {'state': 'waiting'}
         time.sleep(0.5)
+
+
+def a_tv():
+    """Whether the front door says the call came with a TV's key."""
+    id = os.environ.get('MEDIA_MANAGER_DEVICE')
+    with joining_file() as kept:
+        return bool(id) and any(d['id'] == id and d['kind'] in ('appletv', 'googletv', 'lgtv') for d in kept['devices'])
 
 
 def acted_by(kept):
@@ -671,6 +679,14 @@ def play(state, what, id, fromStart, audio=-1):
         book = next(b for b in captured('bookLibrary')['books'] if (b.get('audiobook') or {}).get('item') == id)
         reply.update(id=id, title=book['title'], subtitle=', '.join(book['authors']), url=media('tone.m4a'),
                      mime='audio/mp4', subtitles=[], picture=book['picture'], audio=[], audioIndex=None, thumbnails=None)
+        if HLS and a_tv():     # Over HTTP, as Audiobookshelf sends a book in one file, for a TV's player.
+            served = made_folder() / 'hls' / 'book' / 'tone.m4a'
+            if not served.exists():
+                served.parent.mkdir(parents=True, exist_ok=True)
+                part = served.with_suffix(f'.part-{os.getpid()}.m4a')
+                shutil.copyfile(made('tone.m4a'), part)
+                part.rename(served)
+            reply['url'] = f'http://127.0.0.1:{HLS}/book/tone.m4a'
         start = viewing(state, id, {'position': 95.0, 'played': False})
     reply['audioIndex'] = None if what == 'book' else audio if audio >= 0 else 1
     own = what != 'book' and tracks(what, id, reply['show'])

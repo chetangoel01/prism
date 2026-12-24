@@ -119,7 +119,7 @@ fun DiscoverPage(title: Found, askSeasons: Boolean) {
             // Request may have given way, with focus, to what it became: then focus goes to the first button rather
             // than to nothing. Anywhere else on the page, it stays where the remote took it meanwhile.
             val lost = withTimeoutOrNull(1000) { snapshotFlow { pageFocused }.first { !it } } != null
-            if (lost && onTop && !Player.isOpen) runCatching { first.requestFocus() }
+            if (lost && onTop && !Player.onScreen) runCatching { first.requestFocus() }
         }
     }
 

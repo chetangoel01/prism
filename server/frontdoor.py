@@ -81,7 +81,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = 8     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 9     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
 TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
                                                            '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
@@ -1262,9 +1262,9 @@ class Server(http.server.ThreadingHTTPServer):
 # resumed or taken off the list, never deleted; a TV removes only itself). It speaks HTTPS with this server's
 # own certificate (lan/cert.pem, made once), which a TV pins the first time it connects and checks every time after.
 # A TV's player reads streams over plain HTTP on --lan-stream-port, as Apple's player can't be told to trust a pinned
-# certificate: the server's own encodings by their keys (/away/<key>/, as on the tailnet), and Jellyfin's through
-# this door (/play/<key>/), each under a key of its own, so Jellyfin's sign-in, which a stream's address carries,
-# never goes over the network. Every address in a reply to a TV is changed to these. Bonjour says where the door is,
+# certificate: the server's own encodings by their keys (/away/<key>/, as on the tailnet), and Jellyfin's and
+# Audiobookshelf's through this door (/play/<key>/), each under a key of its own, so Jellyfin's sign-in, which a stream's
+# address carries, never goes over the network. Every address in a reply to a TV is changed to these. Bonjour says where the door is,
 # as _prism-tv._tcp with the server's address on the network.
 TV_KINDS = ('appletv', 'googletv', 'lgtv')
 TV_ACTIONS = frozenset({
@@ -1272,6 +1272,7 @@ TV_ACTIONS = frozenset({
     'play', 'played', 'link', 'thumbnails', 'subtitles', 'markWatched', 'leaveWatching', 'preferences', 'setPreferences',
     'removeDevice', 'downloads', 'pictures', 'services', 'books', 'bookLibrary',
     'browse', 'requests', 'about', 'request', 'person', 'chart', 'explore', 'pause', 'resume', 'remove',
+    'bookAbout', 'bookLibraryCover',
 })
 LAN = STATE / 'lan'
 TOKENS = ('api_key', 'apikey')     # How Jellyfin's addresses carry its sign-in, as names are compared in lower case.
@@ -1384,9 +1385,12 @@ def lan_url(url, host):
     if not token and parts.port in {OPTIONS.port, OPTIONS.forwarded_port}:
         return url     # This door's own, which a TV has no use for.
     # Its folder as Jellyfin names a title's (/videos/<id>/), its subtitles and pieces within it: with Jellyfin's sign-in,
-    # only a title's. Never all of it.
-    folder = '/' + ''.join(f'{part}/' for part in parts.path.split('/')[1:-1][:2])
+    # only a title's. Never all of it. Audiobookshelf's book in one file is one listening session's
+    # (/public/session/<id>/track/1), and in several, the session's HLS (/hls/<id>/); never every session's.
+    depth = 3 if parts.path.startswith('/public/session/') else 2
+    folder = '/' + ''.join(f'{part}/' for part in parts.path.split('/')[1:-1][:depth])
     if (folder == '/' or not within(parts.path, folder)
+            or depth == 3 and not re.fullmatch(r'/public/session/[A-Za-z0-9_-]{8,64}/', folder)
             or token and not re.fullmatch(r'/videos/([0-9a-f]{32}|[0-9a-f-]{36})/', folder, re.IGNORECASE)):
         return ''
     key = lan_play(f'http://{parts.netloc}', token, folder)

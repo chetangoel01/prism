@@ -77,6 +77,8 @@ var Nav = {
         var layer = App.layer();
         var current = Nav.current;
         if (!current || !layer.contains(current) || !Nav.visible(current)) return !!Nav.enter(layer);
+        // Something that takes the arrows itself: Discover's big pictures, Now Playing's timeline.
+        if (current._move && current._move(direction)) return true;
         var row = current.closest('[data-row]');
         if (row && layer.contains(row) && (direction === 'left' || direction === 'right')) {
             var items = Nav.all(row);

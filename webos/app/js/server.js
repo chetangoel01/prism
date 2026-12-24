@@ -270,6 +270,13 @@ function hostOf(server) {
 var Preferences = {
     skipIntros: false,
     playNextEpisode: true,
+    /** A book's skips, in seconds, and its speed, as the person's other devices play books (Settings' Books there). */
+    skipBack: 15,
+    skipForward: 30,
+    bookSpeed: 1,
+    speeds: [0.75, 1, 1.25, 1.5, 1.75, 2],
+    /** Which of a show's seasons Request ticks first: "all", "latest" or "first". */
+    showSeasons: 'all',
     /** Bits a second the stream may carry: -1 for Automatic, 0 for the original. As the iPhone's Quality. */
     quality: Number(localStorage.getItem('prism.quality') || -1),
     qualities: [[-1, 'Automatic'], [0, 'Original'], [20000000, '20 Mbps'], [8000000, '8 Mbps'], [3000000, '3 Mbps']],
@@ -284,7 +291,19 @@ var Preferences = {
             if (!values) return;
             Preferences.skipIntros = values.skipIntros === true;
             Preferences.playNextEpisode = values.playNextEpisode !== false;
+            var skip = function (value, fallback) { return [10, 15, 30, 45, 60].indexOf(value) >= 0 ? value : fallback; };
+            Preferences.skipBack = skip(values.skipBack, 15);
+            Preferences.skipForward = skip(values.skipForward, 30);
+            Preferences.bookSpeed = Preferences.speeds.indexOf(Number(values.bookSpeed)) >= 0 ? Number(values.bookSpeed) : 1;
+            Preferences.showSeasons = ['all', 'latest', 'first'].indexOf(values.showSeasons) >= 0 ? values.showSeasons : 'all';
         }, function () {});
+    },
+
+    /** The seasons a show's Request ticks first, of those that can be asked for: not the specials, unless only those. */
+    startingSeasons: function (requestable) {
+        var numbered = requestable.filter(function (n) { return n > 0; });
+        if (!numbered.length || Preferences.showSeasons === 'all') return requestable.slice();
+        return [Preferences.showSeasons === 'latest' ? Math.max.apply(null, numbered) : Math.min.apply(null, numbered)];
     },
 
     change: function (key, value) {
@@ -324,7 +343,7 @@ function showOf(o) {
         kind: 'show', tvdbId: Number(o.tvdbId) || 0, year: Number(o.year) || 0, owned: Number(o.owned) || 0,
         total: Number(o.total) || 0, title: String(o.title || ''), status: String(o.status || ''),
         overview: String(o.overview || ''), picture: o.picture || null, backdrop: o.backdrop || null, logo: o.logo || null,
-        added: Number(o.added) || 0, genres: o.genres || [],
+        added: Number(o.added) || 0, genres: o.genres || [], tmdbId: Number(o.tmdbId) || null,
         seasons: (o.seasons || []).filter(function (s) { return Number(s.number) > 0; }).length,
     };
 }
@@ -346,7 +365,23 @@ function playbackOf(o) {
         next: o.next ? { id: String(o.next.id), title: String(o.next.title || ''), subtitle: String(o.next.subtitle || '') } : null,
         segments: (o.segments || []).map(function (s) { return { kind: s.kind, start: Number(s.start), end: Number(s.end) }; }),
         stream: o.stream || null,
+        chapters: (o.chapters || []).map(function (c) { return { title: String(c.title || ''), start: Number(c.start) || 0 }; }),
+        picture: o.picture || null,
+        isBook: o.what === 'book',
     };
+}
+
+/** The chapter playing at `time`: the last that starts by then. */
+function chapterAt(playback, time) {
+    var index = 0;
+    (playback && playback.chapters || []).forEach(function (chapter, at) { if (chapter.start <= time + 0.5) index = at; });
+    return index;
+}
+
+/** Where a chapter ends: the next one's start, else the book's end. */
+function chapterEnd(playback, index, length) {
+    var next = playback.chapters[index + 1];
+    return next ? next.start : length;
 }
 
 /** What the screens show, read from the server: the library, each show's episodes and each movie's logo. */
@@ -363,11 +398,17 @@ var Store = {
         Store.episodes = {};
         Store.logos = {};
         Store.watching = [];
+        Discover.clear();
+        Downloads.clear();
+        Books.clear();
     },
 
+    /** The library and Continue Watching, with the audiobooks and the person's preferences beside them. */
     refreshEverything: function () {
         var preferences = Preferences.read();
+        var books = Books.load();
         return Store.loadLibrary().then(Store.loadContinueWatching).then(function () { return preferences; })
+            .then(function () { return books; })
             .then(function () { App.changed(); });
     },
 
@@ -476,6 +517,11 @@ var Store = {
 
     movie: function (tmdbId) {
         return Store.library && Store.library.movies.filter(function (m) { return m.tmdbId === tmdbId; })[0];
+    },
+
+    /** The library's show for TMDB's number, with episodes on the server. */
+    show: function (tmdbId) {
+        return Store.library && Store.library.shows.filter(function (s) { return s.tmdbId === tmdbId && s.owned > 0; })[0];
     },
 };
 

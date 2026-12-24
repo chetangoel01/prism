@@ -53,9 +53,21 @@ SHOTS = {
     'movies': ('tab:movies', 5),
     'shows': ('tab:shows', 5),
     'search': ('tab:search search:the', 5),
+    'search-request': ('tab:search search:hanks', 6),
     'settings': ('tab:settings', 4),
     'movie': ('open:movie', 5),
     'show': ('open:show', 6),
+    'discover': ('tab:discover', 7),
+    'discover-movie': ('tab:discover open:discover-movie', 8),
+    'discover-show': ('tab:discover open:discover-show', 8),
+    'discover-seasons': ('tab:discover open:discover-show ask:seasons', 9),
+    'person': ('tab:discover open:person', 6),
+    'list': ('tab:discover open:list', 8),
+    'list-service': ('tab:discover open:explore', 8),
+    'downloads': ('tab:downloads', 5),
+    'books': ('tab:books', 6),
+    'book': ('tab:books open:book', 7),
+    'now-playing': ('tab:books play:book', 9),
     'player-movie': ('play:movie at:60', 12),
     'player-episode': ('play:episode', 12),
     # The stand-in's episodes have an intro from 10 to 40 seconds and credits from 560: Skip Intro, then Next Episode.
@@ -64,7 +76,7 @@ SHOTS = {
 }
 # The remote's keys, as an LG remote sends them. "hold" presses and holds OK.
 KEYS = {'left': (37, 'ArrowLeft'), 'up': (38, 'ArrowUp'), 'right': (39, 'ArrowRight'), 'down': (40, 'ArrowDown'),
-        'ok': (13, 'Enter'), 'back': (461, 'GoBack')}
+        'ok': (13, 'Enter'), 'back': (461, 'GoBack'), 'playPause': (179, 'MediaPlayPause')}
 # The remote's walk: (picture, keys pressed before it, seconds to wait after them).
 WALK = [
     ('01-launch', [], 6),
@@ -88,9 +100,28 @@ WALK = [
     ('19-shows-tab', ['back', 'right'], 4),
     ('20-show-page', ['down', 'ok'], 5),
     ('21-show-episodes', ['down', 'down'], 2),
-    ('22-settings-tab', ['back', 'back', 'right', 'right'], 3),
+    # TV Shows to Settings, past Audiobooks, Discover, Downloads and Search.
+    ('22-settings-tab', ['back', 'back', 'right', 'right', 'right', 'right', 'right'], 3),
     ('23-quality', ['down', 'ok'], 3),
     ('24-quality-back', ['back'], 2),
+    ('25-audiobooks-tab', ['back', 'left', 'left', 'left', 'left'], 4),
+    ('26-now-playing', ['down', 'ok'], 6),
+    ('27-now-playing-skip', ['up', 'right'], 3),
+    ('28-speed', ['down', 'down', 'left', 'ok'], 2),
+    ('29-speed-chosen', ['down', 'ok'], 2),
+    ('30-book-under-tabs', ['back'], 3),
+    ('31-paused-from-tabs', ['playPause'], 2),
+    ('32-discover-tab', ['up', 'right'], 7),
+    ('33-discover-details', ['down'], 2),
+    ('34-discover-next', ['right'], 2),
+    ('35-discover-title', ['ok'], 5),
+    ('36-discover-cast', ['down'], 2),
+    ('37-discover-back', ['back'], 2),
+    ('38-downloads-tab', ['back', 'right'], 5),
+    ('39-download-looking', ['down', 'ok'], 4),     # What the selector is looking for opens its title.
+    ('40-download-looking-back', ['back'], 2),
+    ('41-download-choices', ['down', 'down', 'ok'], 2),
+    ('42-download-closed', ['back'], 2),
 ]
 
 
@@ -244,7 +275,8 @@ def shoot(page, path, words, wait):
 
 
 def walk(page):
-    """The remote's buttons through Home, the player, Movies, a show and Settings; pictures remote-NN-<step>.png."""
+    """The remote's buttons through Home, the player, Movies, a show, Settings, an audiobook's Now Playing, Discover and
+    Downloads; pictures remote-NN-<step>.png."""
     page.open('')
     for name, keys, wait in WALK:
         for key in keys:

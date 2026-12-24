@@ -446,3 +446,150 @@ img.picture.loaded { opacity: 1; }
 .player-action { position: absolute; right: 96px; bottom: 300px; display: none; }
 .player-action.shown { display: inline-flex; }
 .player:not(.controls) .player-action { bottom: 96px; }
+
+.hidden { display: none !important; }
+.trailing.warning, .list-line.warning { color: #FFB340; }
+.list-row.focused .trailing.warning, .list-row.focused .list-line.warning { color: #9A5A00; }
+
+/* Discover */
+
+.scroller.discover { padding-bottom: 96px; }
+.scroller.discover.no-hero { padding-top: 152px; }
+.dots { position: absolute; right: 96px; bottom: 40px; display: flex; align-items: center; gap: 12px; }
+.dots span { width: 12px; height: 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.35); transition: width 0.2s ease, background-color 0.2s ease; }
+.dots span.on { width: 36px; background: #FFFFFF; }
+.facts.ratings { margin-top: 10px; color: #E4E4EA; }
+.page-line { margin-top: 18px; width: 1000px; font-size: 26px; line-height: 1.4; color: #CFCFD6; }
+/* A top list: its first three posters side by side. */
+.art.list-art { display: flex; gap: 4px; }
+.list-poster { position: relative; flex: 1; height: 100%; overflow: hidden; background: #1C1C21; }
+.service-card { width: 192px; }
+.art.service { width: 192px; height: 192px; }
+.genre-card {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 336px;
+    height: 144px;
+    padding: 0 20px;
+    border-radius: 24px;
+    font-size: 30px;
+    font-weight: 600;
+    text-align: center;
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.genre-card.focused { transform: scale(1.08); box-shadow: 0 0 0 5px #E8E8ED, 0 18px 44px rgba(0, 0, 0, 0.6); }
+/* People, round, as LG's own apps show cast. */
+.person-card { width: 200px; text-align: center; }
+.art.round-art { width: 200px; height: 200px; border-radius: 50%; }
+.initials { font-size: 56px; font-weight: 600; }
+.card.person-card.focused .card-title, .card.person-card.focused .card-subtitle { transform: translateY(10px); }
+
+/* A show's seasons to ask for, over its page. */
+.panel.seasons { width: 840px; }
+.panel-line { margin: -12px 0 24px; font-size: 26px; }
+.season-list { position: relative; max-height: 560px; margin: 0 -28px; padding: 8px 28px; overflow-y: auto; }
+.season-list .list-row.compact { min-height: 96px; }
+.list-row.fixed { opacity: 0.55; }
+.panel.seasons .buttons { justify-content: flex-end; margin-top: 32px; }
+
+/* A person's page */
+
+.scroller.person-page { padding-bottom: 96px; }
+.person-top { display: flex; gap: 64px; padding: 112px 96px 24px; }
+.person-top .art.poster { flex: none; width: 300px; height: 450px; }
+.person-words { flex: 1; min-width: 0; }
+.person-words h2 { font-size: 64px; font-weight: 700; line-height: 1.1; }
+.biography {
+    margin: 20px 0 0 -24px;
+    padding: 16px 24px;
+    border-radius: 20px;
+    font-size: 26px;
+    line-height: 1.5;
+    color: #E4E4EA;
+    display: -webkit-box;
+    -webkit-line-clamp: 7;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    transition: background-color 0.15s ease;
+}
+/* With the highlight, the whole of it, as far as the screen has room. */
+.biography.focused { background: rgba(255, 255, 255, 0.08); -webkit-line-clamp: 14; }
+
+/* A top list, or Explore's titles */
+
+.list-view { position: absolute; inset: 0; }
+.list-header { position: absolute; left: 0; right: 0; top: 0; z-index: 1; display: flex; align-items: center; gap: 48px; height: 168px; padding: 40px 96px 0; background: linear-gradient(#0C0C0F 70%, rgba(12, 12, 15, 0)); }
+.list-header h2 { font-size: 52px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chips.list-chips { padding: 0; }
+.scroller.grid-page.list-grid { padding-top: 136px; }
+
+/* Downloads */
+
+.scroller.downloads { padding-top: 152px; padding-bottom: 96px; }
+.downloads-header { padding: 24px 36px 12px; }
+.downloads-header h2 { font-size: 44px; font-weight: 700; }
+.downloads-header .list-line { margin-top: 8px; font-size: 26px; }
+.downloads-header .warning { margin-top: 12px; font-size: 26px; }
+.downloads-empty { margin: 40px 36px; font-size: 28px; }
+.list-row.download-row { gap: 28px; padding-top: 16px; padding-bottom: 16px; }
+.download-poster { position: relative; flex: none; width: 72px; height: 108px; border-radius: 10px; overflow: hidden; background: #26262C; }
+.download-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.download-bar { margin-top: 14px; height: 8px; border-radius: 4px; overflow: hidden; background: rgba(255, 255, 255, 0.16); }
+.download-done { height: 100%; border-radius: 4px; background: #FFFFFF; }
+.download-done.paused { background: #8E8E96; }
+.list-row.focused .download-bar { background: rgba(0, 0, 0, 0.14); }
+.list-row.focused .download-done { background: #111114; }
+.list-row.focused .download-done.paused { background: #6E6E76; }
+.choices-message { margin: -12px 0 28px; font-size: 26px; line-height: 1.45; }
+
+/* Audiobooks: square covers, in rows as posters are. */
+
+.scroller.books { padding-top: 152px; padding-bottom: 96px; }
+.book-card { width: 248px; }
+.art.square { width: 248px; height: 248px; border-radius: 16px; }
+.card.book-card.focused .card-title, .card.book-card.focused .card-subtitle { transform: translateY(12px); }
+.shelf .grid { padding-top: 28px; }
+
+/* The cover's colors, blurred, behind a book's page and Now Playing: drawn small, then made large, so the TV blurs little. */
+.cover-glow { position: absolute; left: 0; top: 0; width: 192px; height: 108px; overflow: hidden; transform: scale(10); transform-origin: 0 0; filter: blur(5px) saturate(1.3); opacity: 0.6; }
+.cover-glow img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+/* A book's page */
+
+.book-top { position: relative; overflow: hidden; padding: 120px 96px 48px; }
+.book-top::after { content: ''; position: absolute; inset: 0; background: linear-gradient(rgba(12, 12, 15, 0.35), rgba(12, 12, 15, 0.75) 60%, #0C0C0F); }
+.book-words-row { position: relative; z-index: 1; display: flex; gap: 72px; align-items: flex-start; }
+.art.book-cover { flex: none; width: 480px; height: 480px; border-radius: 24px; box-shadow: 0 28px 72px rgba(0, 0, 0, 0.55); }
+.book-words { flex: 1; min-width: 0; padding-top: 8px; }
+.book-words .title-name { font-size: 64px; }
+.book-words .buttons { margin-top: 36px; }
+.chapters { max-width: 1336px; margin: 24px 96px 0; }
+.chapters .list-heading { margin-top: 16px; }
+.list-row.chapter-row { margin-bottom: 8px; }
+.chapter-number { flex: none; width: 52px; font-size: 26px; color: #8E8E96; font-variant-numeric: tabular-nums; }
+.chapter-row .trailing { font-size: 26px; font-variant-numeric: tabular-nums; }
+.chapter-row.chosen { box-shadow: inset 6px 0 0 #FFFFFF; }
+.chapter-row.chosen .chapter-number { color: #FFFFFF; }
+.list-row.focused .chapter-number { color: #4A4A52; }
+
+/* Now Playing: an audiobook, over everything, with the video element it plays in under it. */
+
+.now-playing { position: absolute; inset: 0; display: none; overflow: hidden; background: #0C0C0F; }
+.player.book .now-playing { display: block; }
+.player.book .player-overlay, .player.book .player-action { display: none; }
+.now-playing::after { content: ''; position: absolute; inset: 0; background: rgba(12, 12, 15, 0.55); }
+.now-row { position: absolute; left: 160px; right: 160px; top: 0; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 104px; }
+.art.now-cover { flex: none; width: 640px; height: 640px; border-radius: 28px; box-shadow: 0 32px 88px rgba(0, 0, 0, 0.6); }
+.now-words { flex: 1; min-width: 0; }
+.now-title { margin-top: 8px; font-size: 60px; font-weight: 700; line-height: 1.12; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.now-author { margin-top: 14px; font-size: 30px; color: #CFCFD6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.now-time { margin-top: 56px; }
+.now-times { display: flex; align-items: baseline; gap: 24px; margin-top: 2px; }
+.now-times .time { width: auto; min-width: 140px; }
+.now-chapter-name { flex: 1; min-width: 0; text-align: center; font-size: 24px; color: #9A9AA2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.now-status { height: 32px; margin-top: 8px; font-size: 24px; }
+.now-controls { display: flex; align-items: center; justify-content: center; gap: 44px; margin-top: 16px; }
+.round.skip { position: relative; }
+.skip-number { position: absolute; left: 0; right: 0; top: 35px; font-size: 14px; font-weight: 700; line-height: 1; text-align: center; }
+.now-extras { justify-content: center; margin-top: 48px; gap: 20px; }

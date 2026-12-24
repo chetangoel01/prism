@@ -1,6 +1,7 @@
 /*
- * Prism on an LG TV: Connect until the TV has a key, then the tabs (Home, Movies, TV Shows, Search, Settings), with a
- * title's page over them, and the player over everything while something plays. As the Google TV app's MainActivity.
+ * Prism on an LG TV: Connect until the TV has a key, then the tabs (Home, Movies, TV Shows, Audiobooks, Discover,
+ * Downloads, Search, Settings), with pages over them, and the player or an audiobook's Now Playing over everything. As
+ * the Google TV app's MainActivity.
  *
  * Each screen is drawn again from what the app knows whenever that changes (App.changed()), keeping the highlight on
  * the same thing (by its data-key) and each scroller where it was.
@@ -31,10 +32,12 @@ var App = {
         if (Preview.word('connect')) Connection.lastServer = Preview.word('connect');
         Keys.start();
         Player.start();
-        // Leaving the app (Home, another input) ends what plays, as the TV's own apps do; coming back reads it all again.
+        Downloads.watch();
+        // Leaving the app (Home, another input) ends a movie or an episode, as the TV's own apps do; an audiobook that is
+        // playing plays on, as music does. Coming back reads it all again.
         document.addEventListener('visibilitychange', function () {
             if (document.hidden) {
-                if (Player.isOpen()) Player.close();
+                if (Player.isOpen() && !(Player.isBook() && (Player.starting || !Player.isPaused()))) Player.close();
             } else if (Connection.pairing) {
                 Store.refreshEverything();
             }
@@ -43,10 +46,10 @@ var App = {
         else App.disconnected();
     },
 
-    /** The layer the remote speaks to: a dialog, the player, the newest page, else the screen under them. */
+    /** The layer the remote speaks to: a dialog, the player or Now Playing, the newest page, else the screen under them. */
     layer: function () {
         if (App.dialog) return App.dialog.el;
-        if (Player.isOpen()) return Player.el;
+        if (Player.onScreen()) return Player.el;
         if (App.pages.length) return App.pages[App.pages.length - 1].el;
         return App.main;
     },
@@ -191,7 +194,7 @@ var App = {
     /** Back: the dialog, then the player (its own way), then the page, then the screen's own. */
     back: function () {
         if (App.dialog) return App.closeDialog();
-        if (Player.isOpen()) return Player.back();
+        if (Player.onScreen()) return Player.back();
         if (App.pages.length) return App.closePage();
         if (App.view === 'tabs') return Tabs.back();
         return ConnectFlow.back();
@@ -204,16 +207,41 @@ var App = {
         else if (!Bridge.isDev()) window.close();
     },
 
-    /** A preview's "open:movie", "open:show", "play:movie" and "play:episode", once the library is read. */
+    /** A preview's "open:" a movie, a show, a title from Discover, a person, a top list, Explore's titles or a book, and
+     *  "play:" a movie, an episode or a book, once what they need is read. */
     openPreview: function () {
         var library = Store.library;
         if (!library) return;
-        var at = Preview.word('at');
-        if (at) Player.previewAt = Number(at);
         var open = Preview.word('open');
         var play = Preview.word('play');
+        // Discover's and the books' wait for them.
+        if (/^(discover-|list|explore)/.test(open || '') && !Discover.rows) {
+            if (!Discover.failure) Discover.load();
+            return;
+        }
+        if ((open === 'book' || play === 'book') && !Books.library) return;
+        var at = Preview.word('at');
+        if (at) Player.previewAt = Number(at);
+        Preview.words.at = null;
         Preview.words.open = null;
         Preview.words.play = null;
+        var rows = Discover.rows;
+        if (open === 'discover-movie' || open === 'discover-show') {
+            var movies = open === 'discover-movie';
+            var title = rows.trending.filter(function (t) { return t.isMovie === movies && t.status <= 1; })[0];
+            if (title) App.open({ kind: 'title', title: title, askSeasons: Preview.word('ask') === 'seasons' });
+        } else if (open === 'person') {
+            App.open({ kind: 'person', id: 31, name: '' });
+        } else if (open === 'list') {
+            var chart = rows.charts[0];
+            if (chart) App.open({ kind: 'list', name: chart.name, chart: chart.id });
+        } else if (open === 'explore') {
+            var service = rows.services[0];
+            if (service) App.open({ kind: 'list', name: 'On ' + service.name, service: service });
+        } else if (open === 'book') {
+            var book = Books.listening()[0] || Books.added()[0];
+            if (book) App.open({ kind: 'book', book: book });
+        }
         if (open === 'movie') {
             var movie = library.movies.filter(function (m) { return m.backdrop; })[0];
             if (movie) App.open({ kind: 'movie', movie: movie });
@@ -227,6 +255,9 @@ var App = {
         } else if (play === 'episode') {
             var watching = Store.watching.filter(function (w) { return w.episode; })[0];
             if (watching) Player.play('episode', watching.episode.id);
+        } else if (play === 'book') {
+            var heard = Books.listening()[0] || Books.added()[0];
+            if (heard) listen(heard);
         }
     },
 };

@@ -50,7 +50,7 @@ object Pins {
      * The certificate a reply came over, when none was seen yet: a connection kept open from before (Disconnect, then
      * Connect again) checks none, as its certificate was checked when it was made.
      */
-    fun saw(url: HttpUrl, handshake: Handshake?) {
+    private fun saw(url: HttpUrl, handshake: Handshake?) {
         val leaf = handshake?.peerCertificates?.firstOrNull() ?: return
         seen.putIfAbsent(origin(url), fingerprint(leaf.encoded))
     }
@@ -69,7 +69,12 @@ object Pins {
             }
             val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
             // The certificate names no address: the pin is what says it's the server.
-            base.newBuilder().sslSocketFactory(context.socketFactory, trust).hostnameVerifier { _, _ -> true }.build()
+            base.newBuilder().sslSocketFactory(context.socketFactory, trust).hostnameVerifier { _, _ -> true }
+                .addNetworkInterceptor { chain ->
+                    saw(chain.request().url, chain.connection()?.handshake())
+                    chain.proceed(chain.request())
+                }
+                .build()
         }
     }
 

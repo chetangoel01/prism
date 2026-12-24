@@ -60,7 +60,13 @@ var App = {
         App.view = 'tabs';
         Tabs.reset();
         App.draw();
-        Store.refreshEverything().then(App.openPreview);
+        App.everythingRead = false;
+        var pairing = Connection.pairing;
+        Store.refreshEverything().then(function () {
+            if (pairing !== Connection.pairing) return;     // Another server's since, with its own read.
+            App.everythingRead = true;
+            App.openPreview();
+        });
     },
 
     disconnected: function () {
@@ -211,7 +217,8 @@ var App = {
      *  "play:" a movie, an episode or a book, once what they need is read. */
     openPreview: function () {
         var library = Store.library;
-        if (!library) return;
+        // Not before the first read is all in: Continue Watching, which "play:episode" plays from, comes last.
+        if (!library || !App.everythingRead) return;
         var open = Preview.word('open');
         var play = Preview.word('play');
         // Discover's and the books' wait for them.

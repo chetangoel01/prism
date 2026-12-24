@@ -309,6 +309,8 @@ def front_door(home=None, log=None, home_network=False):
             continue
         sys.exit(f'Something already answers on 127.0.0.1:{port}. Stop it first.')
     STAND_IN_STATE.unlink(missing_ok=True)     # So a run with other MEDIA_MANAGER_STAND_IN_ words doesn't read the last one's.
+    # And the preferences saved beside it (a book's speed, Skip Intros), which another run's walk may have changed.
+    STAND_IN_STATE.with_name(STAND_IN_STATE.stem + '-preferences.json').unlink(missing_ok=True)
     env = dict({'MEDIA_MANAGER_FIXTURE': 'busy'} | dict(os.environ), PATH='/opt/homebrew/bin:' + os.environ.get('PATH', ''),
                MEDIA_MANAGER_FIXTURE_HLS=str(STREAM), MEDIA_MANAGER_STAND_IN_NEARBY='1',
                MEDIA_MANAGER_FIXTURE_STATE=str(STAND_IN_STATE), **({'MEDIA_MANAGER_HOME': str(home)} if home else {}))

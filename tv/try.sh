@@ -7,8 +7,9 @@
 # Device Hub has no Siri Remote of its own, so the Mac's keys are the remote: the arrow keys move, Return selects,
 # and Escape goes back, as the remote's Back (Menu) button does.
 #
-# Before it has connected, Connect shows the sample server (127.0.0.1:4180), which lets the TV in after five seconds.
-# To try your own server instead, change the address there (its Tailscale address and port, with Tailscale on).
+# Before it has connected, Connect shows the sample server's door for TVs on the home network (127.0.0.1:4182), which
+# lets the TV in after five seconds. To try your own server instead, choose Change Server: Connect lists the servers it
+# finds on the network, or type its address there.
 set -eu
 cd "$(dirname -- "$0")/.."
 export PATH="/opt/homebrew/bin:$PATH"
@@ -50,6 +51,6 @@ bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist"
 xcrun simctl terminate "$udid" "$bundle" >/dev/null 2>&1 || true
 xcrun simctl install "$udid" "$APP"
 sleep 1     # Launching straight after a terminate can land on the Home Screen instead.
-SIMCTL_CHILD_MEDIA_MANAGER_STATE='connect:http://127.0.0.1:4180' xcrun simctl launch "$udid" "$bundle" >/dev/null
+SIMCTL_CHILD_MEDIA_MANAGER_STATE='connect:https://127.0.0.1:4182' xcrun simctl launch "$udid" "$bundle" >/dev/null
 open -b com.apple.dt.Devices
 echo "Prism is open on $NAME, in Device Hub."

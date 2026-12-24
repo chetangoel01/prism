@@ -104,7 +104,7 @@ nonisolated enum Helper {
         do { paired = try await ask(server, "POST", "pair", ["code": code, "name": name, "kind": kind]) } catch Failure.noAnswer {
             throw Failure.refused("Couldn’t reach \(server.host() ?? "the server"). Check that Tailscale is on, on this \(device).")
         }
-        keep(Pairing(server: server, key: paired.key, id: paired.id, name: paired.name))
+        keep(Pairing(server: server, key: paired.key, id: paired.id, name: paired.name, pin: Pins.shared.seen(server)))
         await refreshServer()
     }
 }

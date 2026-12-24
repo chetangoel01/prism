@@ -1,8 +1,9 @@
+import Network
 import SwiftUI
 
-/// Before this TV has a key: the server's address, typed once with the remote, then Connect, which asks the server
-/// and waits while an iPhone, iPad or Mac already connected allows it by its number, as the iPhone's Connect does.
-/// A Mac's pairing code still connects at once.
+/// Before this TV has a key: the server, found on the home network or its address typed once with the remote, then
+/// Connect, which asks the server and waits while an iPhone, iPad or Mac already connected allows it by its number, as
+/// the iPhone's Connect does. A Mac's pairing code still connects at once.
 struct ConnectFlow: View {
     enum Step: Equatable {
         case address, server(URL), waiting(URL, Helper.Asking), code(URL)
@@ -37,18 +38,36 @@ struct ConnectFlow: View {
     }
 }
 
-/// Where the server is: its tailnet address and port, or its ts.net name.
+/// Where the server is: found on the home network, or its address there typed (or its tailnet address and port, or its
+/// ts.net name).
 private struct AddressScreen: View {
     let server: URL?
     let picked: (URL) -> Void
     @State private var text = ""
     @State private var isRefused = false
+    @State private var nearby = Nearby()
 
     var body: some View {
         VStack(spacing: 40) {
-            Header(title: "Connect to Your Server",
-                   line: "Type the address Prism shows on your Mac, in Settings, under Server: its Tailscale address and port, such as 100.64.0.1:4172.")
-            TextField("100.64.0.1:4172", text: $text)
+            Header(title: "Connect to Your Server", line: "Choose your server, or type its address on your home network.")
+            Group {
+                if nearby.servers.isEmpty {
+                    HStack(spacing: 16) {
+                        ProgressView()
+                        Text("Looking for servers on this network…").foregroundStyle(.secondary)
+                    }
+                } else {
+                    VStack(spacing: 20) {
+                        ForEach(nearby.servers) { found in
+                            Button { picked(found.address) } label: {
+                                Text(found.name).frame(width: 800)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(minHeight: 90)
+            TextField("192.168.1.20", text: $text)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -56,16 +75,59 @@ private struct AddressScreen: View {
                 .onChange(of: text) { isRefused = false }
                 .frame(width: 900)
             if isRefused {
-                Text("That isn’t an address Prism can use. Use the Tailscale address with its port, or the server’s ts.net name.")
+                Text("That isn’t an address Prism can use. Type the server’s address on your home network, such as 192.168.1.20.")
                     .font(.callout).foregroundStyle(.orange).multilineTextAlignment(.center).frame(width: 900)
             }
             Button("Continue", action: done).buttonStyle(.borderedProminent).disabled(text.isEmpty)
         }
-        .onAppear { if text.isEmpty, let server { text = server.host().map { host in server.port.map { "\(host):\($0)" } ?? host } ?? "" } }
+        .onAppear {
+            if text.isEmpty, let server { text = server.host().map { host in server.port.map { "\(host):\($0)" } ?? host } ?? "" }
+            nearby.start()
+        }
+        .onDisappear { nearby.stop() }
     }
 
     private func done() {
         if let address = Connection.serverAddress(text) { picked(address) } else { isRefused = true }
+    }
+}
+
+/// The servers that say on this network where their door for TVs is (Bonjour's _prism-tv._tcp, with the server's
+/// address and port in its text), while Connect looks. As the Google TV's.
+@Observable private final class Nearby {
+    struct Server: Identifiable, Hashable {
+        let name: String
+        let address: URL
+        var id: String { name }
+    }
+
+    private(set) var servers: [Server] = []
+    private var browser: NWBrowser?
+
+    func start() {
+        guard browser == nil else { return }
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_prism-tv._tcp", domain: nil), using: .tcp)
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            MainActor.assumeIsolated {     // Its queue is the main one.
+                self?.servers = results.compactMap(Nearby.server).sorted { $0.name < $1.name }
+            }
+        }
+        browser.start(queue: .main)
+        self.browser = browser
+    }
+
+    /// A server as Bonjour says it: its name, and the address and port of its door for TVs.
+    private static func server(_ result: NWBrowser.Result) -> Server? {
+        guard case .service(let name, _, _, _) = result.endpoint, case .bonjour(let text) = result.metadata,
+              let ip = text["ip"], let port = text["port"], Helper.Pins.isAddress(ip), !ip.contains(":"),
+              let address = Connection.serverAddress("https://\(ip):\(port)") else { return nil }
+        return Server(name: name, address: address)
+    }
+
+    func stop() {
+        browser?.cancel()
+        browser = nil
+        servers = []
     }
 }
 
@@ -85,6 +147,8 @@ private struct ServerScreen: View {
     private static var hasAsked = false
 
     private var name: String { hello?.name ?? connection.name(of: server) ?? server.host() ?? server.absoluteString }
+    /// Its door for TVs on the home network, rather than the tailnet's.
+    private var isHome: Bool { Helper.Pins.applies(server) }
 
     var body: some View {
         ZStack {
@@ -98,7 +162,8 @@ private struct ServerScreen: View {
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 1000)
                     } else if let hello {
-                        let tailnet = hello.owner.isEmpty ? " · on your tailnet" : " · on your tailnet as \(person(hello.owner))"
+                        let tailnet = isHome ? " · on this network"
+                            : hello.owner.isEmpty ? " · on your tailnet" : " · on your tailnet as \(person(hello.owner))"
                         HStack(spacing: 12) {
                             Circle().fill(.green).frame(width: 14, height: 14)
                             Text("\(Text(hello.name).fontWeight(.semibold))\(Text(tailnet).foregroundStyle(.secondary))")
@@ -166,7 +231,8 @@ private struct ServerScreen: View {
             trouble = "\(name) runs an older Prism. Connect with a code from Prism on a Mac."
         } catch is CancellationError {
         } catch {
-            trouble = "\(name) isn’t answering. Check that Tailscale is on, on this Apple TV, and on the server."
+            trouble = isHome ? "\(name) isn’t answering. Check that it’s on, and on the same network as this Apple TV."
+                : "\(name) isn’t answering. Check that Tailscale is on, on this Apple TV, and on the server."
         }
     }
 
@@ -244,7 +310,8 @@ private struct WaitingScreen: View {
             case "allowed":
                 guard let key = answer.key, let id = answer.id, let device = answer.name else { return finish("That request expired. Ask again.") }
                 let hello = try? await Helper.hello(server)
-                Helper.keep(Helper.Pairing(server: server, key: key, id: id, name: device, serverName: hello?.name, owner: hello?.owner))
+                Helper.keep(Helper.Pairing(server: server, key: key, id: id, name: device, serverName: hello?.name, owner: hello?.owner,
+                                           pin: Helper.Pins.shared.seen(server)))
                 connection.paired()
                 return
             case "denied":

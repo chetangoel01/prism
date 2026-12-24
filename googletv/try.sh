@@ -7,9 +7,9 @@
 # The Mac's keys are the remote: the arrow keys move, Return selects (hold it for more), Escape goes back. The
 # emulator's own remote is in its toolbar's ⋯ (Extended Controls), under Directional pad, with Back and Home.
 #
-# Before it has connected, Connect shows the sample server (127.0.0.1:4180, through `adb reverse`), which lets the TV in
-# after five seconds. To try your own server instead, change the address there (its Tailscale address and port, with
-# Tailscale on).
+# Before it has connected, Connect shows the sample server's door for TVs on the home network (127.0.0.1:4182, through
+# `adb reverse`, as the emulator can't see the Mac's Bonjour), which lets the TV in after five seconds. To try your own
+# server instead, choose Change Server and type its address on your home network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/bin:$PATH"
@@ -59,8 +59,10 @@ done
 # The sample server is the Mac's 127.0.0.1; this makes it the TV's own.
 "$ADB" -s "$SERIAL" reverse tcp:4180 tcp:4180 >/dev/null
 "$ADB" -s "$SERIAL" reverse tcp:4181 tcp:4181 >/dev/null
+"$ADB" -s "$SERIAL" reverse tcp:4182 tcp:4182 >/dev/null
+"$ADB" -s "$SERIAL" reverse tcp:4183 tcp:4183 >/dev/null
 
 app=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["applicationId"])' "$(dirname "$APK")/output-metadata.json")
 "$ADB" -s "$SERIAL" install -r "$APK" >/dev/null
-"$ADB" -s "$SERIAL" shell am start -n "$app/prism.tv.MainActivity" --es state "'connect:http://127.0.0.1:4180'" >/dev/null
+"$ADB" -s "$SERIAL" shell am start -n "$app/prism.tv.MainActivity" --es state "'connect:https://127.0.0.1:4182'" >/dev/null
 echo "Prism is open on the $AVD emulator."

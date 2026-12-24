@@ -222,7 +222,7 @@ object Downloads {
 @Composable
 fun DownloadsScreen() {
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val showing = lifecycle.isAtLeast(Lifecycle.State.RESUMED) && pages.isEmpty() && !Player.isOpen
+    val showing = lifecycle.isAtLeast(Lifecycle.State.RESUMED) && pages.isEmpty() && !Player.onScreen
     LaunchedEffect(Connection.pairing, showing) {
         while (showing) {
             Downloads.load()

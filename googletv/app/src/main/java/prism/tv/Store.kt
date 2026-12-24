@@ -39,6 +39,7 @@ object Connection {
         pairing = Pairing.read(context)
         lastServer = context.getSharedPreferences("connection", Context.MODE_PRIVATE).getString("lastServer", null)
         Preferences.load(context)
+        Books.start(context)
     }
 
     /** The server's own name, for everything the app says about it. */
@@ -66,6 +67,7 @@ object Connection {
         Pairing.keep(context, null)
         pairing = null
         Store.clear()
+        Books.clear()
         Discover.clear()
         Downloads.clear()
         pages.clear()
@@ -115,6 +117,14 @@ object Preferences {
     /** Which seasons of a show its Request ticks first: "all", "first" or "latest", as on the other devices. */
     var showSeasons by mutableStateOf("all")
         private set
+    /** A book's Back and Forward, in seconds, and how fast it plays, as on the person's other devices. */
+    var skipBack by mutableStateOf(15)
+        private set
+    var skipForward by mutableStateOf(30)
+        private set
+    var bookSpeed by mutableStateOf(1f)
+        private set
+    val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
     /** Bits a second the stream may carry: -1 for Automatic, 0 for the original. As the iPhone's Quality. */
     var quality by mutableStateOf(-1)
         private set
@@ -136,6 +146,16 @@ object Preferences {
         skipIntros = values.optBoolean("skipIntros", false)
         playNextEpisode = values.optBoolean("playNextEpisode", true)
         showSeasons = values.optString("showSeasons", "all")
+        skipBack = values.optInt("skipBack", 15).coerceIn(5, 120)
+        skipForward = values.optInt("skipForward", 30).coerceIn(5, 120)
+        bookSpeed = values.optDouble("bookSpeed", 1.0).toFloat().takeIf { it in speeds } ?: 1f
+    }
+
+    /** A book's speed, for every device: 1 is sent as a whole number, as the server keeps it. */
+    suspend fun changeSpeed(speed: Float) {
+        bookSpeed = speed
+        val value: Any = if (speed == 1f) 1 else speed.toDouble()
+        runCatching { FrontDoor.call("setPreferences", mapOf("changes" to mapOf("bookSpeed" to value))) }
     }
 
     /** The seasons a show's Request ticks first, of those that can be asked for: not the specials, unless only those. */
@@ -179,9 +199,11 @@ object Store {
     suspend fun refreshEverything() {
         coroutineScope {
             val preferences = async { Preferences.read() }
+            val books = async { Books.load() }
             loadLibrary()
             loadContinueWatching()
             preferences.await()
+            books.await()
         }
     }
 
@@ -261,8 +283,9 @@ object Store {
 
 /**
  * Words a preview starts the app with, for tests/googletv-screens.py: `adb shell am start ... --es state "tab:movies"`.
- * "connect:http://127.0.0.1:4178", "join:1", "tab:home|movies|shows|discover|downloads|search|settings",
- * "open:movie|show|discover-movie|discover-show|person|list", "ask:seasons", "search:the", "play:movie|episode", "at:60".
+ * "connect:http://127.0.0.1:4178", "join:1", "tab:home|movies|shows|books|discover|downloads|search|settings",
+ * "open:movie|show|discover-movie|discover-show|person|list|book", "ask:seasons|speed|sleep|chapters", "search:the",
+ * "play:movie|episode|book", "at:60".
  */
 object Preview {
     var words: Map<String, String> = emptyMap()

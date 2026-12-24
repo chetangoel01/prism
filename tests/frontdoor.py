@@ -570,6 +570,11 @@ everything = 'http://127.0.0.1:8096/Items?api_key=SECRET'
 climbing = 'http://127.0.0.1:8096/videos/0a1b2c3d4e5f60718293a4b5c6d7e8f9/../Items?api_key=SECRET'
 videos = 'http://127.0.0.1:8096/videos/abc?api_key=SECRET'
 changed = {u: f.lan_url(u, '192.168.1.5') for u in (title, piece, other, away, picture, elsewhere, everything, climbing, videos)}
+# Audiobookshelf's: a book in one file through a listening session, another's, and a book in several files as HLS.
+session = 'http://127.0.0.1:13378/public/session/0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9/track/1'
+# The last two name no one session: every session's, never given.
+books = [session, session.replace('0a1b', 'ffff'), 'http://127.0.0.1:13378/hls/0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9/output.m3u8',
+         'http://127.0.0.1:13378/public/session/track', 'http://127.0.0.1:13378/public/session/a.b/track/1']
 f.CONFIG.update(login='someone@github', streamHost='100.64.0.9')
 info = {'ok': True, 'data': {'serverInfo': {'data': {'name': 'Media Server', 'owner': 'someone@github', 'address': '100.64.0.9',
                                                      'parts': ['books']}},
@@ -578,6 +583,7 @@ told = f.lan_strings(info, '192.168.1.5', f.lan_untold())
 playlist = f.lan_playlist('#EXTM3U\\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?api_key=SECRET&x=1"\\nmain.m3u8?ApiKey=SECRET\\n',
                           '192.168.1.5')
 print(json.dumps({'nearby': nearby, 'changed': changed, 'playlist': playlist, 'told': told,
+                  'books': [f.lan_url(u, '192.168.1.5') for u in books],
                   'urls': [title, piece, other, away, picture, elsewhere, everything, climbing, videos]}))
 """
 
@@ -617,6 +623,11 @@ def home_network_rules():
     check("Who owns the server and its tailnet address aren't told, in any reply",
           found.get('told') == {'ok': True, 'data': {'serverInfo': {'data': {'name': 'Media Server', 'parts': ['books']}},
                                                      'links': ['kept']}}, found.get('told'))
+    told_books = found.get('books') or []
+    heard = [re.fullmatch(r'http://192\.168\.1\.5:7001/play/([A-Za-z0-9_-]{32})(/.*)', u or '') for u in told_books[:3]]
+    check("An audiobook goes through the stream port under a key that reaches its own listening session alone",
+          len(heard) == 3 and all(heard) and heard[0][2] == '/public/session/0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9/track/1'
+          and heard[0][1] != heard[1][1] and heard[2][2].startswith('/hls/') and told_books[3:] == ['', ''], told_books)
     check("A playlist's own addresses lose Jellyfin's sign-in", found.get('playlist') ==
           '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?x=1"\nmain.m3u8\n', found.get('playlist'))
 
@@ -732,6 +743,20 @@ def home_network():
         check('It removes only itself', status == 403 and 'itself' in reply.get('message', ''), reply)
         status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'library'})
         check('Without a key, nothing', status == 401, status)
+        books = (ask_tv(lan, 'POST', '/call', {'action': 'bookLibrary'}, key=key)[1].get('data') or {}).get('books') or []
+        book = next((b for b in books if b.get('audiobook')), {})
+        about = ask_tv(lan, 'POST', '/call', {'action': 'bookAbout', 'id': book.get('id')}, key=key)[0]
+        cover = ask_tv(lan, 'POST', '/call', {'action': 'bookLibraryCover', 'id': book.get('id')}, key=key)[0]
+        status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'play', 'what': 'book', 'id': (book.get('audiobook') or {}).get('item'),
+                                                          'device': 'Living Room', 'fromStart': False, 'audio': -1, 'burn': -1,
+                                                          'maxBitrate': None}, key=key, timeout=180)
+        url = (reply.get('data') or {}).get('url') or ''
+        heard = re.fullmatch(rf'http://127\.0\.0\.1:{streams}/play/[A-Za-z0-9_-]{{32}}/book/tone\.m4a', url)
+        piece = read(url, {'Range': 'bytes=0-99'}) if heard else (0, b'', {})
+        check('It reads the audiobooks and plays one through the stream port, a part of it when asked',
+              about == cover == status == 200 and heard and piece[0] == 206 and len(piece[1]) == 100, (about, cover, status, url, piece[0]))
+        status = ask_tv(lan, 'POST', '/call', {'action': 'delete', 'what': 'book', 'id': book.get('id'), 'digest': '0' * 64}, key=key)[0]
+        check("It can't delete a book", status == 403, status)
         movie = (library.get('movies') or [{}])[0]
         status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'play', 'what': 'movie', 'id': movie.get('tmdbId'),
                                                           'device': 'Living Room', 'fromStart': True, 'audio': -1, 'burn': -1,

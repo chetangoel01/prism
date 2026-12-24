@@ -82,8 +82,8 @@ private fun subtitle(show: Show) = when {
 }
 
 /**
- * Search: the library by title as you type with the TV's keyboard, then, once typing stops, what the server finds to
- * ask for (its `search`, Discover's) and the people of the same name. Each is a row.
+ * Search: the library by title as you type with the TV's keyboard, and its audiobooks by title or author, then, once
+ * typing stops, what the server finds to ask for (its `search`, Discover's) and the people of the same name. Each is a row.
  */
 @Composable
 fun SearchScreen() {
@@ -92,6 +92,8 @@ fun SearchScreen() {
     val words = text.trim().lowercase()
     val found: List<Any> = if (words.isEmpty()) emptyList() else
         (library.movies.filter { it.title.lowercase().contains(words) } + library.shows.filter { it.title.lowercase().contains(words) })
+    val books = if (words.isEmpty()) emptyList() else
+        Books.library.orEmpty().filter { it.title.lowercase().contains(words) || it.author.lowercase().contains(words) }
     var results by remember { mutableStateOf<List<Found>>(emptyList()) }
     var people by remember { mutableStateOf<List<Triple<Int, String, Pair<String, String?>>>>(emptyList()) }
     var searched by remember { mutableStateOf("") }
@@ -126,11 +128,12 @@ fun SearchScreen() {
                 .background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             decorationBox = { field ->
-                if (text.isEmpty()) Text("Movies, shows and people", color = Color.Gray, fontSize = 20.sp)
+                if (text.isEmpty()) Text(if (Books.has) "Movies, shows, people and audiobooks" else "Movies, shows and people",
+                    color = Color.Gray, fontSize = 20.sp)
                 field()
             },
         )
-        val nothing = found.isEmpty() && results.isEmpty() && people.isEmpty()
+        val nothing = found.isEmpty() && books.isEmpty() && results.isEmpty() && people.isEmpty()
         when {
             words.isEmpty() -> {}
             nothing && searched == words -> Text(failure ?: "Nothing found for “${text.trim()}”.", color = Color.Gray,
@@ -144,6 +147,11 @@ fun SearchScreen() {
                                 is Show -> PosterCard(item.picture, item.title, subtitle(item), onClick = { pages.add(Page.OfShow(item)) })
                             }
                         }
+                    }
+                }
+                if (books.isNotEmpty()) {
+                    shelf("Audiobooks") {
+                        items(books, key = { "b-${it.id}" }) { book -> BookCard(book, book.author, onClick = { pages.add(Page.OfBook(book)) }) }
                     }
                 }
                 titles("To Request", results)

@@ -23,7 +23,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -55,6 +55,8 @@ import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -64,6 +66,7 @@ class MainActivity : ComponentActivity() {
         // could otherwise start Prism with "connect:<its server> join:1".
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) Preview.read(intent.getStringExtra("state"))
         Player.start(this)
+        if (intent.getBooleanExtra(NOW_PLAYING, false)) Player.showNowPlaying()
         setContent {
             PrismTheme {
                 Surface(Modifier.fillMaxSize(), colors = SurfaceDefaults.colors(containerColor = MaterialTheme.colorScheme.background)) {
@@ -74,13 +77,31 @@ class MainActivity : ComponentActivity() {
     }
 
     /** While something plays, each key goes to the player first, as Media3 asks of a TV app: its controls come up for
-     *  any key and take it, whatever Compose's focus is on once they hide. Back still closes it (PlayerScreen). */
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean = PlayerKeys.dispatch(event) || super.dispatchKeyEvent(event)
+     *  any key and take it, whatever Compose's focus is on once they hide. Back still closes it (PlayerScreen). While a
+     *  book plays, the remote's play, pause, rewind and fast-forward are the book's, wherever the person is. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        PlayerKeys.dispatch(event) || BookKeys.dispatch(event) || super.dispatchKeyEvent(event)
+
+    /** Google TV's card for the book playing opens Now Playing. */
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(NOW_PLAYING, false)) Player.showNowPlaying()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Player.keepGoing()
+    }
 
     override fun onStop() {
         super.onStop()
-        // Leaving the app ends what plays, as the TV's own apps do; the server hears where the person stopped.
-        if (Player.isOpen) Player.close()
+        // Leaving the app ends a movie or an episode, as the TV's own apps do, and a book that isn't playing; the server
+        // hears where the person stopped. A book playing goes on (BookService).
+        Player.leftApp()
+    }
+
+    companion object {
+        const val NOW_PLAYING = "nowPlaying"
     }
 }
 
@@ -90,7 +111,9 @@ fun PrismScreens() {
     val pairing = Connection.pairing
     Box(Modifier.fillMaxSize()) {
         if (pairing == null) ConnectFlow() else TvTabs()
-        if (Player.isOpen) PlayerScreen()
+        if (Player.onScreen) {
+            if (Player.isBook) NowPlayingScreen() else PlayerScreen()
+        }
         Player.failure?.let { failure ->
             if (!Player.isOpen) Notice(failure) { Player.failure = null }
         }
@@ -106,6 +129,7 @@ sealed class Page {
     data class OfTitle(val title: Found, val askSeasons: Boolean = false) : Page()
     data class OfPerson(val id: Int, val name: String) : Page()
     data class OfList(val listing: Listing) : Page()
+    data class OfBook(val book: Book) : Page()
     data object Quality : Page()
     data object Disconnect : Page()
 }
@@ -119,21 +143,26 @@ private const val KEPT_PAGES = 4
 /** Whether a page is the newest, the one on screen; one under it shows nothing of its own, such as a dialog. */
 val LocalOnTop = compositionLocalOf { true }
 
-private val tabs = listOf("home" to "Home", "movies" to "Movies", "shows" to "TV Shows", "discover" to "Discover",
-    "downloads" to "Downloads", "search" to "Search", "settings" to "Settings")
+private val allTabs = listOf("home" to "Home", "movies" to "Movies", "shows" to "TV Shows", "books" to "Audiobooks",
+    "discover" to "Discover", "downloads" to "Downloads", "search" to "Search", "settings" to "Settings")
 
 /**
- * Google TV's own way along the top: Home, Movies, TV Shows, Discover, Downloads, Search and Settings, as text tabs.
- * Each tab keeps its place
+ * Google TV's own way along the top: Home, Movies, TV Shows, Audiobooks (where the server has them), Discover, Downloads,
+ * Search and Settings, as text tabs. Each tab keeps its place
  * while another shows. A movie's or a show's page opens over the tabs, and Back closes it, putting focus back on what
  * opened it. Back from a tab's content goes up to the tabs, from another tab to Home, and from Home it leaves the app,
  * as Google asks.
  */
 @Composable
 fun TvTabs() {
-    var selected by rememberSaveable { mutableIntStateOf(tabs.indexOfFirst { it.first == Preview.word("tab") }.coerceAtLeast(0)) }
+    // The tab by its name, so Audiobooks coming in once the server's books are read moves no other.
+    val tabs = if (Books.has) allTabs else allTabs.filter { it.first != "books" }
+    var chosen by rememberSaveable { mutableStateOf(Preview.word("tab")?.takeIf { word -> allTabs.any { it.first == word } } ?: "home") }
+    val selected = tabs.indexOfFirst { it.first == chosen }.coerceAtLeast(0)
+    // Audiobooks, asked for before the server's books are read: no other tab taking the focus meanwhile changes it.
+    var waiting by remember { mutableStateOf(chosen == "books" && !Books.has) }
     val scope = rememberCoroutineScope()
-    val tabFocus = remember { List(tabs.size) { FocusRequester() } }
+    val tabFocus = remember { allTabs.associate { it.first to FocusRequester() } }
     val contentFocus = remember { FocusRequester() }
     val pageFocus = remember { FocusRequester() }
     // The page that holds focus, as itself: a page opened since, even one equal to it, isn't it.
@@ -146,7 +175,16 @@ fun TvTabs() {
         openPreview()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { Store.refreshEverything() } }
-    LaunchedEffect(Unit) { runCatching { tabFocus[selected].requestFocus() } }
+    LaunchedEffect(Unit) {
+        // A preview's Audiobooks waits for the server's books, which come after the tabs show.
+        if (waiting) withTimeoutOrNull(15_000) { snapshotFlow { Books.has }.first { it } }
+        if (chosen == "books" && !Books.has) chosen = "home"
+        waiting = false
+        repeat(20) {
+            if (runCatching { tabFocus.getValue(chosen).requestFocus(FocusDirection.Enter) }.getOrDefault(false)) return@LaunchedEffect
+            delay(100)
+        }
+    }
 
     val page = pages.lastOrNull()
     Box(Modifier.fillMaxSize()) {
@@ -161,6 +199,7 @@ fun TvTabs() {
                     "home" -> HomeScreen()
                     "movies" -> LibraryGrid(shows = false)
                     "shows" -> LibraryGrid(shows = true)
+                    "books" -> BooksScreen()
                     "discover" -> DiscoverScreen()
                     "downloads" -> DownloadsScreen()
                     "search" -> SearchScreen()
@@ -179,13 +218,16 @@ fun TvTabs() {
             .focusGroup()) {
         TabRow(
             selectedTabIndex = selected,
-            modifier = Modifier.onFocusChanged { tabsHaveFocus = it.hasFocus }.focusRestorer(tabFocus[selected]),
+            modifier = Modifier.onFocusChanged { tabsHaveFocus = it.hasFocus }.focusRestorer(tabFocus.getValue(tabs[selected].first)),
         ) {
-            tabs.forEachIndexed { index, (_, name) ->
-                // Down goes into the tab's content by asking it, as its area starts under the tabs, at the top.
-                Tab(selected = index == selected, onFocus = { selected = index },
-                    modifier = Modifier.focusRequester(tabFocus[index]).focusProperties { down = contentFocus }) {
-                    Text(name, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            tabs.forEachIndexed { index, (name, words) ->
+                // Each its own, so Audiobooks coming in leaves the focus on the tab that had it.
+                key(name) {
+                    // Down goes into the tab's content by asking it, as its area starts under the tabs, at the top.
+                    Tab(selected = index == selected, onFocus = { if (!waiting) chosen = name },
+                        modifier = Modifier.focusRequester(tabFocus.getValue(name)).focusProperties { down = contentFocus }) {
+                        Text(words, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    }
                 }
             }
         }
@@ -214,6 +256,7 @@ fun TvTabs() {
                         is Page.OfTitle -> DiscoverPage(each.title, each.askSeasons)
                         is Page.OfPerson -> PersonPage(each.id, each.name)
                         is Page.OfList -> ListPage(each.listing)
+                        is Page.OfBook -> BookPage(each.book)
                         Page.Quality -> QualityPage()
                         Page.Disconnect -> DisconnectPage()
                     }
@@ -225,13 +268,13 @@ fun TvTabs() {
     }
     BackHandler(enabled = page != null) { pages.removeAt(pages.lastIndex) }
     BackHandler(enabled = page == null && !tabsHaveFocus) {
-        runCatching { tabFocus[selected].requestFocus() }
+        runCatching { tabFocus.getValue(tabs[selected].first).requestFocus() }
         TabContent.toTop++
     }
     // From another tab's name, Back goes to Home first, the app's start, and from Home it leaves, as Google asks.
     BackHandler(enabled = page == null && tabsHaveFocus && selected != 0) {
-        selected = 0
-        runCatching { tabFocus[0].requestFocus() }
+        chosen = "home"
+        runCatching { tabFocus.getValue("home").requestFocus() }
     }
     // A page closed: focus goes back to the card or button that opened it (else to where the page was opened from).
     val openers = remember { mutableMapOf<Page, FocusRequester?>() }
@@ -260,20 +303,20 @@ fun TvTabs() {
             while (!into()) delay(250)
         }
     }
-    // The player closed: focus goes back to what played it.
+    // The player or Now Playing closed: focus goes back to what played it.
     var playedFrom by remember { mutableStateOf<FocusRequester?>(null) }
     var hadPlayer by remember { mutableStateOf(false) }
-    LaunchedEffect(Player.isOpen) {
-        if (Player.isOpen) playedFrom = Opener.last
+    LaunchedEffect(Player.onScreen) {
+        if (Player.onScreen) playedFrom = Opener.last
         else if (hadPlayer && !Opener.focus(playedFrom)) {
             runCatching { if (pages.isNotEmpty()) pageFocus.requestFocus() else contentFocus.requestFocus() }
         }
-        hadPlayer = Player.isOpen
+        hadPlayer = Player.onScreen
     }
 }
 
 /** A preview's "open:movie", "open:show", "open:discover-movie", "open:discover-show", "open:person", "open:list",
- *  "ask:seasons", "play:movie" and "play:episode", once the library is read. */
+ *  "open:book", "ask:seasons", "play:movie", "play:episode" and "play:book", once the library is read. */
 private suspend fun openPreview() {
     val library = Store.library ?: return
     Preview.word("at")?.toDoubleOrNull()?.let { Player.startPreviewAt(it) }
@@ -291,6 +334,12 @@ private suspend fun openPreview() {
             if (Discover.rows == null) Discover.load()
             Discover.rows?.charts?.firstOrNull()?.let { pages.add(Page.OfList(Listing(it.name, chart = it.id))) }
         }
+    }
+    if (Preview.word("open") == "book" || Preview.word("play") == "book") {
+        if (Books.library == null) Books.load()
+        val book = Books.listening.firstOrNull() ?: Books.library?.firstOrNull()
+        if (book != null && Preview.word("open") == "book") pages.add(Page.OfBook(book))
+        if (book != null && Preview.word("play") == "book") listen(book)
     }
     when (Preview.word("play")) {
         "movie" -> library.movies.firstOrNull { it.viewing?.resumeAt != null }?.let { Player.play("movie", it.tmdbId.toString()) }

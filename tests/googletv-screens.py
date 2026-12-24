@@ -50,10 +50,18 @@ SHOTS = {
     'home': ('tab:home', 8),
     'movies': ('tab:movies', 6),
     'shows': ('tab:shows', 6),
-    'search': ('tab:search search:the', 6),
+    'discover': ('tab:discover', 10),
+    'downloads': ('tab:downloads', 8),
+    'search': ('tab:search search:the', 8),
     'settings': ('tab:settings', 5),
     'movie': ('open:movie', 7),
     'show': ('open:show', 8),
+    # Discover's pages: a movie and a show to ask for, a show's seasons, someone from a cast, and a top list.
+    'discover-movie': ('open:discover-movie', 9),
+    'discover-show': ('open:discover-show', 9),
+    'discover-seasons': ('open:discover-show ask:seasons', 10),
+    'discover-person': ('open:person', 8),
+    'discover-list': ('open:list', 9),
     'player-movie': ('play:movie at:60', 14),
     'player-episode': ('play:episode', 16),
     # The stand-in's episodes have an intro from 10 to 40 seconds and credits from 560: Skip Intro, then Next Episode.
@@ -83,9 +91,28 @@ WALK = [
     ('19-shows-tab', ['BACK', 'DPAD_RIGHT'], 4),
     ('20-show-page', ['DPAD_DOWN', 'DPAD_CENTER'], 6),
     ('21-show-episodes', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
-    ('22-settings-tab', ['BACK', 'BACK', 'DPAD_RIGHT', 'DPAD_RIGHT'], 3),
+    ('22-settings-tab', ['BACK', 'BACK', 'DPAD_RIGHT', 'DPAD_RIGHT', 'DPAD_RIGHT', 'DPAD_RIGHT'], 3),
     ('23-quality', ['DPAD_DOWN', 'DPAD_CENTER'], 3),
     ('24-quality-back', ['BACK'], 2),
+    ('25-downloads-tab', ['BACK', 'DPAD_LEFT', 'DPAD_LEFT'], 5),
+    ('26-downloads-down', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
+    ('27-download-chosen', ['DPAD_CENTER'], 3),
+    ('28-download-back', ['BACK'], 3),
+    ('29-discover-tab', ['BACK', 'DPAD_LEFT'], 8),
+    ('30-discover-details', ['DPAD_DOWN'], 2),
+    ('31-discover-next', ['DPAD_RIGHT'], 3),
+    ('32-discover-page', ['DPAD_CENTER'], 5),
+    ('33-seasons', ['DPAD_CENTER'], 3),
+    ('34-seasons-down', ['DPAD_DOWN'], 2),
+    ('35-requested', ['DPAD_CENTER'], 4),
+    ('36-discover-cast', ['DPAD_DOWN'], 2),
+    ('37-more-like-this', ['DPAD_DOWN'], 2),
+    ('38-another-title', ['DPAD_CENTER'], 5),
+    ('39-back-to-first', ['BACK'], 3),
+    ('40-discover-back', ['BACK'], 3),
+    ('41-discover-rows', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
+    ('42-hold-request', ['HOLD_CENTER'], 2),
+    ('43-hold-closed', ['BACK'], 2),
 ]
 
 
@@ -147,7 +174,8 @@ def shoot(app, path, words, wait):
 
 
 def walk(app):
-    """The remote's buttons through Home, the player, Movies, a show and Settings; pictures remote-NN-<step>.png."""
+    """The remote's buttons through Home, the player, Movies, a show, Settings, Downloads and Discover, asking for a
+    movie there; pictures remote-NN-<step>.png."""
     launch(app, '')
     for name, keys, wait in WALK:
         for key in keys:

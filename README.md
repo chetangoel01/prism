@@ -143,10 +143,15 @@ Listen Along. Downloads are left out of backups.
 
 Each TV has an app of its own, made the way that TV's own apps are: `tv/` for Apple TV (SwiftUI, with Apple's player),
 `googletv/` for Google TV and Android TV (Compose for TV, with Media3) and `webos/` for LG TVs (a web app with a small
-service of its own, which plays with hls.js). They watch, and only watch: Home with Continue Watching, Movies, TV Shows,
-Search and Settings, title pages with Resume, Start Over and Mark as Watched, and a player with subtitles, audio
-languages, Skip Intro and Next Episode. Everything is reached with the remote's arrows, OK and Back, and pressing and
-holding OK on a poster shows more.
+service of its own, which plays with hls.js). They all watch: Home with Continue Watching, Movies, TV Shows, Search and
+Settings, title pages with Resume, Start Over and Mark as Watched, and a player with subtitles, audio languages, Skip
+Intro and Next Episode. Everything is reached with the remote's arrows, OK and Back, and pressing and holding OK on a
+poster shows more.
+
+The Google TV app also asks for things, as the phone does: Discover (trending, your requests, what's coming, popular
+titles, top lists, streaming services and genres), a title's page with its ratings, cast and trailer, Request with a
+choice of seasons, and Search finding titles to ask for and people. Its Downloads tab shows what the server is
+downloading and finding copies of, and pauses, resumes or takes one off the list; a TV can never delete files.
 
 A TV reaches the server over the home network, not Tailscale: the front door's door for TVs (`frontdoor.py
 --lan-port`) answers only addresses on the same network, over HTTPS with the server's own certificate, which the TV

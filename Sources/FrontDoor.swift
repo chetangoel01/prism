@@ -324,7 +324,9 @@ nonisolated extension Helper {
     /// Who the server is and its newest posters and backdrops, for Connect. `version` is nil from a server older than
     /// joining (Dec 2026), which can't connect a device by Connect.
     struct Hello: Decodable, Sendable {
-        let name, owner: String
+        let name: String
+        /// Whose Tailscale the server is on. The door for TVs on the home network leaves it out.
+        let owner: String?
         let version: Int?
         /// The kinds of device that may ask to connect; servers before the Apple TV app don't say.
         let kinds: [String]?
@@ -367,7 +369,7 @@ nonisolated extension Helper {
     /// The server's name and owner, kept with the pairing, as it may be renamed on a Mac. Nothing, from a helper before
     /// Dec 8, 2026, which has no `serverInfo`.
     @MainActor static func refreshServer() async {
-        struct Info: Decodable { let name, owner: String }
+        struct Info: Decodable { let name: String; let owner: String? }
         // Written only into the pairing it was asked for: one made meanwhile, for another server, keeps its own name.
         guard let asked = pairing, let info: Info = try? await call("serverInfo"), var kept = pairing,
               kept.server == asked.server, kept.key == asked.key,

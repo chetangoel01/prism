@@ -46,6 +46,11 @@ private struct AddressScreen: View {
     @State private var text = ""
     @State private var isRefused = false
     @State private var nearby = Nearby()
+    /// The address it opened with, so a server found later takes the focus only while nothing else is typed.
+    @State private var opened = ""
+    @FocusState private var focus: Spot?
+
+    private enum Spot: Hashable { case found(String), address }
 
     var body: some View {
         VStack(spacing: 40) {
@@ -62,6 +67,7 @@ private struct AddressScreen: View {
                             Button { picked(found.address) } label: {
                                 Text(found.name).frame(width: 800)
                             }
+                            .focused($focus, equals: .found(found.id))
                         }
                     }
                 }
@@ -73,6 +79,7 @@ private struct AddressScreen: View {
                 .autocorrectionDisabled()
                 .onSubmit(done)
                 .onChange(of: text) { isRefused = false }
+                .focused($focus, equals: .address)
                 .frame(width: 900)
             if isRefused {
                 Text("That isn’t an address Prism can use. Type the server’s address on your home network, such as 192.168.1.20.")
@@ -82,7 +89,12 @@ private struct AddressScreen: View {
         }
         .onAppear {
             if text.isEmpty, let server { text = server.host().map { host in server.port.map { "\(host):\($0)" } ?? host } ?? "" }
+            opened = text
             nearby.start()
+        }
+        // The server found takes the focus from the address, which the focus starts on while it looks.
+        .onChange(of: nearby.servers.first?.id) {
+            if let first = nearby.servers.first?.id, text == opened { focus = .found(first) }
         }
         .onDisappear { nearby.stop() }
     }
@@ -162,8 +174,9 @@ private struct ServerScreen: View {
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 1000)
                     } else if let hello {
+                        let owner = hello.owner ?? ""
                         let tailnet = isHome ? " · on this network"
-                            : hello.owner.isEmpty ? " · on your tailnet" : " · on your tailnet as \(person(hello.owner))"
+                            : owner.isEmpty ? " · on your tailnet" : " · on your tailnet as \(person(owner))"
                         HStack(spacing: 12) {
                             Circle().fill(.green).frame(width: 14, height: 14)
                             Text("\(Text(hello.name).fontWeight(.semibold))\(Text(tailnet).foregroundStyle(.secondary))")

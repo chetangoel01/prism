@@ -1,7 +1,8 @@
 #!/bin/sh
 # Makes "Prism on Apple TV" and "Prism on Google TV" in ~/Applications, for trying the TV apps as on a TV. Each opens
 # Prism in its simulator (tv/try.sh, googletv/try.sh) from a copy of the code of its own, in ~/Developer/prism-tv-simulators,
-# which each opening first brings up to date from GitHub: from the branch named in that folder's `branch` file.
+# which each opening first brings up to date from GitHub: from the branch named in that folder's `branch` file, of the
+# repository this checkout comes from (run again, it points the copy there).
 #
 #   tests/tv-simulators.sh [branch]     main unless a branch is named
 #
@@ -13,8 +14,22 @@ DIR="$HOME/Developer/prism-tv-simulators"
 mkdir -p "$DIR" "$HOME/Applications"
 echo "${1:-$(cat "$DIR/branch" 2>/dev/null || echo main)}" > "$DIR/branch"
 branch=$(cat "$DIR/branch")
+# Over HTTPS, which needs no key from the apps that open it: prism is public.
+origin=$(git -C "$ROOT" remote get-url origin | sed 's#^git@github.com:#https://github.com/#')
+# A copy from another repository (the code moved) is made again from this one: it is only ever fetched into.
+if [ -d "$DIR/code/.git" ] && [ "$(git -C "$DIR/code" remote get-url origin)" != "$origin" ]; then
+  rm -rf "$DIR/code"
+fi
 if [ ! -d "$DIR/code/.git" ]; then
-  git clone --quiet --branch "$branch" "$(git -C "$ROOT" remote get-url origin)" "$DIR/code"
+  git clone --quiet --branch "$branch" "$origin" "$DIR/code"
+fi
+# This Mac's own values (local/, which git leaves out), for the same bundle ids as its own builds: the simulators keep
+# the Prism they have, and its connection.
+if [ -d "$ROOT/local" ] && { [ -L "$DIR/code/local" ] || [ ! -e "$DIR/code/local" ]; }; then
+  ln -sfn "$(cd -P "$ROOT/local" && pwd)" "$DIR/code/local"
+  info=$(git -C "$DIR/code" rev-parse --path-format=absolute --git-common-dir)/info
+  mkdir -p "$info"
+  grep -q -x /local "$info/exclude" 2>/dev/null || echo /local >> "$info/exclude"
 fi
 
 cat > "$DIR/open.sh" <<'OPEN'

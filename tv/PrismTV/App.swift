@@ -62,7 +62,10 @@ struct PrismTVApp: App {
 
     /// The person disconnected this TV, or it was removed on another device.
     func forget() {
-        if let pairing { Self.last = Last(server: pairing.server, name: Helper.serverName) }
+        if let pairing {
+            Self.last = Last(server: pairing.server, name: Helper.serverName)
+            Helper.Pins.shared.forget(pairing.server)
+        }
         server = pairing?.server ?? server
         VideoController.close()
         Helper.keep(nil)
@@ -77,17 +80,26 @@ struct PrismTVApp: App {
         forget()
     }
 
-    /// "192.0.2.10:4172" as http://192.0.2.10:4172, the server's tailnet address in plain http that WireGuard already
-    /// encrypts, or "server.example.ts.net" as https. A preview names 127.0.0.1. As the iPhone's.
+    /// A typed address as the front door's: one on the home network ("192.168.1.20") as the server's door for TVs,
+    /// https://192.168.1.20:4173, its certificate pinned (Helper.Pins); one on the tailnet with its port
+    /// ("100.64.0.1:4172") as plain http, which WireGuard already encrypts; or "server.example.ts.net" as https. A
+    /// preview names 127.0.0.1, either way.
     nonisolated static func serverAddress(_ text: String) -> URL? {
         let text = text.trimmingCharacters(in: .whitespaces)
         guard var parts = URLComponents(string: text.contains("://") ? text : "//" + text), let host = parts.host?.lowercased()
         else { return nil }
         let labels = host.split(separator: ".", omittingEmptySubsequences: false), octets = labels.compactMap { UInt8($0) }
-        let isTailnet = labels.count == 4 && octets.count == 4 && octets[0] == 100 && (64 ... 127).contains(octets[1]) && parts.port != nil
-        let scheme = host.hasSuffix(".ts.net") ? "https" : isTailnet || host == "127.0.0.1" ? "http" : nil
+        let isAddress = labels.count == 4 && octets.count == 4
+        let isTailnet = isAddress && octets[0] == 100 && (64 ... 127).contains(octets[1]) && parts.port != nil
+        let isHome = isAddress && (octets[0] == 10 || octets[0] == 172 && (16 ... 31).contains(octets[1])
+                                   || octets[0] == 192 && octets[1] == 168)
+        let scheme = host.hasSuffix(".ts.net") || isHome ? "https"
+            : isTailnet ? "http"
+            : host == "127.0.0.1" ? (parts.scheme == "https" ? "https" : "http")
+            : nil
         guard let scheme, parts.scheme == nil || parts.scheme == scheme else { return nil }
         parts.scheme = scheme
+        if isHome, parts.port == nil { parts.port = 4173 }
         return parts.url
     }
 }

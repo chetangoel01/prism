@@ -4,11 +4,20 @@
 <dict>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<!-- As the iPhone app's: the front door at its tailnet address and Jellyfin's streams, over plain http inside the
-		     tailnet, which WireGuard encrypts. ATS can't name an IP address. -->
+		<!-- The front door at its tailnet address and Jellyfin's streams, over plain http inside the tailnet, which
+		     WireGuard encrypts, as the iPhone app's; or the server's door for TVs on the home network, HTTPS with its own
+		     certificate, which the app pins, and its streams over plain http, each under a key of its own. ATS can't name
+		     an IP address. -->
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<!-- Connect looks for the server's door for TVs on the home network. -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_prism-tv._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Prism looks for your server on your home network, to play your movies and shows from it.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

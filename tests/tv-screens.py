@@ -7,8 +7,9 @@
 
 Run it on a Mac with the tvOS simulator, after tv/build.sh sim. The simulator is "Prism Apple TV", an Apple TV 4K at
 1080p, made the first time. As tests/phone-screens.py: the stand-in front door answers on 127.0.0.1:4178 while this runs
-and its test pattern streams as HLS from 127.0.0.1:4179. The TV starts with no key, for Connect, then asks to connect
-and is allowed through the stand-in's own `allow`, as an iPhone would allow it. Nothing real changes. Look at the
+and its test pattern streams as HLS from 127.0.0.1:4179; the TV connects to its door for TVs on the home network, HTTPS
+on 127.0.0.1:4186, with streams on 4187. The TV starts with no key, for Connect, then asks to connect and is allowed
+through the stand-in's own `allow`, as an iPhone would allow it. Nothing real changes. Look at the
 pictures: this is the check for how the app looks. They are in the TV's own look, as simctl can't change a TV's.
 """
 import importlib.util
@@ -29,7 +30,7 @@ NAME = 'Prism Apple TV'
 spec = importlib.util.spec_from_file_location('phone_screens', ROOT / 'tests/phone-screens.py')
 phone = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(phone)
-SERVER = phone.SERVER
+SERVER = f'https://127.0.0.1:{phone.HOME_NETWORK}'     # Its door for TVs on the home network.
 
 # Before the TV connects: the address to type, the server found, and the number to allow it by.
 UNPAIRED = {
@@ -102,7 +103,7 @@ def main():
         sys.exit('Build the app first: tv/build.sh sim')
     wanted = sys.argv[1:]
     bundle = plistlib.loads((APP / 'Info.plist').read_bytes())['CFBundleIdentifier']
-    servers = phone.front_door()
+    servers = phone.front_door(home_network=True)
     try:
         udid = simulator()
         phone.simctl('uninstall', udid, bundle, check=False)

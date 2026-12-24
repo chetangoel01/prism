@@ -40,6 +40,7 @@ OUT = Path(os.environ.get('MEDIA_MANAGER_SHOTS', ROOT / 'results/ios-screens'))
 BUNDLE = plistlib.loads((APP / 'Info.plist').read_bytes())['CFBundleIdentifier'] if APP.exists() else None
 PORT = 4178
 STREAM = 4179
+HOME_NETWORK = 4186     # The stand-in's door for TVs on the home network, for the TV apps' pictures; 4187 its streams.
 TALLEST = 1290
 
 DEVICES = {'iphone': 'iPhone 18 Pro', 'iphone-max': 'iPhone 18 Pro Max', 'iphone-small': 'iPhone 17e',
@@ -294,10 +295,12 @@ def simulator(device):
     return udid
 
 
-def front_door(home=None, log=None):
+def front_door(home=None, log=None, home_network=False):
     """The stand-in front door, and the folder its HLS is made in served over http; returns both, to stop. `home` keeps
-    the front door's state (its downloads, saves/) from one start to the next; `log` takes what it logs."""
-    for port in (PORT, STREAM):
+    the front door's state (its downloads, saves/) from one start to the next; `log` takes what it logs. With
+    `home_network`, it opens its door for TVs on the home network too (HOME_NETWORK, and its streams on the port after),
+    which the TV apps connect to, as they connect to a server."""
+    for port in (PORT, STREAM) + ((HOME_NETWORK, HOME_NETWORK + 1) if home_network else ()):
         try:
             urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=2)
         except urllib.error.HTTPError:
@@ -313,7 +316,8 @@ def front_door(home=None, log=None):
     hls.mkdir(parents=True, exist_ok=True)
     quiet = dict(env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     servers = [subprocess.Popen(['/opt/homebrew/bin/python3', ROOT / 'server/frontdoor.py', '--stand-in',
-                                 ROOT / 'tests/fixture/stand-in.py', '--port', str(PORT)],
+                                 ROOT / 'tests/fixture/stand-in.py', '--port', str(PORT)]
+                                + (['--lan-port', str(HOME_NETWORK)] if home_network else []),
                                 **(quiet | ({'stderr': log} if log else {}))),
                subprocess.Popen(['/opt/homebrew/bin/python3', '-m', 'http.server', str(STREAM), '--bind', '127.0.0.1',
                                  '--directory', hls], **quiet)]

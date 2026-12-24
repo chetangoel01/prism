@@ -201,7 +201,7 @@ struct ShowPage: View {
 
 /// A title's details in two columns, leaving out what the library doesn't know.
 /// The remote can move down to it, so the page scrolls to show it; nothing else below the buttons takes focus.
-private struct Information: View {
+struct Information: View {
     let rows: [(String, String)]
     @FocusState private var isFocused: Bool
 

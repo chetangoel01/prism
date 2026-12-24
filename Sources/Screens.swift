@@ -90,6 +90,12 @@ import Foundation
         }
     }
 
+    /// Drops every answer and the one on its way: they were another server's (a TV that connects to another).
+    func forget() {
+        coming.values.forEach { $0.cancel() }
+        (arrived, copies, coming, asked, unsupported) = ([:], [:], [:], .distantPast, false)
+    }
+
     /// A page's or a sheet's answer that came with a screen, at once, so it can open with it in place.
     func peek<Value: Decodable>(_ action: String, _ fields: [String: Any]) -> Value? {
         let key = Self.key(action, fields)

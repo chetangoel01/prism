@@ -52,6 +52,17 @@ SHOTS = {
     # The stand-in's episodes have an intro from 10 to 40 seconds and credits from 560: Skip Intro, then Next Episode.
     'player-intro': ('play:episode at:12', 16),
     'player-credits': ('play:episode at:562', 16),
+    # Discover, requests and the server's downloads.
+    'discover': ('tab:discover', 10),
+    'discover-title': ('tab:discover open:discover', 10),
+    'person': ('tab:discover open:person', 12),
+    'chart': ('tab:discover open:chart', 10),
+    'explore': ('tab:discover open:explore', 10),
+    'downloads': ('tab:downloads', 8),
+    # Audiobooks: the shelf, a book's page and Now Playing.
+    'books': ('tab:books', 8),
+    'book': ('tab:books open:book', 8),
+    'now-playing': ('tab:books play:book', 12),
 }
 
 

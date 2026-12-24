@@ -784,6 +784,11 @@ extension Discovery {
     var upgrades: [RequestList.Looking] { list?.looking.filter { $0.upgrade == true } ?? [] }
     @ObservationIgnored private var lastRead: (reason: [Int], at: Date)?
 
+    /// Drops the list: it was another server's.
+    func forget() {
+        (list, lastRead, failure) = (nil, nil, nil)
+    }
+
     /// Reads the requests, unless they were read for the same reason less than `seconds` ago.
     func load(for reason: [Int] = [], unlessReadIn seconds: TimeInterval = 0) async {
         if seconds > 0, let lastRead, lastRead.reason == reason, -lastRead.at.timeIntervalSinceNow < seconds { return }
@@ -872,6 +877,12 @@ extension Discovery {
     func undo() {
         timer?.cancel()
         waiting = nil
+    }
+
+    /// Drops what was asked for, and the one waiting without sending it: they were another server's.
+    func forget() {
+        undo()
+        (asked, failure) = ([], nil)
     }
 
     /// A request Seerr took from a title's page: its poster and its row on a top list show the clock too.

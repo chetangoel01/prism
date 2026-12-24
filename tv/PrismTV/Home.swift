@@ -51,7 +51,7 @@ struct HomeScreen: View {
 
     @Environment(Store.self) private var store
     @State private var path = NavigationPath()
-    /// Down from the tabs lands on the newest addition's Play, as Apple's TV app does.
+    /// Coming from the sidebar, the focus lands on the newest addition's Play, as Apple's TV app does.
     @FocusState private var isHeroFocused: Bool
 
     private var added: [Added] {
@@ -177,7 +177,7 @@ struct HomeScreen: View {
     }
 }
 
-/// The newest addition, from edge to edge under the tabs: its logo or name, what it is, and Play and Details.
+/// The newest addition, from edge to edge: its logo or name, what it is, and Play and Details.
 private struct Hero: View {
     let item: HomeScreen.Added
     var isPlayFocused: FocusState<Bool>.Binding

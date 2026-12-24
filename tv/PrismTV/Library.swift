@@ -61,22 +61,38 @@ private func sortKey(_ title: String) -> String {
     return title
 }
 
-/// The library searched by title, with the system's own search field and keyboard.
+/// Search, with the system's own field and keyboard: the library's movies, shows and audiobooks by title, then
+/// movies and shows to ask for and people, from Seerr, as Discover has them.
 struct SearchScreen: View {
     @Environment(Store.self) private var store
     @State private var text = Preview.word("search")?.replacing("_", with: " ") ?? ""
+    @State private var found: SearchResults?
+    @State private var searched = ""
+    @State private var failure: String?
+
+    private var words: String { text.trimmingCharacters(in: .whitespaces) }
 
     private var movies: [Library.Movie] {
-        let words = text.trimmingCharacters(in: .whitespaces)
-        guard !words.isEmpty else { return [] }
-        return sorted((store.library?.movies ?? []).filter { $0.title.localizedStandardContains(words) }, by: \.title)
+        words.isEmpty ? [] : sorted((store.library?.movies ?? []).filter { $0.title.localizedStandardContains(words) }, by: \.title)
     }
 
     private var shows: [Library.Show] {
-        let words = text.trimmingCharacters(in: .whitespaces)
-        guard !words.isEmpty else { return [] }
-        return sorted((store.library?.shows ?? []).filter { $0.title.localizedStandardContains(words) }, by: \.title)
+        words.isEmpty ? [] : sorted((store.library?.shows ?? []).filter { $0.title.localizedStandardContains(words) }, by: \.title)
     }
+
+    private var books: [BookLibrary.Book] {
+        words.isEmpty ? [] : sorted((store.books?.books ?? []).filter { $0.audiobook != nil && $0.matches(words) }, by: \.title)
+    }
+
+    /// Seerr's titles the library doesn't have yet: those it has are in the rows above.
+    private var toAsk: [SearchResults.Title] {
+        guard searched == words else { return [] }
+        return (found?.results ?? []).filter { !store.owns($0) }
+    }
+
+    private var people: [PersonSummary] { searched == words ? found?.people ?? [] : [] }
+
+    private var isSearching: Bool { !words.isEmpty && searched != words && failure == nil }
 
     var body: some View {
         NavigationStack {
@@ -102,15 +118,58 @@ struct SearchScreen: View {
                             }
                         }
                     }
+                    if !books.isEmpty {
+                        Shelf(title: "Audiobooks") {
+                            ForEach(books) { book in
+                                NavigationLink(value: book) { AudiobookCard(book: book, note: book.author) }.buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                    if found?.peopleFirst == true { peopleShelf }
+                    TitleShelf(title: "Movies and Shows to Request", titles: toAsk)
+                    if found?.peopleFirst != true { peopleShelf }
                 }
+                .padding(.bottom, 60)
             }
             .overlay {
-                if !text.trimmingCharacters(in: .whitespaces).isEmpty, movies.isEmpty, shows.isEmpty {
+                if isSearching, movies.isEmpty, shows.isEmpty, books.isEmpty {
+                    ProgressView()
+                } else if let failure, movies.isEmpty, shows.isEmpty, books.isEmpty {
+                    ContentUnavailableView("Couldn’t Search", systemImage: "exclamationmark.triangle", description: Text(failure))
+                } else if !words.isEmpty, !isSearching, movies.isEmpty, shows.isEmpty, books.isEmpty, toAsk.isEmpty, people.isEmpty {
                     ContentUnavailableView.search(text: text)
                 }
             }
-            .searchable(text: $text, prompt: "Movies and Shows in Your Library")
-            .libraryDestinations()
+            .searchable(text: $text, prompt: "Movies, Shows, Audiobooks and People")
+            .titleDestinations()
+            .navigationDestination(for: BookLibrary.Book.self) { BookPage(book: $0).screenWide() }
+            // Seerr is asked once the words stay put for a moment, as each letter is typed with the remote.
+            .task(id: words) {
+                failure = nil
+                guard !words.isEmpty else { return (found, searched) = (nil, "") }
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                let wanted = words
+                do {
+                    let reply: SearchResults = try await Helper.call("search", ["query": wanted])
+                    if wanted == words { (found, searched) = (reply, wanted) }
+                } catch where !(error is CancellationError) {
+                    if wanted == words { failure = error.localizedDescription }
+                } catch {}
+            }
+        }
+        // Over the pages opened from here too: a poster held on a person's page asks for its movie as well.
+        .overlay(alignment: .bottom) { QuickRequestNote() }
+    }
+
+    @ViewBuilder private var peopleShelf: some View {
+        if !people.isEmpty {
+            Shelf(title: "People") {
+                ForEach(people, id: \.self) { person in
+                    NavigationLink(value: person) { PersonCard(name: person.name, detail: person.knownFor, picture: person.picture) }
+                        .buttonStyle(.borderless)
+                }
+            }
         }
     }
 }

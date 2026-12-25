@@ -925,7 +925,9 @@ awake, and ends at ready; then a TV on the VM's network finds it with Bonjour, a
 with its key, and after a restart the server and the TVs' door come back. Tailscale is the stand-in at the Tailscale
 app's own command line, as a Mac with the App Store's Tailscale signed in has it. That image has no guest agent for
 `tart exec`, so `fresh` puts this Mac's in over ssh, outside Homebrew's place (`brew install
-openai/tools/tart-guest-agent` here first). `MACOS=26 tests/vm.py setup` runs on macOS 26. CONFIG is a Proton VPN
+openai/tools/tart-guest-agent` here first). It talks to the VM over its network too, which macOS counts as the local
+network, so run it from Terminal and choose Allow when macOS asks whether Terminal may find devices on it; keep the
+Mac awake and its lid open for the hour it takes. `MACOS=26 tests/vm.py setup` runs on macOS 26. CONFIG is a Proton VPN
 WireGuard config with port forwarding on; it goes into the VM only, on standard input. With it, `vpn`, `setup` and
 `docker` also check that downloads go through the tunnel and nothing leaves outside it. The results, in
 `results/vm-*.json`, name no address, port or key. `tart delete media-manager-vm-base` removes the base VM that `drive`

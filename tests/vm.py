@@ -255,7 +255,10 @@ def guest_agent(name):
         raise SystemExit('fresh copies tart’s guest agent into its VM, so it needs one here: '
                          'brew install openai/tools/tart-guest-agent')
     if not until(lambda: ssh(name, 'true').returncode == 0, 300):
-        raise SystemExit(f'{name} did not answer ssh within 5 minutes.')
+        # The VM's network is a local one to macOS, so its Local Network privacy asks for whatever runs this: Terminal
+        # can be allowed it, a LaunchAgent's Python is refused without asking.
+        raise SystemExit(f'{name} did not answer ssh within 5 minutes. Run fresh from Terminal, with Local Network '
+                         'allowed for it in System Settings › Privacy & Security, and this Mac kept awake.')
     plist = plistlib.dumps({
         'Label': 'org.cirruslabs.tart-guest-agent',
         'ProgramArguments': ['/usr/local/bin/tart-guest-agent', '--run-agent'],

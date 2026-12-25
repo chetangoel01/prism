@@ -740,18 +740,12 @@ def selector_settled():
 
 
 def lesser_note(entry, file=None, looking=True):
-    """Why a title is a lesser copy, as "Only a small 1080p copy was available; still looking for a better one" (the
-    selector looks again after a day, two, four, then weekly), while the library's file (its Radarr or Sonarr ID, `file`)
-    is still the one the selector took: '' for any other, and for a copy only fewer people were sharing. Before the
-    selector has noted the file (within half a minute of its import), any file counts, for a day: the selector forgets
-    an entry whose download never became the file, so a stale one only stays while it isn't running."""
-    if not isinstance(entry, dict):
-        return ''
-    if file is not None and entry.get('file_id') is None:
-        noted = entry.get('time')
-        if not isinstance(noted, (int, float)) or time.time() - noted > DAY:
-            return ''
-    elif file is not None and entry.get('file_id') != file:
+    """Why a title is a lesser copy, as "Only a small 1080p copy was available; still looking for a better one" (`looking`:
+    the selector looks again after a day, two, four, then weekly), while the library's file (its Radarr or Sonarr ID,
+    `file`) is the one the selector took: '' for any other, and for a copy only fewer people were sharing. The selector
+    notes the file within half a minute of its import; until then the library's file may still be an older one, so it
+    gets no note."""
+    if not isinstance(entry, dict) or (file is not None and entry.get('file_id') != file):
         return ''
     rules, resolution = set(entry.get('rules') or ()), entry.get('resolution')
     label = {2160: '4K', 1080: '1080p'}.get(resolution) if type(resolution) is int else None
@@ -765,8 +759,22 @@ def lesser_note(entry, file=None, looking=True):
 
 
 def lesser_notes(settled):
-    """By download hash, what a download that is a lesser copy says of it."""
-    return {str(e.get('hash') or '').lower(): note for e in settled.values() if (note := lesser_note(e, looking=False))}
+    """By download hash, what a download that is a lesser copy says of it. A v2 hash also by its first 40 characters, as
+    rows() matches qBittorrent's."""
+    notes = {}
+    for entry in settled.values():
+        if note := lesser_note(entry, looking=False):
+            hash = str(entry.get('hash') or '').lower()
+            notes |= {hash: note, hash[:40]: note}
+    return notes
+
+
+def selector_looks(status=None):
+    """Whether the server's media selector is looking for better copies of its lesser ones now: it takes them (its status
+    says `ladder`) and it is running."""
+    status = status if status is not None else selector_status()
+    updated = status.get('updated')
+    return status.get('ladder') is True and isinstance(updated, (int, float)) and time.time() - updated < 600
 
 
 def selector_reopens(status=None):
@@ -1594,10 +1602,11 @@ def languages(codes):
     return list(dict.fromkeys(c for c in str(codes or '').split('/') if re.fullmatch('[a-z]{3}', c)))[:30]
 
 
-def library_movie(movie, settled=None):
-    """`note`, only for a movie that came as a lesser copy: why (lesser_note()). `settled` is selector_settled()'s."""
+def library_movie(movie, settled=None, looking=True):
+    """`note`, only for a movie that came as a lesser copy: why (lesser_note()). `settled` is selector_settled()'s, and
+    `looking` selector_looks()'s."""
     file = movie.get('movieFile') or {}
-    note = lesser_note((settled or {}).get(f"movie:{movie['id']}"), file.get('id'))
+    note = lesser_note((settled or {}).get(f"movie:{movie['id']}"), file.get('id'), looking)
     quality, info = (file.get('quality') or {}).get('quality') or {}, file.get('mediaInfo') or {}
     resolution = quality.get('resolution') or 0
     kind = str(info.get('videoDynamicRangeType') or info.get('videoDynamicRange') or '')
@@ -1623,9 +1632,10 @@ def library_movie(movie, settled=None):
         'overview': safe(movie.get('overview') or '')[:1000], **({'note': note} if note else {})}
 
 
-def library_show(show, settled=None):
+def library_show(show, settled=None, looking=True):
     """Seasons count only episodes that have aired or have a file, so unaired ones never look missing. A season some of
-    whose episodes came as lesser copies has a `note` saying so (lesser_note()); `settled` is selector_settled()'s."""
+    whose episodes came as lesser copies has a `note` saying so (lesser_note()); `settled` is selector_settled()'s, and
+    `looking` selector_looks()'s."""
     now, seasons, lesser = time.time(), {}, {}
     sizes = {s.get('seasonNumber'): (s.get('statistics') or {}).get('sizeOnDisk') or 0 for s in show.get('seasons') or []}
     for episode in arr('sonarr', f"episode?seriesId={int(show['id'])}"):
@@ -1635,14 +1645,14 @@ def library_show(show, settled=None):
             season = seasons.setdefault(number, {'owned': 0, 'total': 0, 'size': sizes.get(number, 0)})
             season['total'] += 1
             season['owned'] += bool(episode.get('hasFile'))
-            note = episode.get('hasFile') and lesser_note((settled or {}).get(f"tv:{episode.get('id')}"), episode.get('episodeFileId'))
+            note = episode.get('hasFile') and lesser_note((settled or {}).get(f"tv:{episode.get('id')}"), episode.get('episodeFileId'), looking)
             if note:
                 lesser.setdefault(number, []).append(note)
     for number, notes in lesser.items():
         alike = len(set(notes)) == 1
         seasons[number]['note'] = notes[0] if alike and len(notes) == seasons[number]['owned'] else \
             f"{len(notes)} episode{'s' * (len(notes) > 1)}: " + (notes[0][0].lower() + notes[0][1:] if alike
-                                                             else 'only a lesser copy was available; still looking for a better one')
+                                                             else 'only a lesser copy was available' + '; still looking for a better one' * looking)
     # Specials are listed only when one is in the library, as what is there: they are never incomplete.
     specials = seasons.pop(0, None)
     rows = [{'number': n, **s} for n, s in sorted(seasons.items())]
@@ -1746,20 +1756,20 @@ def library():
     not answer, and its part is then as last read: the files are still there, and still play. A list is None only when
     it was never read. A movie is `ready` once it can play: not in the first hour while Jellyfin hasn't added it yet."""
     files, taken = {}, taken_titles()     # What each app has files for, to tell Jellyfin when it changed.
-    settled = {}
+    settled, looking = {}, False
     with contextlib.suppress(Exception):     # Titles that came as lesser copies, to say why.
-        settled = selector_settled()
+        settled, looking = selector_settled(), selector_looks()
 
     def movies():
         owned = owned_movies()
         files['movies'] = movie_files(owned)
-        return [{**library_movie(m, settled), 'added': came('radarr', m, taken)} for m in owned]
+        return [{**library_movie(m, settled, looking), 'added': came('radarr', m, taken)} for m in owned]
 
     def shows():
         owned = owned_shows()
         files['tvshows'] = show_files(owned)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            found = list(pool.map(lambda s: {**library_show(s, settled), 'added': came('sonarr', s, taken)}, owned))
+            found = list(pool.map(lambda s: {**library_show(s, settled, looking), 'added': came('sonarr', s, taken)}, owned))
         with contextlib.suppress(Exception):     # Without Seerr, Sonarr's own fanart.
             backdrops = show_backdrops([s['tmdbId'] for s in found if s['tmdbId']])
             for show in found:

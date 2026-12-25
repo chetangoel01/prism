@@ -101,10 +101,12 @@ def run(h, selector):
     check('Words: a size it can\'t say', h.lesser_note(entry(small, None)).startswith('Only a small copy was available'))
     check('Words: none for a copy only fewer people shared', h.lesser_note(entry(['seeders'], 1080)) == '')
     check('Words: none for another file than the one it took', h.lesser_note(entry(small, 1080, 11), 12) == '')
-    check('Words: for the file it took, and before it knows the file', h.lesser_note(entry(small, 1080, 11), 11) != ''
-          and h.lesser_note(entry(small, 1080), 12) != '')
-    check('Words: not for a file it never noted, a day on', h.lesser_note(entry(small, 1080, time=time.time() - 90000), 12) == ''
-          and h.lesser_note(entry(small, 1080, time=None), 12) == '' and h.lesser_note(entry(small, 1080, time=time.time() - 90000)) != '')
+    check('Words: for the file it took', h.lesser_note(entry(small, 1080, 11), 11) != '')
+    check('Words: not for a library file before the selector noted it (it may be an older one)', h.lesser_note(entry(small, 1080), 12) == '')
+    check('Words: without the looking when the selector isn\'t', h.lesser_note(entry(small, 1080, 11), 11, False) == 'Only a small 1080p copy was available')
+    now = time.time()
+    check('Looking: only a running selector that takes lesser copies', h.selector_looks({'ladder': True, 'updated': now - 30})
+          and not h.selector_looks({'ladder': True, 'updated': now - 900}) and not h.selector_looks({'updated': now}) and not h.selector_looks({}))
     check('Words: none for anything that isn\'t an entry', h.lesser_note(None) == '' and h.lesser_note('x') == '')
     check('Words: a download\'s, without the looking', h.lesser_note(entry(small, 1080), looking=False) == 'Only a small 1080p copy was available')
 
@@ -113,6 +115,7 @@ def run(h, selector):
     check('Library: a movie that came as a lesser copy says why', h.library_movie(movie(1, 11), found).get('note', '').startswith('Only a small 1080p'))
     check('Library: once its file is another, it doesn\'t', 'note' not in h.library_movie(movie(1, 12), found))
     check('Library: other movies have no note', 'note' not in h.library_movie(movie(3, 30), found) and 'note' not in h.library_movie(movie(1, 11)))
+    check('Library: no "still looking" while the selector isn\'t', h.library_movie(movie(1, 11), found, False)['note'] == 'Only a small 1080p copy was available')
     aired = '2020-01-01T00:00:00Z'
     episodes = [{'id': 500 + n, 'seasonNumber': 1, 'episodeNumber': n, 'hasFile': True, 'episodeFileId': 50 + n, 'airDateUtc': aired}
                 for n in range(1, 4)] + [{'id': 600 + n, 'seasonNumber': 2, 'episodeNumber': n, 'hasFile': True, 'episodeFileId': 60 + n,
@@ -142,6 +145,10 @@ def run(h, selector):
     check('Downloads: another has no note', 'note' not in listed['cd' * 20])
     hybrid = h.rows(snapshot, {'cd' * 20: {'infohash_v1': HASH, 'infohash_v2': '12' * 32}}, h.lesser_notes(found))
     check('Downloads: a hybrid torrent listed by its other hash has its note', next(r for r in hybrid if r['hash'] == 'cd' * 20).get('note')
+          == 'Only a small 1080p copy was available')
+    v2 = h.lesser_notes({'movie:9': entry(small, 1080, hash='34' * 32)})
+    hybrid = h.rows(snapshot, {'cd' * 20: {'infohash_v1': 'cd' * 20, 'infohash_v2': '34' * 32}}, v2)
+    check('Downloads: and one the selector noted by its v2 hash', next(r for r in hybrid if r['hash'] == 'cd' * 20).get('note')
           == 'Only a small 1080p copy was available')
     check('Downloads: none without notes', all('note' not in r for r in h.rows(snapshot, {})))
 

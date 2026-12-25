@@ -117,9 +117,15 @@ SHOTS = {
                       {'proton-us.conf': VPN_GOOD}),
     'b1-vpn-bad': ('setup:questions', [], {**ANSWERS, 'vpn': '{state}/notes.conf'}, 'Removable Volumes',
                    {'notes.conf': 'Proton VPN, account notes\n'}),
+    # TVs on this home network said yes to: the toggle comes on from the answers file.
+    'b1-tvs': ('setup:questions', [], {**ANSWERS, 'tvs': True}, 'Removable Volumes', {}),
     'b2-password': ('setup:install', START + [
         e('password', 'asking', 'Prism’s setup needs your Mac’s password once, for Tailscale and the VPN.')], ANSWERS,
         'Removable Volumes', {}),
+    # A Mac as it comes: no command line tools or Homebrew, and set to sleep.
+    'b2-password-new-mac': ('setup:install', START + [
+        e('password', 'asking', 'Prism’s setup needs your Mac’s password once, for Apple’s command line tools, '
+          'Homebrew, Tailscale, keeping this Mac awake and the VPN.')], ANSWERS, '', {}),
     # Inside the root step, before setup.sh's python step: Homebrew is done, not waiting on Python, running or stopped.
     'b2-root-step': ('setup:install', START + ROOT_STEP[:4], ANSWERS, 'Removable Volumes', {}),
     'b2-root-step-stopped': ('setup:install', START + ROOT_STEP[:4] + [e('run', 'stopped', STOPPED)], ANSWERS,
@@ -151,6 +157,11 @@ SHOTS = {
     'b4-ready': ('setup:install', RUNNING + REST + ALLOW + [
         e('allow.radarr', 'done', listed='Radarr', pane='Removable Volumes'),
         e('ready', 'done', name='Studio', todo=TODO, progress=1)], ANSWERS, 'Removable Volumes', {}),
+    # FileVault on, so no automatic login: its own note in place of that one.
+    'b4-ready-filevault': ('setup:install', RUNNING + REST + ALLOW + [
+        e('allow.radarr', 'done', listed='Radarr', pane='Removable Volumes'),
+        e('ready', 'done', name='Studio', todo=[*TODO[:3], {'id': 'filevault'}], progress=1)], ANSWERS,
+        'Removable Volumes', {}),
     # 657: the server doesn't answer for a code, as the stand-in doesn't while this file is beside its state.
     'b4-no-code': ('setup:install', RUNNING + REST + ALLOW + [
         e('allow.radarr', 'done', listed='Radarr', pane='Removable Volumes'),

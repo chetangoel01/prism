@@ -2,19 +2,21 @@
 # Everything setup does as root, each part only when it's asked for, so the Mac's password is asked once:
 #
 #     sudo sh server/as-root.sh PERSON PROGRESS [clt] [homebrew] [tailscale] \
-#         [vpn CONFIG STATE QBITTORRENT_URL QBITTORRENT_INI]
+#         [vpn CONFIG STATE QBITTORRENT_URL QBITTORRENT_INI] [power]
 #
 # clt installs Apple's command line tools as Homebrew's installer does; homebrew, Homebrew from its signed .pkg;
 # tailscale, Homebrew's Tailscale with tailscaled as a root service, so it starts at boot without a login, and PERSON as
 # its operator, so the sign-in and `tailscale serve` that follow run as PERSON; vpn, wireguard-go and wireguard-tools
-# and the tunnel (install-vpn.sh, beside this file, with the arguments it takes). Homebrew's commands run as PERSON, as
+# and the tunnel (install-vpn.sh, beside this file, with the arguments it takes); power keeps the Mac awake while it's
+# plugged in (its display still sleeps), and where the Mac can, has it start up by itself after a power cut, as a Mac
+# comes set to sleep, and a server asleep can't be reached. Homebrew's commands run as PERSON, as
 # Homebrew refuses root. In Terminal, setup.py runs it with sudo; from Prism's setup window, setup.sh runs a copy that
 # root checked against the hashes the app was built with. Each part appends its events to PROGRESS, setup's progress
 # file, as PERSON, so the file stays theirs and root never writes through a link put in its place.
 set -eu
 [ "$(id -u)" = 0 ] || { echo "Run it with sudo."; exit 1; }
 usage() {
-  echo "Usage: sudo sh as-root.sh PERSON PROGRESS [clt] [homebrew] [tailscale] [vpn CONFIG STATE QBITTORRENT_URL QBITTORRENT_INI]"
+  echo "Usage: sudo sh as-root.sh PERSON PROGRESS [clt] [homebrew] [tailscale] [vpn CONFIG STATE QBITTORRENT_URL QBITTORRENT_INI] [power]"
   exit 1
 }
 [ $# -ge 2 ] || usage
@@ -28,12 +30,13 @@ CLT=/Library/Developer/CommandLineTools
 # The team ID of the Developer ID that signs Homebrew's .pkg, read off pkgutil --check-signature of release 7.0.20.
 HOMEBREW_TEAM=927JGANW46
 
-clt=false homebrew=false tailscale=false vpn=false
+clt=false homebrew=false tailscale=false vpn=false power=false
 while [ $# -gt 0 ]; do
   case $1 in
     clt) clt=true ;;
     homebrew) homebrew=true ;;
     tailscale) tailscale=true ;;
+    power) power=true ;;
     vpn) [ $# -ge 5 ] || usage; vpn=true CONFIG=$2 STATE=$3 QBITTORRENT=$4 INI=$5; shift 4 ;;
     *) usage ;;
   esac
@@ -130,5 +133,14 @@ if $vpn; then
   else
     echo "$said"
     stop "$(printf '%s\n' "${said:-The VPN didn’t come up.}" | tail -n 1) Run setup again once that’s fixed."
+  fi
+fi
+
+# Last, and never a reason to stop: the server works without it, only not while the Mac sleeps. It has no row of its own
+# in the app, so it writes no event.
+if $power; then
+  pmset -c sleep 0 || echo "pmset couldn’t keep this Mac awake on power."
+  if pmset -g cap | grep -qw autorestart; then
+    pmset -a autorestart 1 || echo "pmset couldn’t have this Mac start up after a power cut."
   fi
 fi

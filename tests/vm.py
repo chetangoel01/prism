@@ -14,8 +14,8 @@
                                config with NAT-PMP on, its downloads too
 
 Everything runs inside the VM, with its own passwordless sudo; nothing is installed on this Mac but tart, which must be
-there already (brew install cirruslabs/cli/tart). Homebrew's tools and qbittorrent-nox, built from its newest release
-tag, are kept in a base VM, media-manager-vm-base, which holds nothing secret. drive and vpn run on a copy of it, and
+there already (brew trust openai/tools && brew install openai/tools/tart). Homebrew's tools and qbittorrent-nox, built
+from its newest release tag, are kept in a base VM, media-manager-vm-base, which holds nothing secret. drive and vpn run on a copy of it, and
 setup and tailscale on a copy of the image as it comes, each deleted at the end with everything in it. All of them
 download, so they run only after the owner's typed "yes, test downloads". `tart delete media-manager-vm-base` removes the base once they're done. Results go to results/vm-*.json,
 which name no address, port or key.

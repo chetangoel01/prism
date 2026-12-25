@@ -890,8 +890,9 @@ a name, such as `tests/lgtv-screens.py player`, or `remote` for only the walk.
 ### A server in a virtual machine
 
 `tests/vm.py` builds and checks a server in a throwaway virtual machine made with tart, which must already be installed
-(`brew install cirruslabs/cli/tart`). Nothing is installed on this Mac but tart, and each VM is deleted at the end.
-Every mode downloads, and some download through a real VPN, so run them only when you mean to.
+(`brew trust openai/tools && brew install openai/tools/tart`, its home since it moved from Cirrus Labs). Nothing is
+installed on this Mac but tart, and each VM is deleted at the end. Every mode downloads, and some download through a
+real VPN, so run them only when you mean to.
 
 ```sh
 tests/vm.py setup [CONFIG]     # setup.sh on a clean macOS 15, run again, and after a restart

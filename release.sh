@@ -55,6 +55,7 @@ xcrun notarytool store-credentials $PROFILE --apple-id EMAIL --team-id ${team:-T
 fi
 
 echo "Building Prism $VERSION ($BUILD)."
+rm -rf "$APP"     # build.sh builds into what's there, which keeps the ticket stapled to the last release's app.
 sh build.sh >/dev/null
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD" "$APP/Contents/Info.plist"

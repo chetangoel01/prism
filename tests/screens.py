@@ -92,6 +92,11 @@ SHOTS = {
     'show-page-end': ('busy', 'TV Shows', 'page:show:11 scroll:end', 'Both'),
     'show-page-seasons': ('busy', 'TV Shows', 'page:show:12', 'Dark'),
     'show-page-real': ('real', 'TV Shows', 'page:show', 'Both'),
+    # A movie and part of a season that came as lesser copies, as nothing better was shared (the media selector's
+    # settled.json), and a download that is one.
+    'movie-page-lesser': ('busy', 'Movies', 'page:movie:62', 'Both'),
+    'show-page-lesser': ('busy', 'TV Shows', 'page:show:14', 'Both'),
+    'download-details-lesser': ('busy', 'Downloads', 'select:3', 'Both'),
     # Discover (picture 6): trending titles on the picture at the top, Your Requests on one line each, Trending with the
     # top lists and Explore beside its name. A title to ask for opens its own page, in a movie page's layout.
     'discover': ('busy', 'Discover', '', 'Both'),

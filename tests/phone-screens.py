@@ -75,6 +75,8 @@ SHOTS = {
     'show-poster': 'tab:shows open:4',     # Band of Brothers: no backdrop.
     'show-seasons': 'tab:shows open:3',     # The Simpsons: seasons to ask for, and why others aren't here yet.
     'show-episodes': 'tab:shows open:1 page:episodes',     # Each episode on its own still.
+    'movie-lesser': 'tab:movies open:11',     # Battleship Potemkin: it came as a small 1080p copy.
+    'show-lesser': 'tab:shows open:2',     # The West Wing: part of season 1 came as 720p copies.
     'books': 'tab:books',
     'book': 'tab:books open:1',
     # Its chapters and Information, further down; Read Along opens the text at the sentence the audiobook is at, and
@@ -196,6 +198,7 @@ SHOTS = {
     'download-page-end': 'tab:downloads details:2 scroll:end',
     'download-page-waiting': 'tab:downloads details:5',
     'download-page-failed': 'tab:downloads details:1',
+    'download-page-lesser': 'tab:downloads details:3',     # A small 1080p copy, as nothing better was shared.
     # Last, since what they download stays for the rest of the run.
     'downloads': 'tab:home download:2 section:downloaded',
     'downloads-list': 'tab:downloads download:2',

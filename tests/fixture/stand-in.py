@@ -154,7 +154,7 @@ def fresh():
             dict(group='active', paused=False, progress=0.62, downloadSpeed=11_400_000, uploadSpeed=310_000,
                  seeds=48, peers=12, queuePosition=1, added=now - 1500),
             dict(group='active', paused=False, progress=0.17, downloadSpeed=3_900_000, seeds=9, peers=3,
-                 queuePosition=2, added=now - 700, downloadLimit=4_000_000),
+                 queuePosition=2, added=now - 700, downloadLimit=4_000_000, note='Only a small 1080p copy was available'),
             dict(group='active', paused=False, progress=0.0, detail='Queued', queuePosition=3, added=now - 300),
             dict(group='active', paused=False, progress=0.04, detail='Waiting for peers', queuePosition=4,
                  added=now - 200),

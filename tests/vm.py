@@ -14,11 +14,13 @@
                                config with NAT-PMP on, its downloads too
 
 Everything runs inside the VM, with its own passwordless sudo; nothing is installed on this Mac but tart, which must be
-there already (brew trust openai/tools && brew install openai/tools/tart). Homebrew's tools and qbittorrent-nox, built
-from its newest release tag, are kept in a base VM, media-manager-vm-base, which holds nothing secret. drive and vpn run on a copy of it, and
-setup and tailscale on a copy of the image as it comes, each deleted at the end with everything in it. All of them
-download, so they run only after the owner's typed "yes, test downloads". `tart delete media-manager-vm-base` removes the base once they're done. Results go to results/vm-*.json,
-which name no address, port or key.
+there already (brew trust openai/tools && brew install openai/tools/tart), and for fresh, tart's guest agent, which it
+copies into a Mac as it comes (brew install openai/tools/tart-guest-agent). Homebrew's tools and qbittorrent-nox, built
+from its newest release tag, are kept in a base VM, media-manager-vm-base, which holds nothing secret. drive and vpn run
+on a copy of it, and setup and tailscale on a copy of the image as it comes, each deleted at the end with everything in
+it. All of them download, so they run only after the owner's typed "yes, test downloads". `tart delete
+media-manager-vm-base` removes the base once they're done. Results go to results/vm-*.json, which name no address, port
+or key.
 
 drive: a second disk attached to the VM and a disk image are made into volumes, beside a folder in the home folder, and
 each program that touches the media is started by a LaunchAgent to write and read a file on each: Homebrew's Python (the
@@ -218,11 +220,66 @@ def agent(label, arguments, environment=None, keep_alive=False, after=None):
        input=plistlib.dumps(plist).decode())
 
 
-def boot(name, disk=None):
+def boot(name, disk=None, agent=True):
+    """The VM started, and answering through tart's guest agent; with agent False, from an image without one, once
+    guest_agent() has put it in."""
     subprocess.Popen(['tart', 'run', '--no-graphics', *([f'--disk={disk}'] if disk else []), name],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not agent:
+        guest_agent(name)
     if not until(lambda: vm('true', timeout=20, name=name) == '', 300):
         raise SystemExit(f'{name} did not answer within 5 minutes.')
+
+
+def ssh(name, script, input=b''):
+    """A shell script run in the VM over ssh, as its admin user with the image's password, admin: the way into a Mac
+    as it comes, which has no guest agent for vm()."""
+    address = subprocess.run(['tart', 'ip', '--wait', '60', name], capture_output=True, text=True).stdout.strip()
+    with tempfile.TemporaryDirectory() as folder:
+        askpass = Path(folder) / 'askpass'
+        askpass.write_text('#!/bin/sh\necho admin\n')
+        askpass.chmod(0o700)
+        return subprocess.run(
+            ['ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR',
+             '-o', 'PubkeyAuthentication=no', '-o', 'ConnectTimeout=10', f'admin@{address}', script],
+            input=input, capture_output=True, timeout=120,
+            env={**os.environ, 'SSH_ASKPASS': str(askpass), 'SSH_ASKPASS_REQUIRE': 'force', 'DISPLAY': ':0'})
+
+
+def guest_agent(name):
+    """tart's guest agent, which vm() needs, put into a VM whose image has none, the vanilla one: this Mac's copy, in
+    /usr/local/bin and not Homebrew's place, which stays as a new Mac has it, started at login as the base images start
+    it (its RPC part is what tart exec uses), then a restart, so the automatic login starts it."""
+    found = shutil.which('tart-guest-agent') or shutil.which('tart-guest-agent', path='/opt/homebrew/bin')
+    if not found:
+        raise SystemExit('fresh copies tart’s guest agent into its VM, so it needs one here: '
+                         'brew install openai/tools/tart-guest-agent')
+    if not until(lambda: ssh(name, 'true').returncode == 0, 300):
+        raise SystemExit(f'{name} did not answer ssh within 5 minutes.')
+    plist = plistlib.dumps({
+        'Label': 'org.cirruslabs.tart-guest-agent',
+        'ProgramArguments': ['/usr/local/bin/tart-guest-agent', '--run-agent'],
+        'EnvironmentVariables': {
+            'PATH': '/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+            'TERM': 'xterm-256color'},
+        'WorkingDirectory': '/Users/admin', 'RunAtLoad': True, 'KeepAlive': True,
+        'StandardOutPath': '/tmp/tart-guest-agent.log', 'StandardErrorPath': '/tmp/tart-guest-agent.log'})
+    sudo = 'echo admin | sudo -S -p "" '
+    for script, data in (('cat > /tmp/tart-guest-agent', Path(os.path.realpath(found)).read_bytes()),
+                         ('cat > /tmp/tart-guest-agent.plist', plist),
+                         (f'{sudo}mkdir -p /usr/local/bin && '
+                          f'{sudo}install -m 755 /tmp/tart-guest-agent /usr/local/bin/ && '
+                          f'{sudo}install -m 644 -o root -g wheel /tmp/tart-guest-agent.plist '
+                          '/Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist && '
+                          'rm /tmp/tart-guest-agent /tmp/tart-guest-agent.plist && '
+                          # And sudo without a password, as the base images have it, which clean() takes for granted.
+                          f'{sudo}sh -c \'echo "admin ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/admin-nopasswd && '
+                          'chmod 440 /etc/sudoers.d/admin-nopasswd\'', b'')):
+        done = ssh(name, script, data)
+        if done.returncode:
+            raise SystemExit(f'Putting tart’s guest agent in {name} failed: {done.stderr.decode()[-400:]}')
+    ssh(name, f'{sudo}shutdown -r now')
+    time.sleep(30)
 
 
 QBITTORRENT_INI = r'''[LegalNotice]
@@ -750,7 +807,7 @@ def clean(name, image=IMAGE):
     # which macOS then shrinks, so Set Up moves out from under prism's click.
     subprocess.run(['tart', 'set', name, '--disk-size', '100', '--memory', '8192', '--cpu', '4',
                     '--display', '1470x956'], check=True)
-    boot(name)
+    boot(name, agent=image != VANILLA)
     current = name
     vm('yes | sudo diskutil repairDisk disk0 >/dev/null 2>&1; sudo diskutil apfs resizeContainer disk0s2 0 >/dev/null', check=False)
     # The image's sudo needs no password for a command, but asks for one for sudo -v, which setup runs before its root

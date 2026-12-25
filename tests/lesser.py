@@ -103,6 +103,8 @@ def run(h, selector):
     check('Words: none for another file than the one it took', h.lesser_note(entry(small, 1080, 11), 12) == '')
     check('Words: for the file it took, and before it knows the file', h.lesser_note(entry(small, 1080, 11), 11) != ''
           and h.lesser_note(entry(small, 1080), 12) != '')
+    check('Words: not for a file it never noted, a day on', h.lesser_note(entry(small, 1080, time=time.time() - 90000), 12) == ''
+          and h.lesser_note(entry(small, 1080, time=None), 12) == '' and h.lesser_note(entry(small, 1080, time=time.time() - 90000)) != '')
     check('Words: none for anything that isn\'t an entry', h.lesser_note(None) == '' and h.lesser_note('x') == '')
     check('Words: a download\'s, without the looking', h.lesser_note(entry(small, 1080), looking=False) == 'Only a small 1080p copy was available')
 
@@ -138,6 +140,9 @@ def run(h, selector):
     listed = {r['hash']: r for r in h.rows(snapshot, {}, h.lesser_notes(found))}
     check('Downloads: a lesser copy says so', listed[HASH].get('note') == 'Only a small 1080p copy was available', json.dumps(listed[HASH]))
     check('Downloads: another has no note', 'note' not in listed['cd' * 20])
+    hybrid = h.rows(snapshot, {'cd' * 20: {'infohash_v1': HASH, 'infohash_v2': '12' * 32}}, h.lesser_notes(found))
+    check('Downloads: a hybrid torrent listed by its other hash has its note', next(r for r in hybrid if r['hash'] == 'cd' * 20).get('note')
+          == 'Only a small 1080p copy was available')
     check('Downloads: none without notes', all('note' not in r for r in h.rows(snapshot, {})))
 
     # What the selector is finding.

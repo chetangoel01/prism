@@ -399,6 +399,9 @@ def rows(snapshot, extra=None, notes=None):
             continue
         app, row, title, group, detail, messages = describe(h, t, lookup, imported, snapshot['errors'])
         more = (extra or {}).get(h, {})
+        # The selector notes a copy by the hash it took, which for a hybrid torrent can be the one qBittorrent doesn't list it by.
+        note = next((notes[i] for i in sorted({h} | {str(more.get(k) or '').lower()[:40] for k in ('infohash_v1', 'infohash_v2')})
+                     if i and notes and notes.get(i)), '')
         result.append({
             'hash': h, 'title': safe(title), 'name': safe(t.get('name', '')),
             'kind': {'radarr': 'movie', 'tv-sonarr': 'tv', 'books': 'book',
@@ -411,7 +414,7 @@ def rows(snapshot, extra=None, notes=None):
             'downloadLimit': max(0, int(more.get('dl_limit') or 0)),
             'uploadLimit': max(0, int(more.get('up_limit') or 0)),
             'queuePosition': max(0, int(more.get('priority') or 0)), 'completed': finished_at(t, more),
-            **({'note': notes[h]} if notes and notes.get(h) else {})})
+            **({'note': note} if note else {})})
     return result
 
 
@@ -739,8 +742,16 @@ def selector_settled():
 def lesser_note(entry, file=None, looking=True):
     """Why a title is a lesser copy, as "Only a small 1080p copy was available; still looking for a better one" (the
     selector looks again after a day, two, four, then weekly), while the library's file (its Radarr or Sonarr ID, `file`)
-    is still the one the selector took: '' for any other, and for a copy only fewer people were sharing."""
-    if not isinstance(entry, dict) or (file is not None and entry.get('file_id') not in (None, file)):
+    is still the one the selector took: '' for any other, and for a copy only fewer people were sharing. Before the
+    selector has noted the file (within half a minute of its import), any file counts, for a day: the selector forgets
+    an entry whose download never became the file, so a stale one only stays while it isn't running."""
+    if not isinstance(entry, dict):
+        return ''
+    if file is not None and entry.get('file_id') is None:
+        noted = entry.get('time')
+        if not isinstance(noted, (int, float)) or time.time() - noted > DAY:
+            return ''
+    elif file is not None and entry.get('file_id') != file:
         return ''
     rules, resolution = set(entry.get('rules') or ()), entry.get('resolution')
     label = {2160: '4K', 1080: '1080p'}.get(resolution) if type(resolution) is int else None

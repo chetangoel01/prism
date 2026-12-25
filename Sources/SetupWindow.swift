@@ -288,13 +288,13 @@ private struct SetupQuestions: View {
                     }
                 }
                 Section {
-                    Toggle("TVs on this home network can connect", isOn: $tvs)
+                    // The line under it in the row, as System Settings words a switch, so the page needn't grow.
+                    Toggle(isOn: $tvs) {
+                        Text("TVs on this home network can connect")
+                        Text("Apple TV, Google TV and LG TVs, without Tailscale. Each needs your OK first.")
+                    }
                 } header: {
                     Text("TVs")
-                } footer: {
-                    Text("For Prism on Apple TV, Google TV and LG TVs, which connect without Tailscale. Each TV still "
-                         + "needs your OK from a device that’s connected.")
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .setupForm()

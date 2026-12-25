@@ -2151,10 +2151,12 @@ def fresh(config_path=None):
             said = vm('spctl --assess -vv --type open --context context:primary-signature ~/Prism.dmg 2>&1; '
                       'hdiutil attach -quiet -nobrowse -readonly -mountpoint /tmp/prism-dmg ~/Prism.dmg && '
                       'spctl --assess -vv --type execute /tmp/prism-dmg/Prism.app 2>&1; '
-                      'xcrun stapler validate /tmp/prism-dmg/Prism.app 2>&1 || stapler validate /tmp/prism-dmg/Prism.app 2>&1; '
+                      # Its ticket, where stapler puts it in an app. stapler itself is one of the command line
+                      # tools' stand-ins, which on a new Mac asks to install them.
+                      'test -s /tmp/prism-dmg/Prism.app/Contents/CodeResources && echo ticket stapled; '
                       'hdiutil detach -quiet /tmp/prism-dmg', check=False)
             check(f'{label}: Gatekeeper opens Prism.dmg and Prism.app as downloaded, notarized and stapled',
-                  said.count('source=Notarized Developer ID') == 2 and 'The validate action worked' in said)
+                  said.count('source=Notarized Developer ID') == 2 and 'ticket stapled' in said)
         else:
             check(f'{label}: Gatekeeper, as downloaded', 'not checked: a test copy, not notarized')
             terminal = Terminal(line.format('release', ''))

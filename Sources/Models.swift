@@ -27,6 +27,9 @@ nonisolated struct Download: Codable, Identifiable, Hashable {
     let downloadLimit, uploadLimit, queuePosition: Int
     /// When qBittorrent finished it, in seconds since 1970: 0 while it hasn't, and none from a helper older than Dec 8.
     var completed: Int?
+    /// Why it is a lesser copy, as "Only a small 1080p copy was available", when the server's media selector took it as
+    /// nothing better was shared. Nil for any other, and from a helper older than release 10.
+    var note: String?
 
     var id: String { hash }
     var isComplete: Bool { progress >= 1 }
@@ -224,6 +227,8 @@ nonisolated struct Finding: Codable, Identifiable, Hashable {
     let episode: Int?
     /// A 4K copy of a movie the library has.
     let upgrade: Bool
+    /// A better copy of a title that came as a lesser one (a small encode or 720p). Nil from a helper older than release 10.
+    var better: Bool?
     /// The test downloads running, and their bytes a second together.
     let copies, speed: Int
     /// When it looks again, in seconds since 1970; 0 when it doesn't wait for a time.
@@ -235,6 +240,9 @@ nonisolated struct Finding: Codable, Identifiable, Hashable {
     let afterUpgrade: Bool
     /// The selector's own words.
     let reason: String
+    /// Why it took no copy, for a person: "Only copies below 720p are shared". Empty while there is no such reason, and
+    /// nil from a helper older than release 10.
+    var why: String?
     /// When the selector last changed it, in seconds since 1970.
     let since: Double
 
@@ -243,7 +251,7 @@ nonisolated struct Finding: Codable, Identifiable, Hashable {
     /// Searching, trying copies or starting the download: the selector works on one title at a time.
     var isWorking: Bool { ["searching", "probing", "moving", "grabbing"].contains(state) }
 
-    /// "Season 1, Episodes 1–8", "A 4K copy", or nothing for a movie.
+    /// "Season 1, Episodes 1–8", "A 4K copy", "A better copy", or nothing for a movie.
     var facts: String {
         if kind == "tv", let season {
             guard let first = episodes.first, let last = episodes.last else { return "Season \(season)" }
@@ -251,15 +259,16 @@ nonisolated struct Finding: Codable, Identifiable, Hashable {
             return "Season \(season), " + (episodes.count == 1 ? "Episode \(first)"
                 : run ? "Episodes \(first)–\(last)" : "Episodes " + episodes.map(String.init).joined(separator: ", "))
         }
-        return upgrade ? "A 4K copy" : ""
+        return better == true ? "A better copy" : upgrade ? "A 4K copy" : ""
     }
 
     /// What the selector is doing, as "Trying 3 copies · 12 MB/s", "Looking for copies", "Starting the download",
-    /// "Waiting its turn, after ZNMD’s 4K check" or "No copy found yet · looking again at 11:30 PM". With more than
-    /// one episode, which one it works on first: "Episode 3: trying 3 copies".
+    /// "Waiting its turn, after ZNMD’s 4K check", "No copy found yet · looking again at 11:30 PM" or, when the selector
+    /// said why, "Only copies below 720p are shared · looking again at 11:30 PM". With more than one episode, which one it
+    /// works on first: "Episode 3: trying 3 copies".
     var words: String {
         let file = { (bytes: Int) in bytes.formatted(.byteCount(style: .file, spellsOutZero: false)) }
-        var said = Self.words(state, next: next, reason: "")
+        var said = Self.words(state, next: next, reason: "", why: why ?? "")
         if state == "probing", copies > 0 {
             said = "Trying \(copies) \(copies == 1 ? "copy" : "copies")" + (speed > 0 ? " · \(file(speed))/s" : "")
         } else if state == "waiting", waits == "downloads" {
@@ -274,14 +283,14 @@ nonisolated struct Finding: Codable, Identifiable, Hashable {
     }
 
     /// The words for where the selector is with a title, with nothing known of the rest: all that a request's page has
-    /// (RequestList.Looking).
-    static func words(_ state: String, next: Double, reason: String) -> String {
+    /// (RequestList.Looking). `why` is why it took no copy, where it said.
+    static func words(_ state: String, next: Double, reason: String, why: String = "") -> String {
         switch state {
         case "searching": "Looking for copies"
         case "probing": "Checking the copies"
         case "moving", "grabbing": "Starting the download"
-        case "waiting": next > 0 ? "Looking again " + at(next) : "Waiting its turn"
-        case "cooldown": "No copy found yet" + (next > 0 ? " · looking again " + at(next) : "")
+        case "waiting": next > 0 ? (why.isEmpty ? "Looking again " : why + " · looking again ") + at(next) : "Waiting its turn"
+        case "cooldown": (why.isEmpty ? "No copy found yet" : why) + (next > 0 ? " · looking again " + at(next) : "")
         case "stopped": reason.isEmpty ? "Stopped looking" : "Stopped looking: " + reason
         default: "Finding a copy"
         }
@@ -902,9 +911,11 @@ nonisolated struct RequestList: Codable {
         /// 0. Missing from a helper older than release 8.
         var state: String?
         var next: Double?
+        /// Why it took no copy, for a person, as DownloadList.Finding has it. Nil from a helper older than release 10.
+        var why: String?
         var symbol: String { id.hasPrefix("tv:") ? "tv" : "film" }
         /// Why it isn't here yet, in Downloads' words: the selector's own where the helper doesn't say where it is.
-        var words: String { state.map { Finding.words($0, next: next ?? 0, reason: reason) } ?? reason }
+        var words: String { state.map { Finding.words($0, next: next ?? 0, reason: reason, why: why ?? "") } ?? reason }
         /// "Allowed once: Subtitle Tags and Fewer Seeders", while rules are let go for it.
         var allowedLine: String? {
             guard let allowed, !allowed.isEmpty else { return nil }

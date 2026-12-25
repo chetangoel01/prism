@@ -680,6 +680,7 @@ struct DownloadDetails: View {
                 ForEach(download.reasons, id: \.self) {
                     Label($0, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Look.amber).textSelection(.enabled)
                 }
+                if let note = download.note { LesserNote(text: note) }
             } header: {
                 header
             }

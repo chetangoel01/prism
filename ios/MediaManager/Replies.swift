@@ -32,11 +32,16 @@ nonisolated struct Library: Codable {
         var ready: Bool?
         /// Taken off Continue Watching and not played since. Nil from a helper older than Dec 23.
         var left: Bool?
+        /// Why it came as a lesser copy (LesserNote), while its file is the one the server's media selector took as nothing
+        /// better was shared. Nil for any other, and from a helper older than release 10.
+        var note: String?
     }
     struct Show: Codable, Identifiable, Hashable {
         /// Episodes that have aired or are in the library. Season 0, the specials, only lists what is there.
         struct Season: Codable, Hashable, Identifiable {
             let number, owned, total, size: Int
+            /// Why some or all of its episodes came as lesser copies, as Movie's `note`.
+            var note: String?
             var id: Int { number }
         }
         let id, tvdbId, year, size, owned, total: Int

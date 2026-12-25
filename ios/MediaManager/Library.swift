@@ -575,6 +575,9 @@ struct MovieDetail: View {
                 } else {
                     DetailHeader(picture: movie.picture, title: movie.title, symbol: "film", facts: facts) { play }
                 }
+                if let note = movie.note {
+                    LesserNote(text: note).pageMargins()
+                }
                 if !movie.overview.isEmpty {
                     Overview(text: movie.overview).pageMargins()
                 }
@@ -671,6 +674,7 @@ struct ShowDetail: View {
                         Facts([row.owned == row.total ? episodeCount(row.total) : "\(row.owned) of \(row.total) Episodes",
                                row.size > 0 ? fileSize(row.size) : "", isAsked ? "Requested" : ""])
                             .font(.subheadline).foregroundStyle(.secondary)
+                        if let note = row.note { LesserNote(text: note).padding(.top, 2) }
                     }
                 }
                 .pageMargins()

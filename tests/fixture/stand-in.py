@@ -154,7 +154,7 @@ def fresh():
             dict(group='active', paused=False, progress=0.62, downloadSpeed=11_400_000, uploadSpeed=310_000,
                  seeds=48, peers=12, queuePosition=1, added=now - 1500),
             dict(group='active', paused=False, progress=0.17, downloadSpeed=3_900_000, seeds=9, peers=3,
-                 queuePosition=2, added=now - 700, downloadLimit=4_000_000),
+                 queuePosition=2, added=now - 700, downloadLimit=4_000_000, note='Only a small 4K copy was available'),
             dict(group='active', paused=False, progress=0.0, detail='Queued', queuePosition=3, added=now - 300),
             dict(group='active', paused=False, progress=0.04, detail='Waiting for peers', queuePosition=4,
                  added=now - 200),
@@ -223,8 +223,8 @@ def services(state):
 
 def finding(elapsed):
     """What the selector is finding a copy of, as the helper's `finding`: City Lights trying two copies, then starting
-    its download after a minute; three episodes of The Simpsons waiting behind it; King Kong, with no copy found yet.
-    =trouble adds one it stopped looking for; =idle has none."""
+    its download after a minute; three episodes of The Simpsons waiting behind it; King Kong, with no copy found yet, as
+    only copies below 720p are shared. =trouble adds one it stopped looking for; =idle has none."""
     if MODE in ('idle', 'offline'):
         return []
     now = time.time()
@@ -237,7 +237,8 @@ def finding(elapsed):
                     picture='tmdb:/tf0CUEynk6GfmrlHIQKQ5mfFP5P.jpg', tmdbId=456, tvdbId=910012, season=37,
                     episodes=[1, 2, 3], episode=1, waits='turn', after='City Lights')
     kong = dict(row, id='movie:70', state='cooldown', title='King Kong', picture=None, tmdbId=244, next=now + 5 * 3600,
-                reason='No eligible reachable sources; another availability check is scheduled')
+                reason='Only copies below 720p are shared; another availability check is scheduled',
+                why='Only copies below 720p are shared')
     rows = [tiger, simpsons, kong]
     if MODE == 'trouble':
         rows.insert(0, dict(row, id='tv:202', kind='tv', state='stopped', title='Perry Mason', picture=None,
@@ -1179,6 +1180,7 @@ def answer(state, action, fields):
             # it, and the rest with no copy found yet.
             job['state'] = {'movie:67': 'probing', 'tv:198': 'waiting'}.get(job['id'], 'cooldown')
             job['next'] = time.time() + 5 * 3600 if job['state'] == 'cooldown' else 0
+            job['why'] = 'Only copies below 720p are shared' if job['state'] == 'cooldown' else ''
             # Rules let go once from Choose a Copy (allowOnce).
             job['allowed'] = state.get('allowed', {}).get(f"{'movie' if job['id'].startswith('movie:') else 'tv'}:{job.get('tmdbId')}:{job['season']}", [])
         return found

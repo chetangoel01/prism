@@ -399,6 +399,28 @@ struct HeroShade: View {
     }
 }
 
+/// Why a title came as a lesser copy, as the helper says it: "Only a small 1080p copy was available; still looking for a
+/// better one". White over a page's picture; on the page itself, and under a season's name, in the page's own colours.
+struct LesserNote: View {
+    let text: String
+    var onPicture = false
+
+    var body: some View {
+        let label = Label(text, systemImage: "info.circle")
+            #if os(macOS)
+            .font(.system(size: 13))
+            #else
+            .font(.subheadline)
+            #endif
+            .fixedSize(horizontal: false, vertical: true)     // On two lines with larger text, rather than cut.
+        if onPicture {
+            label.foregroundStyle(.white.opacity(0.75)).readableOnPicture()
+        } else {
+            label.foregroundStyle(.secondary)
+        }
+    }
+}
+
 extension View {
     /// White words on a page's picture. HeroShade darkens it under them; this keeps them readable where it is still pale
     /// there, as snow or a sky is.

@@ -30,6 +30,7 @@ struct PadMovie: View {
                 PadFacts(parts: [movie.year > 0 ? String(movie.year) : "", movie.genres.first ?? "",
                                  runtime(movie.runtime), movie.certification, movie.qualityNote,
                                  Downloaded.shared.title(for: playable) != nil ? "On This iPad" : ""])
+                if let note = movie.note { LesserNote(text: note, onPicture: true).padding(.top, 8) }
                 if let ratings = about?.shownRatings, ratings.hasScores {
                     PlainRatings(ratings: ratings, font: .subheadline.weight(.semibold)).padding(.top, 12)
                 }
@@ -227,6 +228,9 @@ struct PadShow: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, PadLook.page)
+            if let note = current.seasons.first(where: { $0.number == season })?.note {
+                LesserNote(text: note).padding(.horizontal, PadLook.page).padding(.top, -8)
+            }
             Shelf(spacing: 18, margin: PadLook.page) {
                 ForEach(list) { episode in
                     PadEpisodeCard(episode: episode, show: current, language: language)

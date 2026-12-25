@@ -151,6 +151,7 @@ private struct MoviePage: View {
                 FactsLine(parts: [movie.year > 0 ? String(movie.year) : "", movie.genres.first ?? "", runtime(movie.runtime),
                                   movie.certification, movie.qualityNote,
                                   Downloaded.shared.title(for: playable) != nil ? "On This Mac" : ""])
+                if let note = movie.note { LesserNote(text: note, onPicture: true).padding(.top, 8) }
                 if let ratings = about?.shownRatings, ratings.hasScores { PlainRatings(ratings: ratings).padding(.top, 10) }
                 if !movie.overview.isEmpty { Overview(text: movie.overview).padding(.top, 14) }
                 HStack(spacing: 12) {
@@ -350,30 +351,33 @@ private struct ShowPage: View {
         let list = episodes.filter { $0.season == season }
         let before = list.firstIndex { $0.id == next?.id } ?? 0
         return Shelf(start: CGFloat(before) * (EpisodeCard.width + Look.gap)) {
-            HStack(alignment: .firstTextBaseline) {
-                if seasons.count > 1 {
-                    Menu {
-                        Picker("Season", selection: Binding(get: { season }, set: { picked = $0 })) {
-                            ForEach(seasons, id: \.self) { Text(name($0)).tag($0) }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    if seasons.count > 1 {
+                        Menu {
+                            Picker("Season", selection: Binding(get: { season }, set: { picked = $0 })) {
+                                ForEach(seasons, id: \.self) { Text(name($0)).tag($0) }
+                            }
+                            .pickerStyle(.inline)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(name(season)).font(.system(size: 17, weight: .bold))
+                                Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                            }
+                            .contentShape(.rect)
                         }
-                        .pickerStyle(.inline)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(name(season)).font(.system(size: 17, weight: .bold))
-                            Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                        }
-                        .contentShape(.rect)
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                    } else {
+                        SectionHeader(name(season))
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                } else {
-                    SectionHeader(name(season))
+                    Spacer()
+                    MoreSeasonsButton(show: show, season: season) { store.pages.append(TitleLink.request($0, season: $1)) }
+                        .buttonStyle(QuietLink())
                 }
-                Spacer()
-                MoreSeasonsButton(show: show, season: season) { store.pages.append(TitleLink.request($0, season: $1)) }
-                    .buttonStyle(QuietLink())
+                if let note = show.seasons.first(where: { $0.number == season })?.note { LesserNote(text: note) }
             }
         } content: {
             ForEach(list) { episode in

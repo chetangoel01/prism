@@ -42,7 +42,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 9     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 10     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -386,7 +386,8 @@ def describe(h, t, lookup, imported, errors):
     return app, row, title, group, detail, [safe(m)[:300] for m in messages]
 
 
-def rows(snapshot, extra=None):
+def rows(snapshot, extra=None, notes=None):
+    """`notes`: by hash, why a download is a lesser copy (lesser_notes())."""
     lookup, imported = {}, {}
     for target, source in ((lookup, snapshot['queues']), (imported, snapshot['recent'])):
         for app, records in source.items():
@@ -398,6 +399,9 @@ def rows(snapshot, extra=None):
             continue
         app, row, title, group, detail, messages = describe(h, t, lookup, imported, snapshot['errors'])
         more = (extra or {}).get(h, {})
+        # The selector notes a copy by the hash it took, which for a hybrid torrent can be the one qBittorrent doesn't list it by.
+        note = next((notes[i] for i in sorted({h} | {str(more.get(k) or '').lower()[:40] for k in ('infohash_v1', 'infohash_v2')})
+                     if i and notes and notes.get(i)), '')
         result.append({
             'hash': h, 'title': safe(title), 'name': safe(t.get('name', '')),
             'kind': {'radarr': 'movie', 'tv-sonarr': 'tv', 'books': 'book',
@@ -409,7 +413,8 @@ def rows(snapshot, extra=None):
             'peers': int(more.get('num_leechs') or 0), 'ratio': float(more.get('ratio') or 0),
             'downloadLimit': max(0, int(more.get('dl_limit') or 0)),
             'uploadLimit': max(0, int(more.get('up_limit') or 0)),
-            'queuePosition': max(0, int(more.get('priority') or 0)), 'completed': finished_at(t, more)})
+            'queuePosition': max(0, int(more.get('priority') or 0)), 'completed': finished_at(t, more),
+            **({'note': note} if note else {})})
     return result
 
 
@@ -446,7 +451,10 @@ def downloads():
         found = []
     # Devices asking to join ride on the list every app already polls, so the ones that can allow them see them.
     asking_now = waiting_to_join()
-    reply = {'downloads': clear_finished(rows(snapshot, extra), extra), 'finding': found, 'warnings': warnings, 'freeSpace': storage['free'],
+    notes = {}
+    with contextlib.suppress(Exception):     # As finding(): the list never waits on the selector.
+        notes = lesser_notes(selector_settled())
+    reply = {'downloads': clear_finished(rows(snapshot, extra, notes), extra), 'finding': found, 'warnings': warnings, 'freeSpace': storage['free'],
              'downloadSpeed': int(server.get('dl_info_speed') or 0),
              'uploadSpeed': int(server.get('up_info_speed') or 0), **({'joining': asking_now} if asking_now else {})}
     return reply
@@ -609,8 +617,9 @@ def finding_titles(keys):
 
 def finding(torrents, jobs=None, queues=None):
     """The titles the selector is finding a copy of that are not yet downloads in the list: a row for each movie, and
-    for each season of a show, with what it is doing, how many copies it is trying and how fast they come. A 4K copy of a
-    movie the library has shows only while it is being looked for; a title the selector stopped looking for shows
+    for each season of a show, with what it is doing, how many copies it is trying and how fast they come, and when it
+    took none, why (`why`, in the selector's words for a person). A 4K copy of a movie the library has, and a better copy
+    of one that came as a lesser copy (`better`), show only while they are being looked for; a title the selector stopped looking for shows
     while it still has no file, for two weeks. `jobs` are the selector's, from its status file unless given; `queues`
     are Radarr's and Sonarr's: a title they are downloading is a download in the list, though the selector may not have
     said so yet."""
@@ -644,7 +653,7 @@ def finding(torrents, jobs=None, queues=None):
     titles = finding_titles(sorted({j['key'] for j in jobs} | ({working['key']} if working else set())))
     busy = titles.get(working['key']) if working else None
     after = (busy['title'] if busy else safe(str(working.get('title') or ''))) if working else ''
-    after_upgrade = bool(busy and working['key'].startswith('movie:') and busy['hasFile'])
+    after_upgrade = bool(busy and working['key'].startswith('movie:') and busy['hasFile']) and not working.get('better')
     rows = {}
     for job in jobs:
         key, state = job['key'], job['state']
@@ -652,8 +661,9 @@ def finding(torrents, jobs=None, queues=None):
         stopped = state in STOPPED
         if known is None and (stopped or state in ('waiting', 'cooldown')):
             continue     # Radarr or Sonarr didn't say: it may be a 4K copy, or a title that has since come.
-        upgrade = bool(known and key.startswith('movie:') and known['hasFile'])
-        if (upgrade and state in ('waiting', 'cooldown')) or (stopped and (upgrade or (known and known['hasFile']))):
+        better = job.get('better') is True     # A better copy of a lesser one in the library.
+        upgrade = bool(known and key.startswith('movie:') and known['hasFile']) and not better
+        if ((upgrade or better) and state in ('waiting', 'cooldown')) or (stopped and (upgrade or better or (known and known['hasFile']))):
             continue
         next_time = when(job.get('next'))
         waits = '' if state != 'waiting' else 'retry' if next_time > now else 'downloads' if unfinished >= 4 else 'turn'
@@ -661,11 +671,12 @@ def finding(torrents, jobs=None, queues=None):
                'title': known['title'] if known else safe(re.sub(r'\s+S\d+E\d+$', '', str(job.get('title') or 'Request'))),
                'picture': known and known['picture'], 'tmdbId': known and known['tmdbId'], 'tvdbId': known and known['tvdbId'],
                'season': known and known['season'], 'episodes': [known['episode']] if known and known['episode'] else [],
-               'episode': known and known['episode'], 'upgrade': upgrade,
+               'episode': known and known['episode'], 'upgrade': upgrade, 'better': better,
                'copies': trying.get(key, {}).get('copies', 0), 'speed': trying.get(key, {}).get('speed', 0),
                'next': next_time if next_time > now else 0, 'waits': waits,
                'after': after if state == 'waiting' else '', 'afterUpgrade': after_upgrade and state == 'waiting',
-               'reason': safe(str(job.get('reason') or ''))[:300], 'since': when(job.get('updated'))}
+               'reason': safe(str(job.get('reason') or ''))[:300], 'why': safe(str(job.get('why') or ''))[:200],
+               'since': when(job.get('updated'))}
         # The episodes of one season are one row, showing the job furthest along.
         group = (known['show'], known['season'], stopped) if known and known['show'] else key
         if group in rows:
@@ -711,6 +722,59 @@ def selector_status():
         return status if isinstance(status, dict) else {}
     except (OSError, ValueError, TypeError, KeyError):
         return {}
+
+
+def selector_settled():
+    """The titles the server's media selector took a lesser copy of, as nothing better was shared then: its settled.json,
+    beside its status, by job key ('movie:<Radarr ID>', 'tv:<Sonarr episode ID>'). Each has the rules it let go
+    (`seeders`, `groups` such as YTS, `size`, `quality` for 720p), the copy's `resolution` and `hash`, and once it is in
+    the library, its file's ID (`file_id`). {} where there is none."""
+    if not SELECTOR:
+        return {}
+    try:
+        titles = json.loads((Path(SELECTOR['status']).parent / 'settled.json').read_text()).get('titles')
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+    return {k: v for k, v in titles.items() if re.fullmatch(r'(movie|tv):\d+', str(k)) and isinstance(v, dict)} \
+        if isinstance(titles, dict) else {}
+
+
+def lesser_note(entry, file=None, looking=True):
+    """Why a title is a lesser copy, as "Only a small 1080p copy was available; still looking for a better one" (`looking`:
+    the selector looks again after a day, two, four, then weekly), while the library's file (its Radarr or Sonarr ID,
+    `file`) is the one the selector took: '' for any other, and for a copy only fewer people were sharing. The selector
+    notes the file within half a minute of its import; until then the library's file may still be an older one, so it
+    gets no note."""
+    if not isinstance(entry, dict) or (file is not None and entry.get('file_id') != file):
+        return ''
+    rules, resolution = set(entry.get('rules') or ()), entry.get('resolution')
+    label = {2160: '4K', 1080: '1080p'}.get(resolution) if type(resolution) is int else None
+    if 'quality' in rules and type(resolution) is int and 0 < resolution <= 720:
+        said = 'Only a 720p copy was available'
+    elif rules & {'groups', 'size', 'quality'}:
+        said = f'Only a small {label} copy was available' if label else 'Only a small copy was available'
+    else:
+        return ''
+    return said + ('; still looking for a better one' if looking else '')
+
+
+def lesser_notes(settled):
+    """By download hash, what a download that is a lesser copy says of it. A v2 hash also by its first 40 characters, as
+    rows() matches qBittorrent's."""
+    notes = {}
+    for entry in settled.values():
+        if note := lesser_note(entry, looking=False):
+            hash = str(entry.get('hash') or '').lower()
+            notes |= {hash: note, hash[:40]: note}
+    return notes
+
+
+def selector_looks(status=None):
+    """Whether the server's media selector is looking for better copies of its lesser ones now: it takes them (its status
+    says `ladder`) and it is running."""
+    status = status if status is not None else selector_status()
+    updated = status.get('updated')
+    return status.get('ladder') is True and isinstance(updated, (int, float)) and time.time() - updated < 600
 
 
 def selector_reopens(status=None):
@@ -1538,8 +1602,11 @@ def languages(codes):
     return list(dict.fromkeys(c for c in str(codes or '').split('/') if re.fullmatch('[a-z]{3}', c)))[:30]
 
 
-def library_movie(movie):
+def library_movie(movie, settled=None, looking=True):
+    """`note`, only for a movie that came as a lesser copy: why (lesser_note()). `settled` is selector_settled()'s, and
+    `looking` selector_looks()'s."""
     file = movie.get('movieFile') or {}
+    note = lesser_note((settled or {}).get(f"movie:{movie['id']}"), file.get('id'), looking)
     quality, info = (file.get('quality') or {}).get('quality') or {}, file.get('mediaInfo') or {}
     resolution = quality.get('resolution') or 0
     kind = str(info.get('videoDynamicRangeType') or info.get('videoDynamicRange') or '')
@@ -1562,12 +1629,14 @@ def library_movie(movie):
         'subtitles': languages(info.get('subtitles')),
         'runtime': movie.get('runtime') or 0, 'certification': safe(movie.get('certification') or '')[:10],
         'genres': [safe(g) for g in movie.get('genres') or []][:6],
-        'overview': safe(movie.get('overview') or '')[:1000]}
+        'overview': safe(movie.get('overview') or '')[:1000], **({'note': note} if note else {})}
 
 
-def library_show(show):
-    """Seasons count only episodes that have aired or have a file, so unaired ones never look missing."""
-    now, seasons = time.time(), {}
+def library_show(show, settled=None, looking=True):
+    """Seasons count only episodes that have aired or have a file, so unaired ones never look missing. A season some of
+    whose episodes came as lesser copies has a `note` saying so (lesser_note()); `settled` is selector_settled()'s, and
+    `looking` selector_looks()'s."""
+    now, seasons, lesser = time.time(), {}, {}
     sizes = {s.get('seasonNumber'): (s.get('statistics') or {}).get('sizeOnDisk') or 0 for s in show.get('seasons') or []}
     for episode in arr('sonarr', f"episode?seriesId={int(show['id'])}"):
         aired = (epoch(episode.get('airDateUtc')) or now + 1) <= now
@@ -1576,6 +1645,14 @@ def library_show(show):
             season = seasons.setdefault(number, {'owned': 0, 'total': 0, 'size': sizes.get(number, 0)})
             season['total'] += 1
             season['owned'] += bool(episode.get('hasFile'))
+            note = episode.get('hasFile') and lesser_note((settled or {}).get(f"tv:{episode.get('id')}"), episode.get('episodeFileId'), looking)
+            if note:
+                lesser.setdefault(number, []).append(note)
+    for number, notes in lesser.items():
+        alike = len(set(notes)) == 1
+        seasons[number]['note'] = notes[0] if alike and len(notes) == seasons[number]['owned'] else \
+            f"{len(notes)} episode{'s' * (len(notes) > 1)}: " + (notes[0][0].lower() + notes[0][1:] if alike
+                                                             else 'only a lesser copy was available' + '; still looking for a better one' * looking)
     # Specials are listed only when one is in the library, as what is there: they are never incomplete.
     specials = seasons.pop(0, None)
     rows = [{'number': n, **s} for n, s in sorted(seasons.items())]
@@ -1679,17 +1756,20 @@ def library():
     not answer, and its part is then as last read: the files are still there, and still play. A list is None only when
     it was never read. A movie is `ready` once it can play: not in the first hour while Jellyfin hasn't added it yet."""
     files, taken = {}, taken_titles()     # What each app has files for, to tell Jellyfin when it changed.
+    settled, looking = {}, False
+    with contextlib.suppress(Exception):     # Titles that came as lesser copies, to say why.
+        settled, looking = selector_settled(), selector_looks()
 
     def movies():
         owned = owned_movies()
         files['movies'] = movie_files(owned)
-        return [{**library_movie(m), 'added': came('radarr', m, taken)} for m in owned]
+        return [{**library_movie(m, settled, looking), 'added': came('radarr', m, taken)} for m in owned]
 
     def shows():
         owned = owned_shows()
         files['tvshows'] = show_files(owned)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            found = list(pool.map(lambda s: {**library_show(s), 'added': came('sonarr', s, taken)}, owned))
+            found = list(pool.map(lambda s: {**library_show(s, settled, looking), 'added': came('sonarr', s, taken)}, owned))
         with contextlib.suppress(Exception):     # Without Seerr, Sonarr's own fanart.
             backdrops = show_backdrops([s['tmdbId'] for s in found if s['tmdbId']])
             for show in found:
@@ -4649,7 +4729,8 @@ def requests():
         listed = [named(item) for item in found]
     except ApiError:
         raise Refused('Seerr is not answering.') from None
-    jobs = [j for j in selector_jobs() if j.get('state') not in ('done', 'removed', 'cancelled', 'downloading', 'paused')]
+    jobs = [j for j in selector_jobs() if j.get('state') not in ('done', 'removed', 'cancelled', 'downloading', 'paused')
+            and not j.get('better')]     # A better copy of a lesser one in the library isn't anyone's request.
     return {'requests': listed, 'looking': looking_for(jobs)}
 
 
@@ -4662,7 +4743,8 @@ def looking_for(jobs):
     for job in jobs:
         key, name, reason = str(job.get('key')), safe(job.get('title', 'Request')), safe(job.get('reason', ''))
         state, again = job.get('state'), when(job.get('next'))
-        item = {'id': key, 'title': name, 'reason': reason, 'picture': None, 'season': None, 'episodes': [],
+        item = {'id': key, 'title': name, 'reason': reason, 'why': safe(job.get('why') or '')[:200], 'picture': None,
+                'season': None, 'episodes': [],
                 'state': 'stopped' if state in STOPPED else state if state in FINDING else None, 'next': again if again > now else 0,
                 'upgrade': None if key.startswith('movie:') else False,      # The selector only upgrades movies.
                 'allowed': sorted({a for a in job.get('allow') or [] if a in ALLOWABLE})}     # Let go once (copies()).

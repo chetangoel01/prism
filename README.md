@@ -220,7 +220,7 @@ has: the helper lists them as `parts`, and refuses an action for a part it hasn'
 | A Hardcover token | Book ratings, reviews and Books' Discover | `hardcover.token` in `settings.json`, a Hardcover API token without `Bearer` |
 | A KOReader sync login | Reading places shared with KOReader | `koreader` in `settings.json`: `url`, `user` and `key`, the MD5 of the password |
 | The read-along aligner | Read Along and Listen Along | `aligner` in `settings.json`: the path of Storyteller's `align` |
-| A media selector | Why a request has no copy yet, and movies waiting for a 4K copy | `selector` in `settings.json`: its status file and LaunchAgent |
+| A media selector | Why a request has no copy yet, movies waiting for a 4K copy, and why a title came as a lesser copy (a small encode or 720p, when nothing better was shared) | `selector` in `settings.json`: its status file and LaunchAgent |
 
 With a Hardcover token, each library book is matched to its Hardcover book once, by ISBN or by title and author, and
 Hardcover is asked one call at a time, 1.1 seconds apart. Goodreads' score and reviews are read from a book's Goodreads
@@ -754,6 +754,9 @@ main and each pull request that touches the server or the tests (`.github/workfl
   that setup's update of Radarr goes on past a 500 from the update service. It takes about two minutes.
 - `tests/ready.py` checks one reply per screen and the copies the helper keeps ahead (`screen`, `ready/`, `--warm`,
   `--again`), with every call swapped for a fake. It runs anywhere Python 3 does, in a few seconds.
+- `tests/lesser.py` checks what the apps are told of a media selector's lesser copies and of a request it found no copy
+  for: the selector's `settled.json`, a movie's and a season's note in the library, a download's note, and `why` in
+  Downloads and Requests, with a better copy shown only while it is being looked for. It runs in a second.
 - `tests/watching.py` checks the library against a made-up Radarr, Sonarr and Jellyfin: a new movie getting ready until
   Jellyfin has its file, when Jellyfin is asked to look, the library as last read while one of them doesn't answer,
   marking a movie or an episode as watched, taking one off Continue Watching until it is played again, and adding the

@@ -85,6 +85,9 @@ struct DownloadPage: View {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
         }
+        if let note = download.note {
+            Section { LesserNote(text: note) }
+        }
         if download.isUnfinished {
             now(download)
             if download.queuePosition > 0 { queue(download) }

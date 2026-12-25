@@ -136,7 +136,7 @@ private struct SetupChooser: View {
             Text("Best on a Mac that stays on.").font(.system(size: 15)).foregroundStyle(.secondary).padding(.top, 6)
             HStack(alignment: .top, spacing: 16) {
                 choice(symbol: "sparkles", title: "Set It Up for Me", isRecommended: true,
-                       text: "Prism installs and connects everything. You answer three questions, type your Mac’s "
+                       text: "Prism installs and connects everything. You answer a few questions, type your Mac’s "
                            + "password once and choose Allow a few times. It takes 10 to 15 minutes.") {
                     choose(.questions)
                 }
@@ -186,7 +186,8 @@ private struct SetupChooser: View {
     }
 }
 
-/// B1: the media folder, the server's name and the VPN's WireGuard file, which setup would ask in Terminal.
+/// B1: the media folder, the server's name, the VPN's WireGuard file and TVs on this network, which setup would ask in
+/// Terminal.
 private struct SetupQuestions: View {
     let back: () -> Void
     let started: () -> Void
@@ -194,6 +195,7 @@ private struct SetupQuestions: View {
     @State private var media: URL?
     @State private var name: String
     @State private var vpn: URL?
+    @State private var tvs: Bool
     /// Which Choose… opened the panel. Kept until the next, as the panel's result comes after it closes.
     @State private var picking = Picking.media
     @State private var isPicking = false
@@ -212,13 +214,14 @@ private struct SetupQuestions: View {
         _vpn = State(initialValue: answers["vpn"].flatMap {
             FileManager.default.fileExists(atPath: $0) ? URL(filePath: $0) : nil
         })
+        _tvs = State(initialValue: Setup.shared.tvs)
     }
 
     private var vpnFile: Setup.VPNFile? { vpn.map(Setup.check) }
     private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
 
     var body: some View {
-        SetupPage(step: 0, title: "Three questions first", subtitle: "Then Prism does the rest.") {
+        SetupPage(step: 0, title: "A few questions first", subtitle: "Then Prism does the rest.") {
             Form {
                 Section {
                     HStack(spacing: 12) {
@@ -283,6 +286,15 @@ private struct SetupQuestions: View {
                         Link("How to get one from Proton VPN",
                              destination: URL(string: "https://protonvpn.com/support/wireguard-configurations")!)
                     }
+                }
+                Section {
+                    Toggle("TVs on this home network can connect", isOn: $tvs)
+                } header: {
+                    Text("TVs")
+                } footer: {
+                    Text("For Prism on Apple TV, Google TV and LG TVs, which connect without Tailscale. Each TV still "
+                         + "needs your OK from a device that’s connected.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .setupForm()
@@ -362,7 +374,7 @@ private struct SetupQuestions: View {
         failure = nil
         Task {
             do {
-                try await Setup.shared.start(media: media, name: trimmed, vpn: vpn)
+                try await Setup.shared.start(media: media, name: trimmed, vpn: vpn, tvs: tvs)
                 started()
             } catch {
                 failure = error.localizedDescription
@@ -428,14 +440,15 @@ private struct SetupCommands: View {
         }
         Divider()
         let questions = latest("questions")
-        TerminalStep(number: 3, state: .of(questions), title: "Answer its three questions",
-                     line: questions?.detail.nonEmpty ?? "Your media folder, a name for this server, and your VPN’s "
-                         + "WireGuard file, or Return to skip downloads.")
+        TerminalStep(number: 3, state: .of(questions), title: "Answer its questions",
+                     line: questions?.detail.nonEmpty ?? "Your media folder, a name for this server, your VPN’s "
+                         + "WireGuard file, or Return to skip downloads, and whether TVs here use it.")
         Divider()
         let password = latest("password")
         TerminalStep(number: 4, state: .of(password), title: "Type your Mac’s password once",
                      line: password?.state == "asking" ? "Terminal is asking for it."
-                         : password?.detail.nonEmpty ?? "For Tailscale, and the VPN if you give it one.")
+                         : password?.detail.nonEmpty ?? "For Tailscale, keeping this Mac awake, and the VPN if "
+                             + "you give it one.")
         Divider()
         let tailscale = latest("tailscale")
         TerminalStep(number: 5, state: .of(tailscale), title: "Sign in to Tailscale",

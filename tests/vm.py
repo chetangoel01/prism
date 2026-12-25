@@ -8,6 +8,7 @@
     tests/vm.py tailscale      setup with the real Tailscale, up to its sign-in link and no further
     tests/vm.py app            setup from Prism's setup window on a clean macOS 15, from its first run to ready
     MACOS=27 tests/vm.py prism [CONFIG]  Set Up pressed in the built Prism itself, on a clean macOS 27, to ready
+    MACOS=27 tests/vm.py fresh [CONFIG]  a Mac as it comes: Prism from install.sh, Set Up to ready, TVs, a restart
     tests/vm.py docker [CONFIG] setup.sh from the one line on a clean Ubuntu 24.04, the Docker install, in an Ubuntu VM,
                                with Ubuntu's docker.io, then Docker's own packages; with CONFIG, a Proton WireGuard
                                config with NAT-PMP on, its downloads too
@@ -122,6 +123,21 @@ results/setup-from-the-app-events.jsonl.
 
 tailscale: setup with the real Tailscale, which it installs as Homebrew's root service, as far as the sign-in link. The
 test stops setup there, so nothing signs in.
+
+fresh (MACOS=27): macOS 27 as a new Mac comes, Cirrus Labs' vanilla image, without Apple's command line tools or
+Homebrew, and with its sleep set back to ten minutes on power. This Mac serves build/Prism.dmg and its SHA-256, from
+./release.sh, or ./release.sh --test for a copy that isn't notarized, as a release, and install.sh, at the address the
+VM reaches it at. Notarized, the download as a browser saves it, marked as downloaded, passes Gatekeeper with the app
+inside it, both notarized, and its ticket stapled. install.sh refuses a download that doesn't match its SHA-256, and a
+copy that isn't notarized unless told, installing nothing; then the one line installs Prism, signed with the hardened
+runtime, and opens it. Set Up, with TVs on, asks for the password once, for Apple's tools, Homebrew and keeping the Mac
+awake (and the VPN, with CONFIG), installs them and ends at ready, with the prism mode's checks of the app's part and
+the server. Then the Mac stays awake on power, and a TV on the VM's network finds the server with Bonjour, gets its
+/hello without the owner, asks to connect as an LG TV, is allowed through the helper as the server's Prism allows it,
+and calls with its key over HTTPS. After a restart the server's checks pass again, the TVs' door answers and the Mac is
+still kept awake. Tailscale is the stand-in at the Tailscale app's own command line, as a Mac with the App Store's
+Tailscale signed in has it. Results go to results/vm-fresh.json, the events to results/setup-on-a-new-mac-events.jsonl
+and install.sh's output to results/fresh-install.txt.
 """
 import base64
 import collections
@@ -713,6 +729,8 @@ ONE_LINE = f'curl -fsSL {SERVED}/setup.sh | MEDIA_MANAGER_ARCHIVE={SERVED}/media
 OWNER = 'owner@example.com'     # The stand-in Tailscale's login.
 QUESTIONS = [('media folder', r'movies, shows and books go\? ', ''), ('server name', r'call this server\? ', 'Media Server'),
              ('VPN config', r'WireGuard config file\? ', '')]
+if not DOCKER:     # On a Mac, last: whether TVs on its home network use it, through the front door's door there.
+    QUESTIONS.append(('TVs', r'TVs on this home network use the server\? .*\[[yY]/[nN]\] ', ''))
 SETUP_INI = f'{HOME}/media-server/data/qbittorrent/qBittorrent/config/qBittorrent.ini'
 VPN_LOG = '/Library/Logs/media-manager-vpn.log'
 BOOT_CAPTURE = '/Library/LaunchDaemons/local.media-manager-test.capture.plist'     # tcpdump from boot.
@@ -721,11 +739,11 @@ DAEMON = "sudo launchctl print system/local.media-manager.vpn | awk '$1 == \"pid
 FREE_SPACE = "while :; do df -k / | awk 'NR == 2 {print $4}' >> /tmp/free.log; sleep 5; done\n"
 
 
-def clean(name):
+def clean(name, image=IMAGE):
     """A copy of the macOS image as it comes, for setup. The base already has setup's packages and a qBittorrent on
     port 8080, which would hide setup's own steps and hold its port."""
     global current
-    subprocess.run(['tart', 'clone', IMAGE, name], check=True)
+    subprocess.run(['tart', 'clone', image, name], check=True)
     MADE.add(name)
     # The image's 50 GB leaves about 17 free. 8 GB and 4 cores, a base MacBook Air's memory, so every timing and
     # measurement is a low-end Mac's. Its screen too: the image's 1024 by 768 is too short for Prism's Setup window,
@@ -738,6 +756,9 @@ def clean(name):
     # The image's sudo needs no password for a command, but asks for one for sudo -v, which setup runs before its root
     # steps. The test types none.
     vm("echo 'Defaults verifypw=any' | sudo tee /etc/sudoers.d/media-manager-test >/dev/null")
+    # Awake on power, as setup's root step leaves a server, so its power part asks for the password only in `fresh`,
+    # which puts a new Mac's sleep back.
+    vm('sudo pmset -c sleep 0; if pmset -g cap | grep -qw autorestart; then sudo pmset -a autorestart 1; fi')
 
 
 def serve_checkout():
@@ -1506,7 +1527,7 @@ def dead_config():
 
 
 def with_config(path):
-    return [*QUESTIONS[:2], ('VPN config', QUESTIONS[2][1], path)]
+    return [*QUESTIONS[:2], ('VPN config', QUESTIONS[2][1], path), *QUESTIONS[3:]]
 
 
 # What a VPN config that never came up could leave: the daemon, its folder and plist, and a wireguard-go.
@@ -1918,7 +1939,7 @@ def prism(config_path=None):
     if MACOS != '27' or not PRISM.is_dir():
         raise SystemExit('prism runs with MACOS=27, after ./build.sh.')
     config = Path(config_path).read_text() if config_path else ''
-    name, label, answers_file = 'media-manager-setup-prism', 'from the app', f'{SETUP_STATE}/setup-answers.json'
+    name = 'media-manager-setup-prism'
     try:
         clean(name)
         vm('cat > /opt/homebrew/bin/tailscale && chmod 755 /opt/homebrew/bin/tailscale',
@@ -1930,74 +1951,259 @@ def prism(config_path=None):
             subprocess.run(['tart', 'exec', '-i', current, '/bin/bash', '-lc',
                             'rm -rf /Applications/Prism.app && tar -xzf - -C /Applications'],
                            input=archive.read_bytes(), check=True)
-        # The questions as Change Answers fills them: the app reads the answers file at launch.
-        vpn = f'{HOME}/wg.conf' if config else None
-        if config:     # In the home folder itself, which macOS asks nobody about, as it would ~/Downloads.
-            vm(f'umask 077 && cat > {vpn}', input=config)
-        vm(f'mkdir -p {HOME}/Media {SETUP_STATE} && umask 077 && cat > {answers_file}',
-           input=json.dumps({'media': f'{HOME}/Media', 'name': 'Media Server', 'vpn': vpn}))
-        # The click lands three seconds after the window opens; a VM slower than that gets another launch.
-        results = ROOT / 'results' / 'setup-from-the-app'
-        results.parent.mkdir(exist_ok=True)     # A fresh clone has none.
-        for _ in range(3):
-            vm(f"open -n /Applications/Prism.app --env 'MEDIA_MANAGER_STATE={SET_UP}'")
-            if until(lambda: events() != [], 60):
-                break
-            vm('screencapture -x /tmp/screen.png', check=False)
-            vm('pkill -x MediaManager', check=False)
-        started = events() != []
-        check(f'{label}: Set Up, pressed in the app, starts setup', started)
-        if not started:
-            # What the screen showed instead, as the last launch left it.
-            Path(f'{results}-screen.png').write_bytes(subprocess.run(
-                ['tart', 'exec', current, 'cat', '/tmp/screen.png'], capture_output=True).stdout)
-            return
-        found = app_wait(lambda found: False, 5400)
-        finished = bool(found) and found[-1].get('step') == 'run' and found[-1].get('state') == 'done'
-        check(f'{label}: and setup finishes', finished)
-        Path(f'{results}-events.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in found))
-        if not finished:
-            Path(f'{results}-log.txt').write_text(vm(f'tail -n 200 {SETUP_LOG}', check=False))
-            print(f'      {found[-3:]}')
-        answers = json.loads(vm(f'cat {answers_file}', check=False) or '{}')
-        check(f'{label}: the app writes the answers at mode 600, naming its own copy of the WireGuard file',
-              vm(f'stat -f %Lp {answers_file}', check=False).strip() == '600' and answers == {
-                  'media': f'{HOME}/Media', 'name': 'Media Server', 'vpn': f'{SETUP_STATE}/setup-vpn.conf' if config
-                  else None})
-        check(f'{label}: and makes the four media folders, so setup never touches the folder', vm(
-            f'cd {HOME}/Media && ls -d movies shows books downloads', check=False).split() == [
-            'books', 'downloads', 'movies', 'shows'])     # As ls lists them, in order.
-        job = plistlib.loads(vm(f'cat {SETUP_STATE}/setup-agent.plist', check=False).encode() or plistlib.dumps({}))
-        check(f'{label}: the job is the contract’s, on the app’s copy of setup, with the hashes the app was built with',
-              job.get('Label') == SETUP_JOB and job.get('ProgramArguments') == [
-                  '/bin/sh', f'{SOURCE}/setup.sh', '--answers', answers_file]
-              and (job.get('EnvironmentVariables') or {}).get('MEDIA_MANAGER_ROOT_SHA256') == root_hashes()
-              and vm(f'diff -r -x __pycache__ /Applications/Prism.app/Contents/Resources/setup {SOURCE} && echo same',
-                     check=False).strip() == 'same')
-        sequence_checks(label, found, 'app', APP_ORDER)
-        if config:
-            check(f'{label}: the password dialog is for the VPN, whose tunnel the root step installs',
-                  any(e.get('step') == 'password' and e.get('state') == 'asking' and e.get('detail') ==
-                      'Prism’s setup needs your Mac’s password once, for the VPN.' for e in found)
-                  and any(e.get('step') == 'vpn' and e.get('state') == 'done' for e in found)
-                  and vm(f"sudo test -f '{FOLDER}/wg.conf' && echo there", check=False).strip() == 'there')
-            check(f'{label}: setup deletes the app’s copy of the WireGuard file, and sets up downloads',
-                  vm(f'test -e {SETUP_STATE}/setup-vpn.conf || echo gone', check=False).strip() == 'gone'
-                  and any(e.get('step') == 'qbittorrent' and e.get('state') == 'done' for e in found))
-        else:
-            check(f'{label}: with nothing needing root, no password dialog',
-                  any(e.get('step') == 'password' and e.get('state') == 'skipped' for e in found))
-        # setup.py makes no pairing code from the setup window, so a code is the app's, from its last page.
-        made = found[-2].get('t', 0) if len(found) > 1 else 0
-        check(f'{label}: on its last page, the app asks this Mac’s helper for a pairing code', until(lambda: (
-            json.loads(vm(f'cat {SETUP_STATE}/phones.json', check=False) or '{}').get('code') or {}).get(
-            'expires', 0) > made, 60))
-        secret = keychain()
-        check(f'{label}: setup.log has no password', bool(secret) and vm(
-            f'grep -cF -e {shlex.quote(secret)} {SETUP_LOG}', check=False).strip() == '0')
-        server_checks('after setup from the app')
+        from_the_app('from the app', config, 'setup-from-the-app', root=['the VPN'] if config else [])
     finally:
         finish(name, ROOT / 'results/vm-prism.json')     # Deleting the VM deletes its copy of the config.
+
+
+def from_the_app(label, config, results_name, root, tvs=False, order=APP_ORDER):
+    """Set Up pressed in /Applications/Prism.app, with the answers given as Change Answers fills them, to ready, then
+    the checks of the app's own part and of the server. root names the parts the password dialog is for, as the app
+    names them, in order; none, and there is none. The run's events, which it returns, go to results/."""
+    answers_file = f'{SETUP_STATE}/setup-answers.json'
+    # The questions as Change Answers fills them: the app reads the answers file at launch.
+    vpn = f'{HOME}/wg.conf' if config else None
+    if config:     # In the home folder itself, which macOS asks nobody about, as it would ~/Downloads.
+        vm(f'umask 077 && cat > {vpn}', input=config)
+    vm(f'mkdir -p {HOME}/Media {SETUP_STATE} && umask 077 && cat > {answers_file}',
+       input=json.dumps({'media': f'{HOME}/Media', 'name': 'Media Server', 'vpn': vpn, 'tvs': tvs}))
+    # The click lands three seconds after the window opens; a VM slower than that gets another launch.
+    results = ROOT / 'results' / results_name
+    results.parent.mkdir(exist_ok=True)     # A fresh clone has none.
+    for _ in range(3):
+        vm(f"open -n /Applications/Prism.app --env 'MEDIA_MANAGER_STATE={SET_UP}'")
+        if until(lambda: events() != [], 60):
+            break
+        vm('screencapture -x /tmp/screen.png', check=False)
+        vm('pkill -x MediaManager', check=False)
+    started = events() != []
+    check(f'{label}: Set Up, pressed in the app, starts setup', started)
+    if not started:
+        # What the screen showed instead, as the last launch left it.
+        Path(f'{results}-screen.png').write_bytes(subprocess.run(
+            ['tart', 'exec', current, 'cat', '/tmp/screen.png'], capture_output=True).stdout)
+        return []
+    found = app_wait(lambda found: False, 5400)
+    finished = bool(found) and found[-1].get('step') == 'run' and found[-1].get('state') == 'done'
+    check(f'{label}: and setup finishes', finished)
+    Path(f'{results}-events.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in found))
+    if not finished:
+        Path(f'{results}-log.txt').write_text(vm(f'tail -n 200 {SETUP_LOG}', check=False))
+        print(f'      {found[-3:]}')
+    answers = json.loads(vm(f'cat {answers_file}', check=False) or '{}')
+    check(f'{label}: the app writes the answers at mode 600, naming its own copy of the WireGuard file',
+          vm(f'stat -f %Lp {answers_file}', check=False).strip() == '600' and answers == {
+              'media': f'{HOME}/Media', 'name': 'Media Server', 'vpn': f'{SETUP_STATE}/setup-vpn.conf' if config
+              else None, 'tvs': tvs})
+    check(f'{label}: and makes the four media folders, so setup never touches the folder', vm(
+        f'cd {HOME}/Media && ls -d movies shows books downloads', check=False).split() == [
+        'books', 'downloads', 'movies', 'shows'])     # As ls lists them, in order.
+    job = plistlib.loads(vm(f'cat {SETUP_STATE}/setup-agent.plist', check=False).encode() or plistlib.dumps({}))
+    check(f'{label}: the job is the contract’s, on the app’s copy of setup, with the hashes the app was built with',
+          job.get('Label') == SETUP_JOB and job.get('ProgramArguments') == [
+              '/bin/sh', f'{SOURCE}/setup.sh', '--answers', answers_file]
+          and (job.get('EnvironmentVariables') or {}).get('MEDIA_MANAGER_ROOT_SHA256') == root_hashes()
+          and vm(f'diff -r -x __pycache__ /Applications/Prism.app/Contents/Resources/setup {SOURCE} && echo same',
+                 check=False).strip() == 'same')
+    sequence_checks(label, found, 'app', order)
+    if root:
+        sentence = ('Prism’s setup needs your Mac’s password once, for '
+                    + (', '.join(root[:-1]) + ' and ' if root[1:] else '') + root[-1] + '.')
+        check(f'{label}: one password dialog, for {", ".join(root)}',
+              [e.get('detail') for e in found if e.get('step') == 'password' and e.get('state') == 'asking'] == [sentence])
+    else:
+        check(f'{label}: with nothing needing root, no password dialog',
+              any(e.get('step') == 'password' and e.get('state') == 'skipped' for e in found))
+    if config:
+        check(f'{label}: the root step installs the VPN’s tunnel',
+              any(e.get('step') == 'vpn' and e.get('state') == 'done' for e in found)
+              and vm(f"sudo test -f '{FOLDER}/wg.conf' && echo there", check=False).strip() == 'there')
+        check(f'{label}: setup deletes the app’s copy of the WireGuard file, and sets up downloads',
+              vm(f'test -e {SETUP_STATE}/setup-vpn.conf || echo gone', check=False).strip() == 'gone'
+              and any(e.get('step') == 'qbittorrent' and e.get('state') == 'done' for e in found))
+    # setup.py makes no pairing code from the setup window, so a code is the app's, from its last page.
+    made = found[-2].get('t', 0) if len(found) > 1 else 0
+    check(f'{label}: on its last page, the app asks this Mac’s helper for a pairing code', until(lambda: (
+        json.loads(vm(f'cat {SETUP_STATE}/phones.json', check=False) or '{}').get('code') or {}).get(
+        'expires', 0) > made, 60))
+    secret = keychain()
+    check(f'{label}: setup.log has no password', bool(secret) and vm(
+        f'grep -cF -e {shlex.quote(secret)} {SETUP_LOG}', check=False).strip() == '0')
+    server_checks(f'after setup {label}')
+    return found
+
+
+# fresh
+
+VANILLA = 'ghcr.io/cirruslabs/macos-golden-gate-vanilla:latest'     # macOS 27 as it comes: no Homebrew, no Apple tools.
+DMG = ROOT / 'build/Prism.dmg'
+TAILSCALE_APP = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
+TV_PORT = 4173     # setup.py's: the front door's door on the home network.
+# Tailscale, signed in already, is skipped as the password is asked, before the root step installs Apple's tools and
+# Homebrew.
+FRESH_ORDER = [*'run checks questions password tailscale clt homebrew vpn allow'.split(), *SERVICES, *ALLOWS[1:],
+               'ready']
+AC_SLEEP = "pmset -g custom | awk '/^[^ \\t]/ {ac = /^AC Power/} ac && $1 == \"sleep\" {print $2}'"
+
+
+class Releases:
+    """This Mac serving release folders to the VM, as GitHub serves a release's files: at the address the VM reaches
+    this Mac at, as the VM has no Python of its own before Apple's command line tools."""
+
+    def __init__(self, folders):
+        import functools
+        import http.server
+        import threading
+        self.place = tempfile.TemporaryDirectory()
+        for name, files in folders.items():
+            (Path(self.place.name) / name).mkdir()
+            for file, data in files.items():
+                (Path(self.place.name) / name / file).write_bytes(data)
+        gateway = vm("route -n get default | awk '$1 == \"gateway:\" {print $2}'").strip()
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=self.place.name)
+        handler.log_message = lambda *_: None
+        self.server = http.server.ThreadingHTTPServer((gateway, 0), handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f'http://{gateway}:{self.server.server_port}'
+
+    def close(self):
+        self.server.shutdown()
+        self.place.cleanup()
+
+
+def tv(address, method, path, body=None, key=None):
+    """A request to the server's door on the home network, from this Mac, over HTTPS as a TV makes it, trusting the
+    certificate as a TV pins it: the status and the reply's JSON."""
+    import http.client
+    import ssl
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    connection = http.client.HTTPSConnection(address, TV_PORT, context=context, timeout=60)
+    try:
+        connection.request(method, path, body=json.dumps(body).encode() if body is not None else None,
+                           headers={'Content-Type': 'application/json', **({'Authorization': f'Bearer {key}'} if key else {})})
+        response = connection.getresponse()
+        reply = response.read()
+        try:
+            return response.status, json.loads(reply)
+        except ValueError:
+            return response.status, {}
+    except OSError:
+        return 0, {}
+    finally:
+        connection.close()
+
+
+def tv_checks(when, address):
+    """A TV on the server's network, without Tailscale: it finds the server by Bonjour and its /hello, asks to connect,
+    is allowed as the server's own Prism allows it, and calls with the key it gets."""
+    browsed = vm("perl -e 'alarm 8; exec @ARGV' dns-sd -B _prism-tv._tcp local. 2>&1", check=False)
+    check(f'{when}: the server shows on the network for TVs (Bonjour)', re.search(r'\bAdd\b.*_prism-tv\._tcp', browsed))
+    status, hello = tv(address, 'GET', '/hello')
+    data = hello.get('data') or {}
+    check(f'{when}: a TV on the network gets /hello, with the server’s name but not its owner',
+          status == 200 and data.get('name') == 'Media Server' and 'owner' not in data)
+    status, asked = tv(address, 'POST', '/join', {'name': 'Living Room', 'model': 'OLED65C3PUA', 'kind': 'lgtv'})
+    asking = asked.get('data') or {}
+    check(f'{when}: an LG TV asks to connect and gets a number to match',
+          status == 200 and re.fullmatch(r'\d{4}', str(asking.get('number', ''))) is not None)
+    allowed = helper({'action': 'allow', 'id': asking.get('id', '')})
+    key = None
+    if until(lambda: (tv(address, 'GET', f"/join/{asking.get('id')}")[1].get('data') or {}).get('state') == 'allowed', 30):
+        key = (tv(address, 'GET', f"/join/{asking.get('id')}")[1].get('data') or {}).get('key')
+    check(f'{when}: allowed on the server, it gets its key', isinstance(allowed, dict) and allowed.get('ok') and bool(key))
+    status, info = tv(address, 'POST', '/call', {'action': 'serverInfo'}, key=key)
+    check(f'{when}: and its key works on the home network',
+          status == 200 and ((info.get('data') or {}).get('name') == 'Media Server'))
+
+
+def fresh(config_path=None):
+    """A Mac as it comes, from Prism's one-line installer to a server TVs on its network reach (see the module's
+    notes)."""
+    sums = Path(f'{DMG}.sha256')
+    if MACOS != '27' or not DMG.is_file() or not sums.is_file():
+        raise SystemExit('fresh runs with MACOS=27, after ./release.sh or ./release.sh --test.')
+    notarized = subprocess.run(['spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', DMG],
+                               capture_output=True).returncode == 0
+    config = Path(config_path).read_text() if config_path else ''
+    name, label = 'media-manager-fresh', 'on a new Mac'
+    releases = None
+    try:
+        clean(name, VANILLA)
+        check(f'{label}: it comes without Apple’s command line tools or Homebrew', vm(
+            'xcode-select -p >/dev/null 2>&1 && echo tools; test -e /opt/homebrew && echo homebrew; true',
+            check=False).strip() == '')
+        vm('sudo pmset -c sleep 10')     # Asleep ten minutes after its display, as a Mac mini comes.
+        # Tailscale from the App Store, signed in: the stand-in at the app's own command line, so nothing joins a
+        # tailnet and Homebrew's place stays as it comes.
+        vm(f"mkdir -p '{Path(TAILSCALE_APP).parent}' && cat > '{TAILSCALE_APP}' && chmod 755 '{TAILSCALE_APP}'",
+           input=(ROOT / 'tests/fixture/tailscale').read_text())
+        no_password_dialog(current)
+        release = {'Prism.dmg': DMG.read_bytes(), 'Prism.dmg.sha256': sums.read_bytes()}
+        releases = Releases({'release': release, 'tampered': {**release, 'Prism.dmg.sha256': b'0' * 64 + b'  Prism.dmg\n'},
+                             'install': {'install.sh': (ROOT / 'install.sh').read_bytes()}})
+        line = f'curl -fsSL {releases.url}/install/install.sh | PRISM_RELEASE={releases.url}/{{}} {{}}sh'
+        if notarized:
+            # As a browser saves it: marked as downloaded, which Gatekeeper checks when it's opened.
+            vm(f'curl -fsSL -o ~/Prism.dmg {releases.url}/release/Prism.dmg && '
+               'xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;$(uuidgen)" ~/Prism.dmg')
+            said = vm('spctl --assess -vv --type open --context context:primary-signature ~/Prism.dmg 2>&1; '
+                      'hdiutil attach -quiet -nobrowse -readonly -mountpoint /tmp/prism-dmg ~/Prism.dmg && '
+                      'spctl --assess -vv --type execute /tmp/prism-dmg/Prism.app 2>&1; '
+                      'xcrun stapler validate /tmp/prism-dmg/Prism.app 2>&1 || stapler validate /tmp/prism-dmg/Prism.app 2>&1; '
+                      'hdiutil detach -quiet /tmp/prism-dmg', check=False)
+            check(f'{label}: Gatekeeper opens Prism.dmg and Prism.app as downloaded, notarized and stapled',
+                  said.count('source=Notarized Developer ID') == 2 and 'The validate action worked' in said)
+        else:
+            check(f'{label}: Gatekeeper, as downloaded', 'not checked: a test copy, not notarized')
+            terminal = Terminal(line.format('release', ''))
+            status = terminal.finish(600)
+            check(f'{label}: install.sh refuses a copy Apple hasn’t notarized, and installs nothing',
+                  status not in (0, None) and 'hasn’t notarized' in terminal.text().replace("'", '’')
+                  and vm('test -e /Applications/Prism.app && echo there', check=False).strip() == '')
+        allow = '' if notarized else 'PRISM_NOT_NOTARIZED=1 '
+        terminal = Terminal(line.format('tampered', allow))
+        status = terminal.finish(600)
+        check(f'{label}: install.sh refuses a download that doesn’t match its SHA-256, and installs nothing',
+              status not in (0, None) and 'SHA-256' in terminal.text()
+              and vm('test -e /Applications/Prism.app && echo there', check=False).strip() == '')
+        terminal = Terminal(line.format('release', allow))
+        status = terminal.finish(900)
+        (ROOT / 'results').mkdir(exist_ok=True)
+        (ROOT / 'results/fresh-install.txt').write_text(terminal.text())
+        signed = vm('codesign --verify --strict --deep /Applications/Prism.app && codesign -dv /Applications/Prism.app 2>&1',
+                    check=False)
+        check(f'{label}: the one line installs Prism in Applications, signed, with the hardened runtime',
+              status == 0 and re.search(r'flags=\S*\(runtime\)', signed) is not None)
+        check(f'{label}: and opens it', until(lambda: vm('pgrep -xq MediaManager && echo open', check=False).strip() == 'open', 60))
+        vm('pkill -x MediaManager; sleep 2', check=False)     # Opened again below, with the test's click word.
+        found = from_the_app(label, config, 'setup-on-a-new-mac', tvs=True, order=FRESH_ORDER,
+                             root=['Apple’s command line tools', 'Homebrew', 'keeping this Mac awake',
+                                   *['the VPN'] * bool(config)])
+        final = {e.get('step'): e.get('state') for e in found}
+        check(f'{label}: setup installs Apple’s command line tools and Homebrew',
+              final.get('clt') == 'done' and final.get('homebrew') == 'done'
+              and vm('test -x /opt/homebrew/bin/brew && xcode-select -p', check=False).strip() == '/Library/Developer/CommandLineTools')
+        check(f'{label}: and keeps the Mac awake while it’s plugged in', vm(AC_SLEEP, check=False).strip() == '0')
+        address = subprocess.run(['tart', 'ip', name], capture_output=True, text=True).stdout.strip()
+        tv_checks(label, address)
+        vm('sudo shutdown -r now', check=False, timeout=30)
+        time.sleep(30)
+        if not until(lambda: vm('true', timeout=20) == '', 300):
+            raise SystemExit('The VM did not come back after its restart.')
+        until(lambda: all(row.get('running') for row in helper({'action': 'services'})['data']['services'])
+              and helper({'action': 'requests'}).get('ok') is True, 300)
+        server_checks(f'{label}, after a restart')
+        address = subprocess.run(['tart', 'ip', name], capture_output=True, text=True).stdout.strip()
+        status, hello = tv(address, 'GET', '/hello')
+        check(f'{label}, after a restart: TVs on the network reach it again',
+              status == 200 and (hello.get('data') or {}).get('name') == 'Media Server')
+        check(f'{label}, after a restart: still awake on power', vm(AC_SLEEP, check=False).strip() == '0')
+    finally:
+        if releases:
+            releases.close()
+        finish(name, ROOT / 'results/vm-fresh.json')
 
 
 def tailscale():
@@ -2542,6 +2748,8 @@ def main():
         app()
     elif sys.argv[1:2] == ['prism'] and len(sys.argv) <= 3:
         prism(*sys.argv[2:])
+    elif sys.argv[1:2] == ['fresh'] and len(sys.argv) <= 3:
+        fresh(*sys.argv[2:])
     elif sys.argv[1:2] == ['docker'] and len(sys.argv) <= 3:
         docker_test(*sys.argv[2:])
     else:

@@ -19,17 +19,30 @@ What is in this repository:
 | `ios/` | The iPhone and iPad app (an Xcode project), built by `ios/build.sh` |
 | `server/` | The helper, the front door for devices, setup and the VPN |
 | `setup.sh` | Sets up a server in one command |
+| `install.sh` | Puts the Mac app on a Mac from its newest release, in one command |
+| `release.sh` | Makes that release: the Mac app signed, notarized and in a disk image |
 | `tests/` | The stand-in server and the suites that check the apps and the server against it |
 | `AppIcon.icon` | The icon, an Icon Composer document both apps share |
 
 ## Before you start
 
-There are no releases: you build the apps yourself. Getting started is three steps: [build the
-apps](#building-the-apps), [set up a server](#a-server-of-your-own), then [connect](#connecting) each device: an
-iPhone or iPad with the pairing code setup shows at the end, or with Connect, and a Mac with Connect. You need:
+The Mac app comes ready to run from [the releases](https://github.com/chetangoel01/prism/releases): open `Prism.dmg`
+and drag Prism to Applications, or, on a Mac with nothing else on it yet, run this in Terminal:
 
-- **A Mac to build on**, with Apple silicon, macOS 27 and Xcode with the macOS 27 and iOS 27 SDKs. An iPhone or iPad
-  build also needs an Apple development team. Prism itself runs on macOS 27 and iOS 27.
+```sh
+curl -fsSL https://raw.githubusercontent.com/chetangoel01/prism/main/install.sh | sh
+```
+
+It downloads the newest release, checks it against the release's SHA-256 and that Apple notarized it, puts Prism in
+Applications and opens it; run again, it updates Prism. It needs no password, Xcode or Homebrew. There, **Make This Mac
+the Server** sets up a server on that Mac, installing Apple's command line tools, Homebrew and the rest (see [A server
+of your own](#a-server-of-your-own)), and **Connect** uses a server you have. The iPhone and iPad app you build
+yourself, and the Mac app too if you'd rather (see [Building the apps](#building-the-apps)). Then
+[connect](#connecting) each device: an iPhone or iPad with the pairing code setup shows at the end, or with Connect,
+and a Mac with Connect. You need:
+
+- **A Mac with Apple silicon and macOS 27** for the Mac app, and iOS 27 for the iPhone and iPad app. **To build
+  them**, Xcode with the macOS 27 and iOS 27 SDKs, and for an iPhone or iPad, an Apple development team.
 - **A server**: a Mac with Apple silicon on macOS 15 or later, or a 64-bit Linux computer. It can be the Mac you build
   on.
 - **A Tailscale account**, free for personal use. The server and every device sign in to it, and reach each other on
@@ -157,7 +170,8 @@ A TV reaches the server over the home network, not Tailscale: the front door's d
 --lan-port`) answers only addresses on the same network, over HTTPS with the server's own certificate, which the TV
 trusts the first time it sees it and holds it to after. The TV finds the server by itself with Bonjour, or takes its
 address typed in, and asks to connect; it's let in once someone allows it on an iPhone, iPad or Mac, as for any other
-device.
+device. The door is off unless setup was told TVs use the server (its last question, or TVs in Prism's setup window):
+then it's on port 4173, and the TVs' streams on 4174.
 
 `tv/try.sh`, `googletv/try.sh` and `webos/try.sh` open the app in that TV's simulator, connected to a sample server,
 and `tests/tv-simulators.sh` makes "Prism on Apple TV", "Prism on Google TV" and "Prism on LG TV" in ~/Applications,
@@ -440,9 +454,9 @@ curl -fsSL https://raw.githubusercontent.com/chetangoel01/prism/main/setup.sh | 
 ```
 
 or, from a copy of this repository, `sh setup.sh`. The one line runs whatever `main` holds when you run it, so running
-it again later also brings setup's newer version; `sh setup.sh` from a copy runs that copy and nothing newer. On a Mac with macOS 27, Prism can run it for you (you build Prism
+it again later also brings setup's newer version; `sh setup.sh` from a copy runs that copy and nothing newer. On a Mac with macOS 27, Prism can run it for you (install it
 first, see [Before you start](#before-you-start)): Make This Mac the Server, under Connect, opens Prism's setup window.
-**Set It Up for Me** asks the same three questions there and runs setup with no Terminal (see [How Prism's setup window
+**Set It Up for Me** asks the same questions there and runs setup with no Terminal (see [How Prism's setup window
 runs setup](#how-prisms-setup-window-runs-setup)); **Show Me the Commands** gives a line that runs the `setup.sh`
 inside Prism.app, so both ways set up the same server, and the window ticks off each step as setup goes. Either way the
 window can be closed: setup keeps going, and the menu bar item shows it. On a Mac that has no server or key yet, a run
@@ -458,8 +472,8 @@ either one's is higher (a file without the line counts as 0).
 
 - **What it needs first.** About 10 GB free, with your media on top. On a Mac, Homebrew, unless Prism's setup window
   runs setup, which installs Apple's command line tools and Homebrew too; setup installs Homebrew's Python, Tailscale
-  and the rest itself, and asks for the Mac's password once, only when something needs root (Tailscale's service and the
-  VPN, and from Prism the command line tools and Homebrew). On Linux:
+  and the rest itself, and asks for the Mac's password once, only when something needs root (Tailscale's service,
+  keeping the Mac awake and the VPN, and from Prism the command line tools and Homebrew). On Linux:
   Python 3.10 or later, Docker Engine that you can use without sudo (in the `docker` group, after logging in again), and
   Tailscale signed in with you as its operator (`sudo tailscale up --operator=$USER`). Tailscale's own installer says
   `sudo tailscale up` without `--operator`, but setup needs it to share the server on your tailnet without sudo; if
@@ -473,7 +487,9 @@ either one's is higher (a file without the line counts as 0).
   Proton VPN; on Linux it has to be Proton VPN, the provider Gluetun asks for the port. The config can be skipped: the
   server then streams and takes requests but doesn't download, and running setup again with a config turns downloads on.
   A path to no file, or to a file that isn't a WireGuard config, is asked for again, and a file dragged in from Finder
-  works. Run again, Return keeps the tunnel (on Linux, Gluetun's key) from before. On Linux a media folder with an
+  works. Run again, Return keeps the tunnel (on Linux, Gluetun's key) from before. On a Mac, last, whether TVs on its
+  home network use the server: yes opens the front door's door for them (see [The TV apps](#the-tv-apps)), and run
+  again, Return keeps the answer from before. On Linux a media folder with an
   apostrophe in its path is asked for again, as Docker can't be given one. A media folder in Documents, Desktop
   or Downloads, which macOS asks each service about, gets a word on that before setup makes anything there, and "Use it
   anyway? [Y/n]".
@@ -492,8 +508,11 @@ either one's is higher (a file without the line counts as 0).
     are signed with an identity setup makes on that Mac, so a permission macOS gives them outlasts updates. As each
     service starts, macOS shows a notice and lists it under Login Items in System Settings, as setup says: by the
     service's name, as Seerr and Audiobookshelf run on copies of Node named for them, while the weekly update and the
-    VPN's daemon show as python3. Turn on automatic login, as setup's last lines say, so the server comes back by itself
-    after a power cut; with FileVault on, macOS can't log in by itself.
+    VPN's daemon show as python3. A Mac comes set to sleep, and a server asleep can't be reached, so setup's root step
+    keeps it awake while it's plugged in (`pmset -c sleep 0`; the display still sleeps) and, where the Mac can, has it
+    start up by itself after a power cut (`pmset -a autorestart 1`). Turn on automatic login, as setup's last lines
+    say, so the server comes back by itself after a power cut; with FileVault on, macOS can't log in by itself, which
+    the setup window's last page says.
   - On Linux, each service is a container from `server/compose.yml`, on the host's network at the same addresses as on
     a Mac, which Docker starts again at boot. Pulling the images is tried three times, 15 seconds apart, as a registry
     can refuse a pull for a moment. The helper and the front door run in an image built from `server/Dockerfile`.
@@ -541,8 +560,9 @@ says so; setup writes its own files whole or not at all.
 ### How Prism's setup window runs setup
 
 Set Up writes the answers to `~/media-server/state/setup-answers.json` (mode 600): `media`, the folder's full path,
-`name`, and `vpn`, the path of the app's copy of the WireGuard file, `~/media-server/state/setup-vpn.conf` (mode 600,
-deleted once the tunnel has its own), or null. The app makes `movies`, `shows`, `books` and `downloads` in the folder,
+`name`, `vpn`, the path of the app's copy of the WireGuard file, `~/media-server/state/setup-vpn.conf` (mode 600,
+deleted once the tunnel has its own), or null, and `tvs`, true or false, whether TVs on the home network use the
+server. Without `tvs`, as from a Prism from before it, the front door keeps the door it had. The app makes `movies`, `shows`, `books` and `downloads` in the folder,
 so setup never touches it and macOS asks only about the programs that use it. It copies its own `setup.sh` and `server/`
 to `~/media-server/source`, so an update to the app can't change them mid-run, and starts
 `sh ~/media-server/source/setup.sh --answers <answers file>` as the LaunchAgent `local.media-manager.setup`, loaded
@@ -632,6 +652,31 @@ Signing reads `Signing.xcconfig`: `BUNDLE_ID_PREFIX`, the start of both apps' bu
 change it), and `DEVELOPMENT_TEAM`, the team that signs the iPhone and iPad app. Put your own values in an optional
 `local/Signing.xcconfig`, which is read after it, the last value winning. The Xcode project, `build.sh` and
 `ios/sign.sh` all read them this way. A device build needs `DEVELOPMENT_TEAM`.
+
+### Making a release
+
+`release.sh` makes the Mac app's download: `build/Prism.dmg`, with Prism.app inside signed with your Developer ID, with
+the hardened runtime, and both notarized by Apple and stapled, so a Mac that never saw Xcode opens it with no warning,
+offline too; and `build/Prism.dmg.sha256`, which `install.sh` checks.
+
+```sh
+./release.sh              # build/Prism.dmg, notarized
+./release.sh --publish    # and a GitHub release of this commit, which install.sh then downloads
+./release.sh --test       # a copy for tests/vm.py fresh, not notarized
+```
+
+It needs a paid Apple Developer Program membership's **Developer ID Application** certificate, of the team in
+`DEVELOPMENT_TEAM`, in this Mac's keychain (Xcode › Settings › Accounts › Manage Certificates, or Certificates on
+developer.apple.com with a signing request made on this Mac; only the account holder can make one), and notarytool's
+saved login, made once:
+
+```sh
+xcrun notarytool store-credentials prism-notary --apple-id <your Apple ID> --team-id <your team>
+```
+
+which asks for an app-specific password, made at account.apple.com. A release's version is its commit's date, as
+2026.12.25, and its build number the count of commits up to it; `PRISM_VERSION` names another, as a second release on
+one day needs. `--publish` wants `gh` signed in and the commit on `main`.
 
 ### An iPhone or iPad
 
@@ -856,6 +901,7 @@ tests/vm.py vpn CONFIG         # the native VPN tunnel
 tests/vm.py tailscale          # setup with the real Tailscale, up to its sign-in link
 tests/vm.py app                # setup as Prism's setup window runs it, media in Documents
 MACOS=27 tests/vm.py prism [CONFIG]  # Set Up pressed in the built Prism itself, which needs macOS 27
+MACOS=27 tests/vm.py fresh [CONFIG]  # a new Mac: release.sh's download, install.sh, then setup from Prism
 ```
 
 `setup` and `docker` serve this checkout inside the VM and run setup as a person would, with a stand-in for Tailscale
@@ -869,7 +915,15 @@ without the password dialog, so the root step runs with nobody at the VM; `vm.py
 clone it made. `app` runs the setup window's run on a clean macOS with the media in Documents, so each program has its
 own allow events. `prism` runs the real app, `build/Prism.app`, in a clean macOS 27 VM: the answers file fills its
 questions, its click word presses Set Up, and the run ends at ready with the app asking this Mac's helper for a pairing
-code. `MACOS=26 tests/vm.py setup` runs on macOS 26. CONFIG is a
+code. `fresh` starts from macOS 27 as a new Mac comes, Cirrus Labs' vanilla image, without Apple's command line tools
+or Homebrew, and set to sleep: it serves `build/Prism.dmg` (from `./release.sh`, or `./release.sh --test` for a copy
+that isn't notarized) as a release, checks that Gatekeeper takes the download as a browser saves it when it's
+notarized, that `install.sh` refuses a download that doesn't match its SHA-256 (and a copy that isn't notarized), then
+installs and opens Prism with it. Set Up, with TVs on, installs the command line tools and Homebrew, keeps the Mac
+awake, and ends at ready; then a TV on the VM's network finds it with Bonjour, asks to connect, is allowed and calls
+with its key, and after a restart the server and the TVs' door come back. Tailscale is the stand-in at the Tailscale
+app's own command line, as a Mac with the App Store's Tailscale signed in has it. `MACOS=26 tests/vm.py setup` runs on
+macOS 26. CONFIG is a
 Proton VPN WireGuard config with port forwarding on; it goes into the VM only, on standard input. With it, `vpn`,
 `setup` and `docker` also check that downloads go through the tunnel and nothing leaves outside it. The results, in
 `results/vm-*.json`, name no address, port or key. `tart delete media-manager-vm-base` removes the base VM that `drive`

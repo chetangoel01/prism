@@ -68,6 +68,7 @@ VPN_STATUS = '/Library/Application Support/Media Manager/vpn/status.json'     # 
 # wireguard-go makes it for its socket when the VPN's daemon starts the tunnel, which the daemon does only after setting
 # qBittorrent's saved bind to nowhere. macOS empties /var/run at each boot.
 TUNNEL_STARTED = '/var/run/wireguard'
+TV_PORT = 4173     # The front door's door on the home network, for TVs without Tailscale (frontdoor.py --lan-port).
 PORTS = {'jellyfin': 8096, 'radarr': 7878, 'sonarr': 8989, 'prowlarr': 9696, 'seerr': 5055, 'audiobookshelf': 13378,
          'bazarr': 6767, 'front door': 4171}
 # Each program a LaunchAgent starts that uses the media, as a copy of its own signed with this Mac's identity (copy()):
@@ -289,6 +290,11 @@ def questions():
             break
         say(problem)
         config = None
+    if not LINUX:
+        before = bool(given.get('tvs'))
+        answer = ask('Will TVs on this home network use the server? They connect without Tailscale. '
+                     f'[{"Y/n" if before else "y/N"}]').lower()
+        remember(tvs=before if not answer else answer in ('y', 'yes'))
     event('questions', 'done')
     return media, name, config
 
@@ -338,6 +344,8 @@ def given_answers():
         media, name, config = Path(given['media']), str(given.get('name') or '').strip(), given.get('vpn')
     except (OSError, ValueError, KeyError, TypeError):
         stop(f'Setup couldn’t read its answers in {ANSWERS}. Set it up again from Prism.', 'questions')
+    if isinstance(given.get('tvs'), bool):     # A Prism from before TVs gives none: the front door keeps its own.
+        remember(tvs=given['tvs'])
     if not media.is_absolute():
         stop(f'{media} isn’t a folder’s full path. Choose the folder again.', 'questions')
     name = name or output('scutil', '--get', 'ComputerName')
@@ -598,28 +606,46 @@ def operator():
         return False
 
 
+def sleeps():
+    """Whether this Mac sleeps while plugged in, or could start up by itself after a power cut and doesn't, as a Mac
+    comes: as-root.sh's power part changes both, as a server asleep can't be reached. setup.sh's sleeps() is the same."""
+    ac = found = False
+    capable = 'autorestart' in output('pmset', '-g', 'cap').split()
+    for line in output('pmset', '-g', 'custom').splitlines():
+        if line[:1] not in (' ', '\t'):
+            ac = line.startswith('AC Power')
+        elif ac and line.split()[:1] == ['sleep'] and line.split()[1:2] != ['0']:
+            found = True
+        elif ac and capable and line.split()[:2] == ['autorestart', '0']:
+            found = True
+    return found
+
+
 def as_root(config):
     """In Terminal, everything that needs the password, together, so it's asked once and nothing later waits on it:
     as-root.sh with the parts this Mac needs. Those are Homebrew's tailscaled as a root service, which starts at boot
-    without a login, with this user as its operator, unless Tailscale is signed in or already runs so; and with a
-    config, the VPN's tunnel. From Prism's setup window, setup.sh runs it before setup.py."""
+    without a login, with this user as its operator, unless Tailscale is signed in or already runs so; keeping the Mac
+    awake on power, unless it is; and with a config, the VPN's tunnel. From Prism's setup window, setup.sh runs it
+    before setup.py."""
     signed = signed_in()
     needs_tailscale = not (signed or operator())
-    if not (needs_tailscale or config):
+    needs_power = sleeps()
+    if not (needs_tailscale or needs_power or config):
         event('password', 'skipped')
     if signed:     # As setup.sh does from Prism's setup window, in the order the app lists them.
         event('tailscale', 'skipped', 'Tailscale is already signed in.')
     if not config:
         event('vpn', 'skipped')
-    if not (needs_tailscale or config):
+    if not (needs_tailscale or needs_power or config):
         return
-    sentence = 'Setup needs your Mac’s password once, for ' + ' and '.join(
-        ['Tailscale'] * needs_tailscale + ['the VPN'] * bool(config)) + '.'
+    what = ['Tailscale'] * needs_tailscale + ['keeping this Mac awake'] * needs_power + ['the VPN'] * bool(config)
+    sentence = f'Setup needs your Mac’s password once, for {", ".join(what[:-1]) + " and " if what[1:] else ""}{what[-1]}.'
     say(sentence)
     event('password', 'asking', sentence)
     if subprocess.run(['sudo', '-v']).returncode:
         stop('Setup needs your password to go on. Run it again when you have it.')
-    parts = [pwd.getpwuid(os.getuid()).pw_name, PROGRESS, *['tailscale'] * needs_tailscale,
+    # The VPN's arguments follow its part, so it goes last.
+    parts = [pwd.getpwuid(os.getuid()).pw_name, PROGRESS, *['tailscale'] * needs_tailscale, *['power'] * needs_power,
              *(['vpn', config, STATE, QBITTORRENT, QBITTORRENT_INI] if config else [])]
     with LOG.open('a') as log:
         log.write(f'\n$ sudo sh as-root.sh {" ".join(map(str, parts))}\n')
@@ -1442,7 +1468,12 @@ def install_helper(name):
         (STATE / file).chmod(0o755)
     server = STATE / 'server.json'
     server.write_text(json.dumps({'name': name}))
-    run('/bin/sh', SERVER / 'install-frontdoor.sh', env={**os.environ, 'MEDIA_MANAGER_PYTHON': str(HELPER_PYTHON)})
+    # The door for TVs on the home network, as answered; with no answer, as from a Prism from before TVs, the front door
+    # keeps the one it had.
+    tvs = answers().get('tvs')
+    door = {} if tvs is None else {'MEDIA_MANAGER_TV_PORT': str(TV_PORT) if tvs else ''}
+    run('/bin/sh', SERVER / 'install-frontdoor.sh',
+        env={**os.environ, 'MEDIA_MANAGER_PYTHON': str(HELPER_PYTHON), **door})
     remember(installed={**answers().get('installed', {}), 'front door': True})
 
 
@@ -1503,14 +1534,15 @@ def finish(secret, downloads, name, port=None):
         say(f'- Get a WireGuard config with port forwarding from {"Proton VPN" if LINUX else "your VPN"}, then run setup '
             'again to turn on downloads. Proton VPN’s steps: https://protonvpn.com/support/wireguard-configurations')
     # The services start at login. With FileVault on, macOS can't log in by itself, which checks() said.
-    autologin = not (LINUX or filevault() or output('defaults', 'read', '/Library/Preferences/com.apple.loginwindow',
-                                                     'autoLoginUser'))
+    locked = not LINUX and filevault()
+    autologin = not (LINUX or locked or output('defaults', 'read', '/Library/Preferences/com.apple.loginwindow',
+                                               'autoLoginUser'))
     if autologin:
         say('- Turn on “Automatically log in as” in System Settings, Users & Groups, so the server comes back by itself '
             'after a power cut.')
     event('ready', 'done', 'Your server is set up.', name=name,
           todo=[{'id': 'indexer', 'url': 'http://127.0.0.1:9696'}, *[{'id': 'vpn'}] * (not downloads),
-                *[{'id': 'autologin'}] * autologin, {'id': 'password', 'new': new}])
+                *[{'id': 'autologin'}] * autologin, *[{'id': 'filevault'}] * locked, {'id': 'password', 'new': new}])
     if new:
         remember(**{'password shown': True})
     event('run', 'done')

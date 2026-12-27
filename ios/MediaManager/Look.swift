@@ -319,12 +319,13 @@ struct AddButton: View {
     }
 }
 
-/// An overview or a book's description on the iPhone: four lines, with More for the rest.
+/// An overview or a book's description on the iPhone: four lines (`lines`), with More for the rest.
 struct Overview: View {
     let text: String
+    var lines = 4
 
     var body: some View {
-        FoldedText(text: text, lines: 4, tint: .accentColor).font(.body).frame(maxWidth: .infinity, alignment: .leading)
+        FoldedText(text: text, lines: lines, tint: .accentColor).font(.body).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

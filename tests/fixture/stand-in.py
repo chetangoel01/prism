@@ -23,6 +23,8 @@ MEDIA_MANAGER_FIXTURE_CLEAR=<days> starts with finished downloads cleared that m
 Play waits a second, as the server does, then streams a test pattern or a tone it makes with ffmpeg, the first time, into the temporary folder; where
 playback stops is kept in the state file and read back by the library and the episode list, as is what was marked as
 watched (markWatched) or taken off Continue Watching (leaveWatching). =trouble refuses to play.
+An episode's own page (`episode`) is made up from where it is: in its show's first season with a file it has all the helper
+gives, people made up for it; in a later season, as a show Jellyfin knows little of.
 With MEDIA_MANAGER_FIXTURE_HLS=<port>, a movie or episode's reply also names the test pattern as Jellyfin streams it to a phone ("master"):
 HLS with English and French WebVTT subtitles, made in a folder of the temporary folder's hls/, which tests/phone-screens.py serves on 127.0.0.1:<port>.
 A TV's book is the tone from there too (hls/book/), over HTTP as Audiobookshelf sends a book in one file.
@@ -640,6 +642,46 @@ def episodes(state, tvdb):
     played = max((e['last'] for e in rows if e['last']), default=None)
     return {'episodes': rows, 'next': up and up['id'], 'show': str(tvdb) if show else None, 'last': played,
             'left': is_left(state, f'show:{tvdb}', played)}
+
+
+# Made-up people for an episode's own page.
+DIRECTORS = ['Maren Holt', 'Tobias Rench', 'Ines Calloway']
+WRITERS = ['Priya Odum', 'Jonah Feld', 'Clara Wexley', 'Sam Ortiz']
+GUESTS = [('Della Marsh', 'Inspector Hale'), ('Owen Pike', 'The Courier'), ('Rosa Lind', 'Mrs. Abbott'), ('Theo Grant', 'Young Officer'),
+          ('Nell Ward', 'Herself'), ('Arlo Benn', 'Desk Sergeant')]
+# What happens in an episode, at the length an episode's page shows whole.
+STORY = ('Plans made in secret start to unravel when a letter goes missing, and an ally of many years turns out to have been '
+         'keeping a record of everything said in the room since the first day. With the council due to sit at dawn, the two '
+         'who wrote the letter have one night to find it, and to decide which of their friends they can still trust with the truth. '
+         'Meanwhile a visitor from the coast brings news that changes what everyone thought they knew about the fire.')
+
+
+def episode_about(state, id):
+    """An episode's own page, as the helper's `episode`: in a show's first season with a file, with all Jellyfin and
+    Sonarr can say; in a later one, as a show Jellyfin knows little of (no score, nobody named). The West Wing's first four
+    came as lesser copies, as its season's note says."""
+    show, row = next(((s, e) for s in captured('library')['shows'] for e in episodes(state, s['tvdbId'])['episodes'] if e['id'] == id),
+                     (None, None))
+    if not row:
+        refuse('That is no longer in Jellyfin.')
+    n, first = row['number'], row['season'] == next(s['number'] for s in show['seasons'] if s['number'] and s['owned'])
+    season = next(s for s in show['seasons'] if s['number'] == row['season'])
+    lesser = bool(season.get('note')) and n <= 4
+    return {
+        'id': id, 'season': row['season'], 'number': n, 'title': row['title'], 'overview': STORY if first else row['overview'],
+        'aired': days_ago(state, 900 - 7 * n), 'certification': 'TV-MA' if first else '',
+        'ratings': {'imdb': {'score': round(7.6 + 0.2 * (n % 5), 1), 'votes': 4200 - 150 * n, 'url': 'https://www.imdb.com/title/tt0000001/',
+                             'reviews': 'https://www.imdb.com/title/tt0000001/reviews/'} if first else None,
+                    'rottenTomatoes': None, 'letterboxd': None},
+        'directors': [DIRECTORS[n % len(DIRECTORS)]] if first else [], 'writers': WRITERS[n % 3:n % 3 + 2] if first else [],
+        'guests': [{'name': name, 'character': part} for name, part in GUESTS[n % 2:]] if first else [],
+        'file': {'size': row['size'], 'quality': 'HDTV-720p' if lesser else 'WEBDL-2160p', 'label': '720p' if lesser else '4K',
+                 'video': {'resolution': '1280×720', 'range': '', 'codec': 'H.264'} if lesser else
+                 {'resolution': '3840×2160', 'range': 'Dolby Vision', 'codec': 'HEVC'},
+                 'audio': {'codec': 'Dolby Digital Plus Atmos', 'channels': '5.1', 'languages': ['eng']},
+                 'subtitles': ['eng', 'spa', 'fre'], 'added': days_ago(state, 30 - n),
+                 **({'note': 'Only a 720p copy was available; still looking for a better one'} if lesser else {})},
+    }
 
 
 def tracks(what, id, show=None):
@@ -1378,6 +1420,9 @@ def answer(state, action, fields):
     elif action == 'episodes':
         time.sleep(0.4)
         return episodes(state, fields['tvdb'])
+    elif action == 'episode':
+        time.sleep(0.3)
+        return episode_about(state, fields['id'])
     elif action == 'play':
         time.sleep(PLAY_SLOW)
         reply = play(state, fields['what'], fields['id'], fields['fromStart'], fields['audio'])

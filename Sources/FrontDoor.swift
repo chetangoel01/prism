@@ -111,7 +111,7 @@ nonisolated extension Helper {
     /// What a page on show asks for. The server going away meanwhile, the page waits under the offline screen and fills in
     /// once it is back. Any other call fails then: the stores ask again by themselves, and Settings says why.
     private static let forPages: Set<String> = [
-        "about", "movieLogo", "browse", "genres", "chart", "explore", "person", "search", "title", "copies", "bookAbout", "books",
+        "about", "episode", "movieLogo", "browse", "genres", "chart", "explore", "person", "search", "title", "copies", "bookAbout", "books",
         "bookBrowse", "bookChart", "bookDetails", "bookGenre", "bookFind", "bookReleases", "bookReviews", "goodreadsReviews",
         "bookSearch", "downloadInfo", "files",
     ]

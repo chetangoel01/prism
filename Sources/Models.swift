@@ -775,6 +775,72 @@ nonisolated struct TitleAbout: Codable {
     var trailerURL: URL? { trailer.flatMap { OutsideLink.url("https://www.youtube.com/watch?v=\($0)") } }
 }
 
+/// The helper's `episode` reply: what one episode's own page shows beyond its show's list (`episodes`). All of what
+/// happens in it, when it first aired, its US rating, IMDb's score, who directed and wrote it, its guest stars, and its
+/// file as the library has it.
+nonisolated struct EpisodeAbout: Codable {
+    struct Guest: Codable, Hashable {
+        /// `character` is empty when Jellyfin doesn't say.
+        let name, character: String
+    }
+    /// As a movie's in the library.
+    struct File: Codable, Hashable {
+        let size: Int
+        /// Sonarr's, "WEBDL-2160p", and what to call it, "4K".
+        let quality, label: String
+        /// Empty when Sonarr has not read the file's details.
+        let video: Library.Movie.Video?
+        let audio: Library.Movie.Audio?
+        let subtitles: [String]
+        let added: Double?
+        /// Why it came as a lesser copy (LesserNote), as a movie's `note`.
+        var note: String?
+
+        /// "4K Dolby Vision", "4K HDR", "4K", or nothing.
+        var qualityNote: String { pictureQuality(label: label, range: video?.range ?? "") }
+    }
+    let id, title, overview, certification: String
+    let season, number: Int
+    /// When it first aired, in seconds. Nil when neither Jellyfin nor Sonarr knows.
+    let aired: Double?
+    let ratings: TitleAbout.Ratings
+    let directors, writers: [String]
+    let guests: [Guest]
+    /// Nil when Sonarr has no file for it, or didn't answer.
+    let file: File?
+
+    /// "Directed by", "Written by", "Guest Stars", "Quality" and the rest, for the page's Information. A row with nothing
+    /// to say is empty.
+    @MainActor var information: [(String, String)] {
+        let joined = { (parts: [String]) in parts.filter { !$0.isEmpty }.joined(separator: " · ") }
+        // "4K Blu-ray" from Sonarr's "Bluray-2160p", as a movie's page says it.
+        let source = file?.quality.split(separator: "-").first.map(String.init) ?? ""
+        let name = ["Bluray": "Blu-ray", "WEBDL": "Web", "WEBRip": "Web", "HDTV": "TV", "Remux": "Remux", "DVD": "DVD"][source] ?? ""
+        return [
+            (directors.count == 1 ? "Director" : "Directors", directors.joined(separator: ", ")),
+            (writers.count == 1 ? "Writer" : "Writers", writers.joined(separator: ", ")),
+            ("Guest Stars", guests.map(\.name).joined(separator: ", ")),
+            ("Quality", joined([file?.label ?? "", name])),
+            ("Video", file?.video.map { joined([$0.resolution, $0.range, $0.codec]) } ?? ""),
+            ("Audio", file?.audio.map { joined([$0.codec, $0.channels]) } ?? ""),
+            ((file?.audio?.languages.count ?? 0) == 1 ? "Language" : "Languages", languageNames(file?.audio?.languages ?? [])),
+            ("Subtitles", subtitleNames(file?.subtitles ?? [])),
+            ("Size", (file?.size ?? 0) > 0 ? fileSize(file?.size ?? 0) : ""),
+            ("Added", file?.added.map { Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .omitted) } ?? ""),
+        ]
+    }
+
+    /// "Aired Mar 4, 2024".
+    var airedWords: String {
+        aired.map { "Aired " + Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .omitted) } ?? ""
+    }
+}
+
+/// "Season 2, Episode 5", "Special 3".
+nonisolated func episodeName(season: Int, number: Int) -> String {
+    season == 0 ? "Special \(number)" : "Season \(season), Episode \(number)"
+}
+
 /// The helper's `ratings` in `bookAbout`: Hardcover's score for the book, when it has the book, Goodreads' once
 /// the server has read its page (with how many of its reviews the server keeps), and where Goodreads and The StoryGraph
 /// have it.
@@ -840,6 +906,13 @@ extension TitleAbout {
         let on = Preferences.shared.values.ratings
         return Ratings(imdb: on["imdb"] == false ? nil : ratings.imdb, rottenTomatoes: on["rottenTomatoes"] == false ? nil : ratings.rottenTomatoes,
                        letterboxd: on["letterboxd"] == false ? nil : ratings.letterboxd)
+    }
+}
+
+extension EpisodeAbout {
+    /// IMDb's score for the episode, unless the person hides IMDb's (Settings' Discover, on every device).
+    var shownRatings: TitleAbout.Ratings {
+        TitleAbout.Ratings(imdb: Preferences.shared.values.ratings["imdb"] == false ? nil : ratings.imdb, rottenTomatoes: nil, letterboxd: nil)
     }
 }
 

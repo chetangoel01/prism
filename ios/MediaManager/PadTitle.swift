@@ -111,6 +111,8 @@ struct PadShow: View {
     @State private var deleting: Deletable?
     @State private var choosing: CopyChoice?
     @State private var requests = RequestStore.shared
+    /// tests/phone-screens.py's "episode:N": the page it opens.
+    @State private var previewed: EpisodeRoute?
     @Environment(\.requestTitle) private var requestTitle
 
     private var current: Library.Show { store.library?.shows?.first { $0.tvdbId == show.tvdbId } ?? show }
@@ -188,7 +190,18 @@ struct PadShow: View {
                 CopiesSheet(type: "tv", tmdb: tmdb, name: show.title, season: choice.season).presentationSizing(.page)
             }
         }
-        .task(id: Reach.shared.isOnline) { await store.loadEpisodes(show) }     // Again once the server is back.
+        .task(id: Reach.shared.isOnline) {     // Again once the server is back.
+            await store.loadEpisodes(show)
+            // tests/phone-screens.py: "episode:2" opens the season's second episode's page, as a tap on its words does.
+            if previewed == nil, let n = Preview.number("episode"), let season {
+                let shown = episodes.filter { $0.season == season }
+                if shown.indices.contains(n - 1) {
+                    try? await Task.sleep(for: .seconds(1))
+                    previewed = EpisodeRoute(show: current, episode: shown[n - 1], language: language)
+                }
+            }
+        }
+        .navigationDestination(item: $previewed) { PadEpisode(route: $0) }
         .task { await requests.load(unlessReadIn: 30) }
         .task(id: show.tmdbId) { if let id = show.tmdbId { await abouts.load("tv", id) } }
     }
@@ -279,7 +292,8 @@ struct PadShow: View {
 }
 
 /// An episode in its season's row: its still with how far the person got across the foot, then which one it is and what
-/// is left, its name and what happens. A tap plays it; holding it offers the rest.
+/// is left, its name and what happens. A tap on the still plays it, on its words opens its own page; holding it offers
+/// the rest.
 private struct PadEpisodeCard: View {
     let episode: Episodes.Episode
     let show: Library.Show
@@ -289,8 +303,8 @@ private struct PadEpisodeCard: View {
     private var resumeAt: Double? { resumePoint(Viewing(position: episode.position, played: episode.played)) }
 
     var body: some View {
-        Button { play(fromStart: false) } label: {
-            VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { play(fromStart: false) } label: {
                 Artwork(id: episode.still ?? show.backdrop.map { "wide:" + $0 } ?? show.picture, title: "", symbol: "tv",
                         aspect: 16.0 / 9, radius: 12)
                     .overlay(alignment: .bottom) {
@@ -299,33 +313,44 @@ private struct PadEpisodeCard: View {
                         }
                     }
                     .overlay(alignment: .topTrailing) { if episode.played { WatchedTick().padding(8) } }
-                HStack(spacing: 5) {
-                    Facts(["\(episode.season == 0 ? "Special" : "Episode") \(episode.number)",
-                           resumeAt.map { timeLeft(Double(episode.runtime) - $0) } ?? runtime(episode.runtime / 60)])
-                        .monospacedDigit()
-                    if Downloaded.shared.title(for: playable) != nil {
-                        Image(systemName: "arrow.down").accessibilityLabel("On This iPad")
-                    }
-                    if let coming = Downloaded.shared.comingWords(for: playable) {
-                        Image(systemName: "arrow.down.circle").accessibilityLabel("To this iPad")
-                        Text(coming).monospacedDigit()
-                    }
-                }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .padding(.top, 10)
-                Text(episode.title).font(.headline).lineLimit(1).padding(.top, 2)
-                if let overview = episode.overview, !overview.isEmpty {
-                    Text(overview).font(.footnote).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).padding(.top, 3)
-                }
+                    .overlay { if !Player.shared.isWaiting(for: playable) { PlayMark(size: 44) } }
+                    .contentShape(.rect)
             }
-            .frame(width: PadLook.wide, alignment: .leading)
-            .contentShape(.rect)
+            .waitsToPlay(over: playable)
+            .buttonStyle(Pressable())
+            .accessibilityLabel("Play \(episode.season == 0 ? "Special" : "Episode") \(episode.number)")
+            .accessibilityHint("Plays this episode")
+            NavigationLink(value: EpisodeRoute(show: show, episode: episode, language: language)) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 5) {
+                        Facts(["\(episode.season == 0 ? "Special" : "Episode") \(episode.number)",
+                               resumeAt.map { timeLeft(Double(episode.runtime) - $0) } ?? runtime(episode.runtime / 60)])
+                            .monospacedDigit()
+                        if Downloaded.shared.title(for: playable) != nil {
+                            Image(systemName: "arrow.down").accessibilityLabel("On This iPad")
+                        }
+                        if let coming = Downloaded.shared.comingWords(for: playable) {
+                            Image(systemName: "arrow.down.circle").accessibilityLabel("To this iPad")
+                            Text(coming).monospacedDigit()
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 10)
+                    Text(episode.title).font(.headline).foregroundStyle(.primary).lineLimit(1).padding(.top, 2)
+                    if let overview = episode.overview, !overview.isEmpty {
+                        Text(overview).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                            .lineLimit(2, reservesSpace: true).padding(.top, 3)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Shows what happens in it, and more")
         }
-        .waitsToPlay(over: playable)
-        .buttonStyle(Pressable())
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Plays")
+        .frame(width: PadLook.wide, alignment: .leading)
         .contextMenu {
             Button("Play", systemImage: "play.fill") { play(fromStart: false) }
             if resumeAt != nil { Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(fromStart: true) } }
@@ -338,6 +363,78 @@ private struct PadEpisodeCard: View {
     }
 
     private func play(fromStart: Bool) {
+        Task { await Player.shared.play(playable, fromStart: fromStart) }
+    }
+}
+
+/// One episode's own page on the iPad, as a title's: its still under the bars, the show's name over the episode's,
+/// which one it is, when it aired, how long it is and its file's quality, IMDb's score, all of what happens in it,
+/// and Play; then who made it and its file in Information.
+struct PadEpisode: View {
+    let route: EpisodeRoute
+    @Environment(Store.self) private var store
+    @State private var abouts = EpisodeAbouts.shared
+
+    /// As the latest reads have them, so where the person got to moves after playing.
+    private var show: Library.Show { store.library?.shows?.first { $0.tvdbId == route.show.tvdbId } ?? route.show }
+    private var episode: Episodes.Episode {
+        store.episodes[route.show.tvdbId]?.episodes.first { $0.id == route.episode.id } ?? route.episode
+    }
+
+    var body: some View {
+        let show = self.show, episode = self.episode
+        let about = abouts[episode.id]
+        let playable = Playable.episode(episode.id, picture: show.picture)
+        let resumeAt = resumePoint(Viewing(position: episode.position, played: episode.played))
+        let overview = about?.overview.isEmpty == false ? about?.overview ?? "" : episode.overview ?? ""
+        PadHeroPage(below: 210) { height in
+            PadHero(backdrop: episode.still ?? show.backdrop, height: height) {
+                Text(show.title).font(.headline).foregroundStyle(.white.opacity(0.75)).readableOnPicture()
+                Text(about?.title.isEmpty == false ? about?.title ?? episode.title : episode.title)
+                    .font(.largeTitle.bold()).foregroundStyle(.white)
+                    .lineLimit(2).minimumScaleFactor(0.7)
+                    .frame(maxWidth: 640, alignment: .leading)
+                    .readableOnPicture()
+                    .padding(.top, 4)
+                    .accessibilityAddTraits(.isHeader)
+                PadFacts(parts: [episodeName(season: episode.season, number: episode.number), about?.airedWords ?? "",
+                                 runtime(episode.runtime / 60), about?.certification ?? "", about?.file?.qualityNote ?? "",
+                                 Downloaded.shared.title(for: playable) != nil ? "On This iPad" : ""])
+                if let note = about?.file?.note { LesserNote(text: note, onPicture: true).padding(.top, 8) }
+                if let ratings = about?.shownRatings, ratings.hasScores {
+                    PlainRatings(ratings: ratings, font: .subheadline.weight(.semibold)).padding(.top, 12)
+                }
+                if !overview.isEmpty { PadOverview(text: overview, lines: 6).padding(.top, 14) }
+                HStack(spacing: 12) {
+                    Button { play(playable, fromStart: false) } label: {
+                        PadPlayLabel(title: resumeAt == nil ? "Play" : "Resume",
+                                     left: resumeAt.map { timeLeft(Double(episode.runtime) - $0) } ?? "")
+                            .waitsToPlay(playable)
+                    }
+                    .buttonStyle(PadPrimaryButton())
+                    .disabled(Player.shared.isBusy(besides: playable))
+                    PadComingButton(playable: playable)
+                    PadMoreButton {
+                        if resumeAt != nil {
+                            Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(playable, fromStart: true) }
+                        }
+                        Divider()
+                        WatchedItems(playable: playable, viewing: Viewing(position: episode.position, played: episode.played))
+                        DownloadItems(playable: playable, title: episode.title, subtitle: "\(show.title) · S\(episode.season) E\(episode.number)",
+                                      language: route.language, choices: episode.choices)
+                    }
+                }
+                .animation(Motion.layout, value: Downloaded.shared.wanted(playable) != nil)
+                .padding(.top, 26)
+            }
+            PadInformation(rows: about?.information ?? [])
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .serverItem()
+        .task(id: episode.id) { await abouts.load(episode.id) }
+    }
+
+    private func play(_ playable: Playable, fromStart: Bool) {
         Task { await Player.shared.play(playable, fromStart: fromStart) }
     }
 }
@@ -359,12 +456,13 @@ struct PadFacts: View {
     }
 }
 
-/// The overview in three lines, with More for the rest.
+/// The overview in three lines (`lines`), with More for the rest.
 struct PadOverview: View {
     let text: String
+    var lines = 3
 
     var body: some View {
-        FoldedText(text: text, lines: 3)
+        FoldedText(text: text, lines: lines)
             .font(.body)
             .foregroundStyle(.white.opacity(0.92))
             .readableOnPicture()

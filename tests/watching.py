@@ -25,6 +25,8 @@ What is checked:
   in its folder that may be another title, one whose year doesn't fit, one they were told never to add, one that was
   removed from them since, or one that is just being deleted. One that goes wrong, or that is cut off, doesn't stop the
   others, and is tried again a day later.
+- An episode's own page: what happens in it, when it first aired, its US rating, IMDb's score, who directed and wrote it,
+  its guest stars, and its file as Sonarr has it. Without Sonarr, the rest; and only an episode.
 - No path, file name or key in any reply; and what the app may send.
 """
 import contextlib
@@ -37,6 +39,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -94,6 +97,8 @@ class Services:
     noted = None          # taken-on.json as it was when a title was last added.
     apart = True          # Whether nothing could be deleted in the apps while one was.
     own_show = True       # Whether Sonarr has a show of its own.
+    about = {}            # Episode number: what else Jellyfin has of it (its own page's fields).
+    fileless = set()      # The episode numbers Sonarr has no file for.
 
     @classmethod
     def movies(cls):
@@ -206,7 +211,17 @@ class Services:
     @classmethod
     def show_episodes(cls):
         return [{'Id': item_id(900 + n), 'Name': f'Part {n}', 'ParentIndexNumber': 1, 'IndexNumber': n, 'RunTimeTicks': 1800 * TICKS,
-                 'UserData': cls.watched.get(item_id(900 + n), {}), 'MediaSources': []} for n in range(1, cls.episodes + 1)]
+                 'UserData': cls.watched.get(item_id(900 + n), {}), 'MediaSources': [], **cls.about.get(n, {})}
+                for n in range(1, cls.episodes + 1)]
+
+    @classmethod
+    def episode_file(cls, n):
+        """Sonarr's file for an episode, with its path, which no reply may carry."""
+        return {'id': 400 + n, 'seriesId': 7, 'seasonNumber': 1, 'size': 1_500_000_000, 'path': f'/data/media/tv/A Show/Season 1/Part {n}.mkv',
+                'relativePath': f'Season 1/Part {n}.mkv', 'dateAdded': '2026-11-02T10:00:00Z',
+                'quality': {'quality': {'name': 'WEBDL-2160p', 'resolution': 2160}},
+                'mediaInfo': {'videoCodec': 'x265', 'videoDynamicRangeType': 'DV HDR10', 'resolution': '3840x2160', 'audioCodec': 'EAC3 Atmos',
+                              'audioChannels': 5.1, 'audioLanguages': 'eng/spa', 'subtitles': 'eng/fre'}}
 
 
 class Answer(http.server.BaseHTTPRequestHandler):
@@ -256,8 +271,11 @@ class Answer(http.server.BaseHTTPRequestHandler):
                      'statistics': {'episodeFileCount': Services.episodes, 'sizeOnDisk': Services.episodes * 1000}}
                     ][:Services.own_show] + Services.taken('sonarr')
         if asked == 'api/v3/episode':
-            return [{'seasonNumber': 1, 'episodeNumber': n, 'hasFile': True, 'airDateUtc': '1950-01-01T00:00:00Z'}
-                    for n in range(1, Services.episodes + 1)]
+            return [{'id': 300 + n, 'seasonNumber': 1, 'episodeNumber': n, 'hasFile': n not in Services.fileless, 'airDateUtc': '2001-03-04T02:00:00Z',
+                     **({} if n in Services.fileless else {'episodeFileId': 400 + n})} for n in range(1, Services.episodes + 1)]
+        if asked.startswith('api/v3/episodefile/'):
+            n = int(asked.rsplit('/', 1)[1]) - 400
+            return Services.episode_file(n) if 1 <= n <= Services.episodes and n not in Services.fileless else None
         return Services.shared('sonarr', self.command, asked, query, self.body)
 
     def jellyfin(self, asked, query):
@@ -597,6 +615,50 @@ def run(h):
     check('anything else is refused, and changes nothing', all(refusal('markWatched', **fields) for fields in wrong) and len(S.marks) == count)
     wrong = [dict(what='book', id=1), dict(what='movie', id=0), dict(what='show', id='77'), dict(what='movie', id=1, extra=1)]
     check('taking off the row too', all(refusal('leaveWatching', **fields) for fields in wrong))
+
+    # An episode's own page.
+    S.episodes, S.down = 4, set()
+    S.about = {2: {'Overview': 'A long day. ' * 80, 'PremiereDate': '2024-05-06T00:00:00.0000000Z', 'OfficialRating': 'TV-14',
+                   'ProviderIds': {'Imdb': 'tt1234567', 'Tvdb': '555'},
+                   'People': [{'Name': 'Ana Director', 'Type': 'Director'}, {'Name': 'Ben Writer', 'Type': 'Writer'},
+                              {'Name': 'Cleo Writer', 'Type': 'Writer'}, {'Name': 'Ben Writer', 'Type': 'Writer'},
+                              {'Name': 'Dev Guest', 'Role': 'The Visitor', 'Type': 'GuestStar'}, {'Name': 'Eli Guest', 'Type': 'GuestStar'},
+                              {'Name': 'Fay Regular', 'Role': 'Herself', 'Type': 'Actor'}, {'Name': ' ', 'Type': 'Director'}]},
+               3: {'ProviderIds': {'Imdb': 'nm999'}}}
+    with contextlib.closing(sqlite3.connect(h.IMDB_RATINGS)) as db:     # IMDb's file, as fetched today.
+        db.execute('create table ratings (id integer primary key, rating real not null, votes integer not null)')
+        db.execute('insert into ratings values (1234567, 8.4, 2100)')
+        db.commit()
+    about = ask('episode', id=item_id(902))
+    check('an episode’s page: all of what happens in it, when it first aired and its US rating',
+          about['overview'] == ('A long day. ' * 80).strip() and about['aired'] == datetime.datetime(2024, 5, 6, tzinfo=datetime.timezone.utc).timestamp()
+          and about['certification'] == 'TV-14' and (about['season'], about['number'], about['title']) == (1, 2, 'Part 2'), str(about)[:300])
+    check('IMDb’s score for the episode, with its page', about['ratings'] == {'imdb': {'score': 8.4, 'votes': 2100,
+          'url': 'https://www.imdb.com/title/tt1234567/', 'reviews': 'https://www.imdb.com/title/tt1234567/reviews/'}, 'rottenTomatoes': None,
+          'letterboxd': None}, str(about['ratings']))
+    check('who directed and wrote it, once each, and its guest stars with their parts, not the show’s own cast',
+          about['directors'] == ['Ana Director'] and about['writers'] == ['Ben Writer', 'Cleo Writer']
+          and about['guests'] == [{'name': 'Dev Guest', 'character': 'The Visitor'}, {'name': 'Eli Guest', 'character': ''}], str(about)[-400:])
+    check('its file as Sonarr has it, as a film’s', about['file'] == {'size': 1_500_000_000, 'quality': 'WEBDL-2160p', 'label': '4K',
+          'video': {'resolution': '3840×2160', 'range': 'Dolby Vision', 'codec': 'HEVC'},
+          'audio': {'codec': 'Dolby Digital Plus Atmos', 'channels': '5.1', 'languages': ['eng', 'spa']}, 'subtitles': ['eng', 'fre'],
+          'added': datetime.datetime(2026, 11, 2, 10, tzinfo=datetime.timezone.utc).timestamp()}, str(about['file']))
+    about = ask('episode', id=item_id(903))
+    check('one Jellyfin knows less of: Sonarr’s date, no score, nobody named', about['aired'] == datetime.datetime(2001, 3, 4, 2,
+          tzinfo=datetime.timezone.utc).timestamp() and about['ratings']['imdb'] is None and about['directors'] == about['writers'] == about['guests'] == []
+          and about['overview'] == '' and about['certification'] == '', str(about))
+    S.fileless = {3}
+    check('one Sonarr has no file for: no file', ask('episode', id=item_id(903))['file'] is None)
+    S.down, S.fileless = {'sonarr'}, set()
+    about = ask('episode', id=item_id(902))
+    check('Sonarr not answering: the rest of the page still comes', about['file'] is None and about['directors'] == ['Ana Director']
+          and about['aired'] is not None, str(about)[:200])
+    S.down = set()
+    check('an episode that’s gone says so', refusal('episode', id='f' * 32) == 'That is no longer in Jellyfin.')
+    check('a film isn’t an episode', refusal('episode', id=item_id(1)) == 'That is no longer in Jellyfin.')
+    wrong = [dict(id=902), dict(id='../Items'), dict(id='F' * 32), dict(id=item_id(902), extra=1), dict()]
+    check('anything else is refused', all(refusal('episode', **fields) for fields in wrong))
+    S.about = {}
 
     everything = '\n'.join(replies)
     check('no path, file name or key in any reply', not any(word in everything for word in ('/data', '/Users', '.mkv', KEY)))

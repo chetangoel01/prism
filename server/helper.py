@@ -42,7 +42,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 10     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 11     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -1602,19 +1602,15 @@ def languages(codes):
     return list(dict.fromkeys(c for c in str(codes or '').split('/') if re.fullmatch('[a-z]{3}', c)))[:30]
 
 
-def library_movie(movie, settled=None, looking=True):
-    """`note`, only for a movie that came as a lesser copy: why (lesser_note()). `settled` is selector_settled()'s, and
-    `looking` selector_looks()'s."""
-    file = movie.get('movieFile') or {}
-    note = lesser_note((settled or {}).get(f"movie:{movie['id']}"), file.get('id'), looking)
+def file_facts(file):
+    """A Radarr movie file's or a Sonarr episode file's size, quality ('Bluray-2160p', and '4K' to say), picture, sound and
+    subtitle languages, as a title's page shows them. Its mediaInfo is the same in both."""
     quality, info = (file.get('quality') or {}).get('quality') or {}, file.get('mediaInfo') or {}
     resolution = quality.get('resolution') or 0
     kind = str(info.get('videoDynamicRangeType') or info.get('videoDynamicRange') or '')
     codec = str(info.get('audioCodec') or '')
     channels = info.get('audioChannels') or 0
     return {
-        'id': movie['id'], 'tmdbId': movie.get('tmdbId') or 0, 'title': safe(movie.get('title') or 'Movie')[:200],
-        'year': movie.get('year') or 0, 'picture': poster(movie), 'backdrop': poster(movie, 'fanart'),
         'size': file.get('size') or 0,
         'quality': safe(quality.get('name') or ''),
         'label': {2160: '4K', 1080: '1080p', 720: '720p'}.get(resolution, 'SD' if resolution else ''),
@@ -1627,6 +1623,18 @@ def library_movie(movie, settled=None, looking=True):
                   'channels': {1: 'Mono', 2: 'Stereo'}.get(channels, f'{channels:g}' if channels else ''),
                   'languages': languages(info.get('audioLanguages'))} if info else None,
         'subtitles': languages(info.get('subtitles')),
+    }
+
+
+def library_movie(movie, settled=None, looking=True):
+    """`note`, only for a movie that came as a lesser copy: why (lesser_note()). `settled` is selector_settled()'s, and
+    `looking` selector_looks()'s."""
+    file = movie.get('movieFile') or {}
+    note = lesser_note((settled or {}).get(f"movie:{movie['id']}"), file.get('id'), looking)
+    return {
+        'id': movie['id'], 'tmdbId': movie.get('tmdbId') or 0, 'title': safe(movie.get('title') or 'Movie')[:200],
+        'year': movie.get('year') or 0, 'picture': poster(movie), 'backdrop': poster(movie, 'fanart'),
+        **file_facts(file),
         'runtime': movie.get('runtime') or 0, 'certification': safe(movie.get('certification') or '')[:10],
         'genres': [safe(g) for g in movie.get('genres') or []][:6],
         'overview': safe(movie.get('overview') or '')[:1000], **({'note': note} if note else {})}
@@ -2833,6 +2841,54 @@ def episodes(tvdb):
     return {'episodes': rows, 'next': up and up['id'], 'show': show['Id'] if AN_ID.fullmatch(show.get('Id') or '') else None,
             'last': played, 'left': is_left(times(LEFT_WATCHING), f'show:{tvdb}', played)}
 
+
+
+def episode_about(id):
+    """What one episode's own page shows beyond the show's list (episodes()): all of what happens in it, when it first
+    aired, its US rating, IMDb's score with its page, who directed and wrote it and who guest stars, and its file as
+    Sonarr has it, as a movie's page shows a movie's (file_facts()), with why it is a lesser copy where it is. Jellyfin's
+    part is the episode; Sonarr's, a part that doesn't answer, is left out."""
+    key = jellyfin_key()
+    user = jellyfin_user(key)
+    try:
+        item = jellyfin(f'/Items/{id}?userId={user}', token=key)
+    except urllib.error.HTTPError as error:
+        if error.code in (400, 404):
+            raise Refused('That is no longer in Jellyfin.') from None
+        raise
+    if item.get('Type') != 'Episode':
+        raise Refused('That is no longer in Jellyfin.')
+    season, number = item.get('ParentIndexNumber') or 0, item.get('IndexNumber') or 0
+    people = [p for p in item.get('People') or [] if isinstance(p, dict) and isinstance(p.get('Name'), str) and p['Name'].strip()]
+
+    def named(kind, most):
+        return list(dict.fromkeys(safe(p['Name'].strip())[:100] for p in people if p.get('Type') == kind))[:most]
+    imdb = str((item.get('ProviderIds') or {}).get('Imdb') or '')
+    imdb = imdb if re.fullmatch(r'tt\d{1,10}', imdb) else None
+    score = imdb and imdb_rating(imdb)
+    about = {
+        'id': id, 'season': season, 'number': number, 'title': safe(item.get('Name') or '')[:200],
+        'overview': safe(item.get('Overview') or '')[:3000],
+        'aired': epoch(item.get('PremiereDate')), 'certification': safe(str(item.get('OfficialRating') or ''))[:10],
+        'ratings': {'imdb': imdb and {**(score or {'score': None, 'votes': None}), 'url': f'https://www.imdb.com/title/{imdb}/',
+                                      'reviews': f'https://www.imdb.com/title/{imdb}/reviews/'},
+                    'rottenTomatoes': None, 'letterboxd': None},
+        'directors': named('Director', 4), 'writers': named('Writer', 6),
+        'guests': list({safe(p['Name'].strip())[:100]: {'name': safe(p['Name'].strip())[:100], 'character': safe(str(p.get('Role') or '').strip())[:100]}
+                        for p in people if p.get('Type') == 'GuestStar'}.values())[:12],
+        'file': None,
+    }
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, IndexError, StopIteration):
+        show = jellyfin(f"/Items/{item['SeriesId']}?userId={user}", token=key)
+        series = arr('sonarr', f"series?tvdbId={int(show['ProviderIds']['Tvdb'])}")[0]
+        found = next(e for e in arr('sonarr', f"episode?seriesId={int(series['id'])}")
+                     if e.get('seasonNumber') == season and e.get('episodeNumber') == number)
+        about['aired'] = about['aired'] or epoch(found.get('airDateUtc'))
+        if found.get('hasFile') and found.get('episodeFileId'):
+            file = arr('sonarr', f"episodefile/{int(found['episodeFileId'])}")
+            note = lesser_note(selector_settled().get(f"tv:{found.get('id')}"), file.get('id'), selector_looks())
+            about['file'] = {**file_facts(file), 'added': epoch(file.get('dateAdded')), **({'note': note} if note else {})}
+    return about
 
 STILLS = STATE / 'stills.json'
 
@@ -9560,6 +9616,7 @@ ACTIONS = {
     'restart': (restart, {'service': one_of('radarr', 'sonarr', 'prowlarr', 'byparr', 'seerr', 'shelfmark', 'audiobookshelf')}),
     'library': (library, {}),
     'episodes': (episodes, {'tvdb': whole(1, 2**31)}),
+    'episode': (episode_about, {'id': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None}),
     'markWatched': (mark_watched, {'what': one_of('movie', 'episode'), 'id': a_playable, 'watched': lambda v: type(v) is bool}),
     'leaveWatching': (leave_watching, {'what': one_of('movie', 'show'), 'id': whole(1, 2**31)}),
     'movieLogo': (movie_logo, {'tmdb': whole(1, 2**31)}),

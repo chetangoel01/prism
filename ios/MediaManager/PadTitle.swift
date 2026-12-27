@@ -192,7 +192,7 @@ struct PadShow: View {
         }
         .task(id: Reach.shared.isOnline) {     // Again once the server is back.
             await store.loadEpisodes(show)
-            // tests/phone-screens.py: "episode:2" opens the season's second episode's page, as a tap on its words does.
+            // tests/phone-screens.py: "episode:2" opens the season's second episode's page, as its Show Details does.
             if previewed == nil, let n = Preview.number("episode"), let season {
                 let shown = episodes.filter { $0.season == season }
                 if shown.indices.contains(n - 1) {
@@ -246,7 +246,9 @@ struct PadShow: View {
             }
             Shelf(spacing: 18, margin: PadLook.page) {
                 ForEach(list) { episode in
-                    PadEpisodeCard(episode: episode, show: current, language: language)
+                    PadEpisodeCard(episode: episode, show: current, language: language) {
+                        previewed = EpisodeRoute(show: current, episode: episode, language: language)
+                    }
                 }
             }
             .opens(along: CGFloat(before) * (PadLook.wide + 18))
@@ -292,19 +294,21 @@ struct PadShow: View {
 }
 
 /// An episode in its season's row: its still with how far the person got across the foot, then which one it is and what
-/// is left, its name and what happens. A tap on the still plays it, on its words opens its own page; holding it offers
-/// the rest.
+/// is left, and its name. A tap plays it, as it always has; holding it offers the rest, Show Details among it, which is
+/// the only way its own page opens.
 private struct PadEpisodeCard: View {
     let episode: Episodes.Episode
     let show: Library.Show
     let language: String
+    /// Opens its own page.
+    let details: () -> Void
 
     private var playable: Playable { .episode(episode.id, picture: show.picture) }
     private var resumeAt: Double? { resumePoint(Viewing(position: episode.position, played: episode.played)) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button { play(fromStart: false) } label: {
+        Button { play(fromStart: false) } label: {
+            VStack(alignment: .leading, spacing: 0) {
                 Artwork(id: episode.still ?? show.backdrop.map { "wide:" + $0 } ?? show.picture, title: "", symbol: "tv",
                         aspect: 16.0 / 9, radius: 12)
                     .overlay(alignment: .bottom) {
@@ -313,47 +317,35 @@ private struct PadEpisodeCard: View {
                         }
                     }
                     .overlay(alignment: .topTrailing) { if episode.played { WatchedTick().padding(8) } }
-                    .overlay { if !Player.shared.isWaiting(for: playable) { PlayMark(size: 44) } }
-                    .contentShape(.rect)
-            }
-            .waitsToPlay(over: playable)
-            .buttonStyle(Pressable())
-            .accessibilityLabel("Play \(episode.season == 0 ? "Special" : "Episode") \(episode.number)")
-            .accessibilityHint("Plays this episode")
-            NavigationLink(value: EpisodeRoute(show: show, episode: episode, language: language)) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 5) {
-                        Facts(["\(episode.season == 0 ? "Special" : "Episode") \(episode.number)",
-                               resumeAt.map { timeLeft(Double(episode.runtime) - $0) } ?? runtime(episode.runtime / 60)])
-                            .monospacedDigit()
-                        if Downloaded.shared.title(for: playable) != nil {
-                            Image(systemName: "arrow.down").accessibilityLabel("On This iPad")
-                        }
-                        if let coming = Downloaded.shared.comingWords(for: playable) {
-                            Image(systemName: "arrow.down.circle").accessibilityLabel("To this iPad")
-                            Text(coming).monospacedDigit()
-                        }
+                HStack(spacing: 5) {
+                    Facts(["\(episode.season == 0 ? "Special" : "Episode") \(episode.number)",
+                           resumeAt.map { timeLeft(Double(episode.runtime) - $0) } ?? runtime(episode.runtime / 60)])
+                        .monospacedDigit()
+                    if Downloaded.shared.title(for: playable) != nil {
+                        Image(systemName: "arrow.down").accessibilityLabel("On This iPad")
                     }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 10)
-                    Text(episode.title).font(.headline).foregroundStyle(.primary).lineLimit(1).padding(.top, 2)
-                    if let overview = episode.overview, !overview.isEmpty {
-                        Text(overview).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
-                            .lineLimit(2, reservesSpace: true).padding(.top, 3)
+                    if let coming = Downloaded.shared.comingWords(for: playable) {
+                        Image(systemName: "arrow.down.circle").accessibilityLabel("To this iPad")
+                        Text(coming).monospacedDigit()
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(.rect)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.top, 10)
+                Text(episode.title).font(.headline).lineLimit(1).padding(.top, 2)
             }
-            .buttonStyle(.plain)
-            .accessibilityElement(children: .combine)
-            .accessibilityHint("Shows what happens in it, and more")
+            .frame(width: PadLook.wide, alignment: .leading)
+            .contentShape(.rect)
         }
-        .frame(width: PadLook.wide, alignment: .leading)
+        .waitsToPlay(over: playable)
+        .buttonStyle(Pressable())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Plays")
+        .accessibilityAction(named: "Show Details", details)
         .contextMenu {
             Button("Play", systemImage: "play.fill") { play(fromStart: false) }
             if resumeAt != nil { Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(fromStart: true) } }
+            Button("Show Details", systemImage: "info.circle", action: details)
             Divider()
             WatchedItems(playable: playable, viewing: Viewing(position: episode.position, played: episode.played))
             DownloadItems(playable: playable, title: episode.title, subtitle: "\(show.title) · S\(episode.season) E\(episode.number)",

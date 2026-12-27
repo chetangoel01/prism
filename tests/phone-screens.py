@@ -77,8 +77,8 @@ SHOTS = {
     'show-episodes': 'tab:shows open:1 page:episodes',     # Each episode on its own still.
     'movie-lesser': 'tab:movies open:11',     # Battleship Potemkin: it came as a small 1080p copy.
     'show-lesser': 'tab:shows open:2 page:episodes',     # The West Wing: part of season 1 came as 720p copies (the note is under the season, below the fold).
-    # An episode's own page, opened from its words on the show's: Slow Horses' second, watched, with all the server says of
-    # it; The West Wing's third, a 720p copy, which says why.
+    # An episode's own page, opened from Show Details in its menu on the show's: Slow Horses' second, watched, with all
+    # the server says of it; The West Wing's third, a 720p copy, which says why.
     'episode': 'tab:shows open:1 episode:2',
     'episode-end': 'tab:shows open:1 episode:2 scroll:end',     # Its Information: who made it, and its file.
     'episode-lesser': 'tab:shows open:2 episode:3',

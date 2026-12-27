@@ -74,11 +74,12 @@ Server Details. The window follows the Mac's light or dark appearance.
   overview, Play or Resume, and a "…" menu with Play from Beginning, Mark as Watched, the trailer, Download to This Mac
   and Delete…. A show's page lists the season's episodes on their stills, opening at the next one to watch, which
   follows from the one played last, with Request More Seasons beside the season when the library doesn't have them all.
-  An episode's still plays it; its name and what happens in it open its own page: the still at the top, the show's
-  name over the episode's, which one it is, when it first aired, its length, US rating and quality, IMDb's score for
-  it, all of what happens in it, Play or Resume and the "…" menu, then Information (who directed and wrote it, its guest
-  stars, and its file's quality, audio, subtitles, size and date). Then More Like This and Information (quality, audio,
-  subtitles, size, when it was added). What has been watched, a movie or an episode, has a tick on its picture.
+  A click or tap on an episode plays it; Show Details in its menu (right-click, or touch and hold) opens its own page:
+  the still at the top, the show's name over the episode's, which one it is, when it first aired, its length, US rating
+  and quality, IMDb's score for it, all of what happens in it, Play or Resume and the "…" menu, then Information (who
+  directed and wrote it, its guest stars, and its file's quality, audio, subtitles, size and date). Then More Like This
+  and Information (quality, audio, subtitles, size, when it was added). What has been watched, a movie or an episode,
+  has a tick on its picture.
 - **Books** has Library and Discover. Library is the Audiobookshelf library as a wall of covers, with Continue Listening
   above it and book downloads under way below it. A book's page has its cover, facts, Hardcover's and Goodreads'
   ratings, the description, Listen, Read, and Read Along for a book whose audiobook is matched to its ebook, then the

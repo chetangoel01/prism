@@ -197,7 +197,7 @@ def until(test, seconds):
         try:
             if test():
                 return True
-        except (SystemExit, ValueError, KeyError, IndexError, subprocess.TimeoutExpired):
+        except (SystemExit, ValueError, KeyError, IndexError, TypeError, AttributeError, subprocess.TimeoutExpired):
             pass
         time.sleep(1)
     return False

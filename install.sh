@@ -26,8 +26,8 @@ folder=$(mktemp -d)
 mounted=
 trap '[ -z "$mounted" ] || hdiutil detach -quiet -force "$folder/mount" 2>/dev/null; rm -rf "$folder"' EXIT
 echo "Downloading Prism."
-curl -fL --retry 3 --progress-bar -o "$folder/Prism.dmg" "$RELEASE/Prism.dmg" &&
-  curl -fsSL --retry 3 -o "$folder/Prism.dmg.sha256" "$RELEASE/Prism.dmg.sha256" ||
+curl -fL --retry 3 --retry-all-errors --progress-bar -o "$folder/Prism.dmg" "$RELEASE/Prism.dmg" &&
+  curl -fsSL --retry 3 --retry-all-errors -o "$folder/Prism.dmg.sha256" "$RELEASE/Prism.dmg.sha256" ||
   fail "Prism couldn't be downloaded from $RELEASE. Check this Mac is online, then run this again."
 (cd "$folder" && shasum -a 256 -c Prism.dmg.sha256 >/dev/null 2>&1) ||
   fail "The download doesn't match its release's SHA-256, so nothing was installed. Run this again."

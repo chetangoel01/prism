@@ -88,13 +88,31 @@ if $homebrew; then
   # In a folder only root can change, so the package checked is the one installed.
   folder=$(mktemp -d /tmp/media-manager-homebrew.XXXXXX)
   trap 'rm -rf "$folder"' EXIT
-  curl -fsSL --retry 3 -o "$folder/Homebrew.pkg" https://github.com/Homebrew/brew/releases/latest/download/Homebrew.pkg ||
-    stop "Setup couldn’t download Homebrew. Check the Mac is online, then run setup again."
-  signature=$(pkgutil --check-signature "$folder/Homebrew.pkg" 2>&1) || signature=
-  echo "$signature"
-  printf '%s\n' "$signature" | grep -q 'Status: signed by a developer certificate issued by Apple for distribution' &&
-    printf '%s\n' "$signature" | grep -qE "^ *1\. Developer ID Installer: .*\($HOMEBREW_TEAM\)$" ||
-    stop "The Homebrew package setup downloaded isn’t signed by Homebrew, so setup didn’t install it. Run setup again; if it happens again, install Homebrew from brew.sh, then run setup again."
+  # GitHub's download can break off partway, and curl's own retries leave a reset connection alone. A package cut short
+  # reads as unsigned, so each try is downloaded and checked whole, three at most.
+  signed=false
+  signature=
+  for try in 1 2 3; do
+    rm -f "$folder/Homebrew.pkg"
+    if curl -fsSL --retry 3 --retry-all-errors -o "$folder/Homebrew.pkg" \
+         https://github.com/Homebrew/brew/releases/latest/download/Homebrew.pkg; then
+      signature=$(pkgutil --check-signature "$folder/Homebrew.pkg" 2>&1) || true
+      echo "Homebrew.pkg, try $try, $(stat -f %z "$folder/Homebrew.pkg") bytes:"
+      echo "$signature"
+      if printf '%s\n' "$signature" | grep -q 'Status: signed by a developer certificate issued by Apple for distribution' &&
+         printf '%s\n' "$signature" | grep -qE "^ *1\. Developer ID Installer: .*\($HOMEBREW_TEAM\)$"; then
+        signed=true
+        break
+      fi
+    fi
+    [ "$try" = 3 ] || sleep 5
+  done
+  if ! $signed; then
+    # A status means pkgutil read a whole package, and it isn't Homebrew's.
+    printf '%s\n' "$signature" | grep -q 'Status:' &&
+      stop "The Homebrew package setup downloaded isn’t signed by Homebrew, so setup didn’t install it. Run setup again; if it happens again, install Homebrew from brew.sh, then run setup again."
+    stop "Setup couldn’t download Homebrew whole. Check the Mac is online, then run setup again."
+  fi
   installer -pkg "$folder/Homebrew.pkg" -target / || stop "Homebrew’s installer failed. Run setup again."
   [ -x "$BREW" ] || stop "Homebrew didn’t install. Run setup again."
   event homebrew done ""

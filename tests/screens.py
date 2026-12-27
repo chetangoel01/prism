@@ -92,6 +92,13 @@ SHOTS = {
     'show-page-end': ('busy', 'TV Shows', 'page:show:11 scroll:end', 'Both'),
     'show-page-seasons': ('busy', 'TV Shows', 'page:show:12', 'Dark'),
     'show-page-real': ('real', 'TV Shows', 'page:show', 'Both'),
+    # An episode's own page, opened from its words on the show's: Slow Horses' second, with all the server says of it, and
+    # its foot; The West Wing's third, a 720p copy, which says why; one of its second season, of which the server knows little.
+    'episode-page': ('busy', 'TV Shows', 'page:show:11 episode:2', 'Both'),
+    'episode-page-end': ('busy', 'TV Shows', 'page:show:11 episode:2 scroll:end', 'Both'),
+    'episode-page-lesser': ('busy', 'TV Shows', 'page:show:14 episode:3', 'Dark'),
+    'episode-page-plain': ('busy', 'TV Shows', 'page:show:14 season:2 episode:1', 'Light'),
+    'episode-page-real': ('real', 'TV Shows', 'page:show episode:1', 'Both'),
     # A movie and part of a season that came as lesser copies, as nothing better was shared (the media selector's
     # settled.json), and a download that is one.
     'movie-page-lesser': ('busy', 'Movies', 'page:movie:62', 'Both'),
@@ -437,8 +444,10 @@ def shoot(name, shot):
         if frame:
             subprocess.run(['/usr/bin/osascript', '-e', 'tell application "System Events" to set size of front window of '
                             f'(first process whose unix id is {app.pid}) to {{{frame[0]}, {frame[1]}}}'], capture_output=True)
-        # Pictures come from the network, and a page a click opens loads its own; "send:" opens a page and comes back.
-        time.sleep(float(os.environ.get('MEDIA_MANAGER_WAIT', 7)) + 4 * ('click:' in state) + 3 * ('send:' in state))
+        # Pictures come from the network, and a page a click opens loads its own; "send:" opens a page and comes back, and
+        # "episode:" opens one once its show's page has its episodes.
+        time.sleep(float(os.environ.get('MEDIA_MANAGER_WAIT', 7)) + 4 * ('click:' in state) + 3 * ('send:' in state)
+                   + 3 * ('episode:' in state))
         done = subprocess.run(['/usr/sbin/screencapture', '-x', '-o', '-l', window, OUT / f'{name}.png'])
         print(('saved  ' if done.returncode == 0 else 'FAILED ') + name, flush=True)
         return done.returncode == 0

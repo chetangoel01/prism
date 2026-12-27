@@ -189,6 +189,24 @@ extension View {
             .navigationDestination(for: SearchResults.Title.self) { TitleDestination(title: $0) }
             .navigationDestination(for: TitleToAsk.self) { RequestDestination(asked: $0) }
             .navigationDestination(for: DownloadRoute.self) { DownloadPage(hash: $0.hash) }
+            .navigationDestination(for: EpisodeRoute.self) { EpisodeDestination(route: $0) }
+    }
+}
+
+/// One episode's own page, from its show's page: the show and the episode as its list had them when it was opened.
+struct EpisodeRoute: Hashable {
+    let show: Library.Show
+    let episode: Episodes.Episode
+    /// The audio language last picked in the show, for a download.
+    let language: String
+}
+
+struct EpisodeDestination: View {
+    let route: EpisodeRoute
+    @Environment(Pad.self) private var pad: Pad?
+
+    var body: some View {
+        if pad != nil { PadEpisode(route: route) } else { EpisodeDetail(route: route) }
     }
 }
 
@@ -402,15 +420,21 @@ struct RatingsLine: View {
 
 /// Ratings & Reviews: each site's score, its count and a tap to its reviews, then the trailer.
 struct RatingsCard: View {
-    let about: TitleAbout?
-    /// Off where the trailer already has a button of its own.
-    var showsTrailer = true
+    let ratings: TitleAbout.Ratings?
+    let trailer: URL?
     @Environment(\.openURL) private var openURL
 
+    /// `showsTrailer` is off where the trailer already has a button of its own.
+    init(about: TitleAbout?, showsTrailer: Bool = true) {
+        (ratings, trailer) = (about?.shownRatings, showsTrailer ? about?.trailerURL : nil)
+    }
+
+    /// An episode's, which has no trailer.
+    init(ratings: TitleAbout.Ratings?) { (self.ratings, trailer) = (ratings, nil) }
+
     var body: some View {
-        if let about {
-            let sources = RatingSource.all(about.shownRatings)
-            let trailer = showsTrailer ? about.trailerURL : nil
+        if ratings != nil || trailer != nil {
+            let sources = ratings.map { RatingSource.all($0) } ?? []
             if !sources.isEmpty || trailer != nil {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Ratings & Reviews").font(.title3.bold())
@@ -628,6 +652,8 @@ struct ShowDetail: View {
     @State private var abouts = Abouts.shared
     @State private var requests = RequestStore.shared
     @State private var position = ScrollPosition()
+    /// tests/phone-screens.py's "episode:N": the page it opens.
+    @State private var previewed: EpisodeRoute?
     @Environment(\.requestTitle) private var requestTitle
 
     private var current: Library.Show { store.library?.shows?.first { $0.tvdbId == show.tvdbId } ?? show }
@@ -685,8 +711,7 @@ struct ShowDetail: View {
                 }
                 LazyVStack(spacing: 0) {
                     ForEach(episodes?.episodes.filter { $0.season == shown } ?? []) { episode in
-                        EpisodeRow(episode: episode, picture: show.picture, backdrop: show.backdrop, show: show.title,
-                                   language: episodes?.show.map(Player.shared.rememberedAudio) ?? "")
+                        EpisodeRow(episode: episode, show: show, language: episodes?.show.map(Player.shared.rememberedAudio) ?? "")
                     }
                 }
                 InfoGrid(rows: [("Episodes", show.owned == show.total ? episodeCount(show.total) : "\(show.owned) of \(show.total)"),
@@ -721,7 +746,18 @@ struct ShowDetail: View {
                 try? await Task.sleep(for: .seconds(1))
                 position.scrollTo(id: "episodes", anchor: UnitPoint(x: 0.5, y: 0.15))
             }
+            // "episode:2" opens the second episode of the season on show, as a tap on its words does.
+            let show = current
+            if previewed == nil, let n = Preview.number("episode"), let list = episodes {
+                let shown = list.episodes.first { $0.id == list.next }?.season ?? list.episodes.first?.season
+                let season = list.episodes.filter { $0.season == shown }
+                if season.indices.contains(n - 1) {
+                    try? await Task.sleep(for: .seconds(1))
+                    previewed = EpisodeRoute(show: show, episode: season[n - 1], language: list.show.map(Player.shared.rememberedAudio) ?? "")
+                }
+            }
         }
+        .navigationDestination(item: $previewed) { EpisodeDestination(route: $0) }
         .task(id: show.tmdbId) { if let id = show.tmdbId { await abouts.load("tv", id) } }
         .task { await requests.load(unlessReadIn: 30) }
         .sheet(item: $choosing) { choice in
@@ -742,88 +778,206 @@ struct ShowDetail: View {
 }
 
 /// One episode Jellyfin has, as the TV app lists them: its own still at 16:9 with how far the person got along the
-/// bottom, then its number, name and length. A tap plays it; the button at its end downloads it.
+/// bottom, then its number, name and length, what happens in it under them, and the button at its end that downloads it.
+/// A tap on the still plays it; on its words, opens its own page.
 private struct EpisodeRow: View {
     let episode: Episodes.Episode
-    let picture: String?
-    /// The show's backdrop, for an episode with no still of its own.
-    let backdrop: String?
-    /// The show's title, and the audio language last picked in it.
-    let show, language: String
+    let show: Library.Show
+    /// The audio language last picked in the show.
+    let language: String
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var size
 
+    private var playable: Playable { .episode(episode.id, picture: show.picture) }
+    private var route: EpisodeRoute { EpisodeRoute(show: show, episode: episode, language: language) }
     /// The same key as the page's header, so a backdrop standing in is the one already loaded.
-    private var still: String? { episode.still ?? backdrop.map { "wide:" + $0 } ?? picture }
+    private var still: String? { episode.still ?? show.backdrop.map { "wide:" + $0 } ?? show.picture }
 
     var body: some View {
-        HStack(spacing: 8) {
-            play
-            DownloadButton(playable: .episode(episode.id, picture: picture), title: episode.title,
-                           subtitle: "\(show) · S\(episode.season) E\(episode.number)", language: language,
-                           choices: episode.choices)
-        }
-        .pageMargins()
-        .padding(.vertical, 8)
-    }
-
-    private var play: some View {
         let at = resumePoint(Viewing(position: episode.position, played: episode.played))
         // Under its picture at the largest sizes on an iPhone, where "Episode" broke in two beside it.
         let line = size.isAccessibilitySize && sizeClass != .regular
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
-        return Button {
-            Task { await Player.shared.play(.episode(episode.id, picture: picture), fromStart: false) }
-        } label: {
-            line {
-                Artwork(id: still, title: "", symbol: "tv", aspect: 16.0 / 9, radius: 8)
-                    .frame(width: sizeClass == .regular ? 200 : 128)
-                    .overlay(alignment: .bottom) {
-                        if !episode.played, let at, episode.runtime > 0 {
-                            Progress(fraction: at / Double(episode.runtime), tint: .white)
-                                .padding(.horizontal, 8)
-                                .padding(.bottom, 6)
-                                .background(alignment: .bottom) {
-                                    LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
-                                        .frame(height: 28)
-                                }
-                                .clipShape(.rect(cornerRadius: 8, style: .continuous))
-                                .environment(\.colorScheme, .dark)
-                        }
-                    }
-                    .overlay(alignment: .topTrailing) { if episode.played { WatchedTick().padding(5) } }
-                VStack(alignment: .leading, spacing: 3) {
-                    if episode.title != "Episode \(episode.number)" {
-                        Text("Episode \(episode.number)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    Text(episode.title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                        .multilineTextAlignment(.leading).lineLimit(2)
-                    Group {
-                        if !episode.played, let at, episode.runtime > 0 {
-                            Text(timeLeft(Double(episode.runtime) - at))
-                        } else if episode.runtime > 0 {
-                            Text(length(Double(episode.runtime)))
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                line {
+                    play(at)
+                    NavigationLink(value: route) { words(at) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows what happens in it, and more")
                 }
-                Spacer(minLength: 0)
+                DownloadButton(playable: playable, title: episode.title, subtitle: "\(show.title) · S\(episode.season) E\(episode.number)",
+                               language: language, choices: episode.choices)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(.rect)
+            if let overview = episode.overview, !overview.isEmpty {
+                NavigationLink(value: route) {
+                    Text(overview).font(.subheadline).foregroundStyle(.secondary).lineLimit(3).multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)     // Its name says where it goes.
+            }
         }
-        .waitsToPlay(over: .episode(episode.id))
-        .buttonStyle(.plain)
-        .accessibilityHint("Plays this episode")
+        .pageMargins()
+        .padding(.vertical, 8)
         .contextMenu {
+            Button("Play", systemImage: "play.fill") { Task { await Player.shared.play(playable, fromStart: false) } }
             if at != nil {
                 Button("Play from Beginning", systemImage: "arrow.counterclockwise") {
-                    Task { await Player.shared.play(.episode(episode.id, picture: picture), fromStart: true) }
+                    Task { await Player.shared.play(playable, fromStart: true) }
                 }
             }
             WatchedItems(playable: .episode(episode.id), viewing: Viewing(position: episode.position, played: episode.played))
+        }
+    }
+
+    /// The still, which plays it, with a play mark in its middle that says so.
+    private func play(_ at: Double?) -> some View {
+        Button {
+            Task { await Player.shared.play(playable, fromStart: false) }
+        } label: {
+            Artwork(id: still, title: "", symbol: "tv", aspect: 16.0 / 9, radius: 8)
+                .frame(width: sizeClass == .regular ? 200 : 128)
+                .overlay(alignment: .bottom) {
+                    if !episode.played, let at, episode.runtime > 0 {
+                        Progress(fraction: at / Double(episode.runtime), tint: .white)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 6)
+                            .background(alignment: .bottom) {
+                                LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: 28)
+                            }
+                            .clipShape(.rect(cornerRadius: 8, style: .continuous))
+                            .environment(\.colorScheme, .dark)
+                    }
+                }
+                .overlay(alignment: .topTrailing) { if episode.played { WatchedTick().padding(5) } }
+                .overlay { if !Player.shared.isWaiting(for: playable) { PlayMark(size: 30) } }
+                .contentShape(.rect)
+        }
+        .waitsToPlay(over: .episode(episode.id))
+        .buttonStyle(.plain)
+        .accessibilityLabel("Play Episode \(episode.number)")
+        .accessibilityHint("Plays this episode")
+    }
+
+    private func words(_ at: Double?) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                if episode.title != "Episode \(episode.number)" {
+                    Text("Episode \(episode.number)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                Text(episode.title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading).lineLimit(2)
+                Group {
+                    if !episode.played, let at, episode.runtime > 0 {
+                        Text(timeLeft(Double(episode.runtime) - at))
+                    } else if episode.runtime > 0 {
+                        Text(length(Double(episode.runtime)))
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A round play mark in the middle of a still whose tap plays it, as there is no pointer to show it under.
+struct PlayMark: View {
+    var size: CGFloat = 30
+
+    var body: some View {
+        Image(systemName: "play.fill")
+            .font(.system(size: size * 0.42, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(.black.opacity(0.4), in: .circle)
+            .overlay { Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5) }
+            .accessibilityHidden(true)
+    }
+}
+
+/// One episode's own page on the iPhone: its still from edge to edge with its name over it, which one it is, when it
+/// aired and how long it is, Play and Download, then all of what happens in it, its IMDb score, and who made it and
+/// its file in Information.
+struct EpisodeDetail: View {
+    let route: EpisodeRoute
+    @Environment(Store.self) private var store
+    @State private var abouts = EpisodeAbouts.shared
+    @State private var position = ScrollPosition()
+
+    /// As the latest reads have them, so where the person got to moves after playing.
+    private var show: Library.Show { store.library?.shows?.first { $0.tvdbId == route.show.tvdbId } ?? route.show }
+    private var episode: Episodes.Episode {
+        store.episodes[route.show.tvdbId]?.episodes.first { $0.id == route.episode.id } ?? route.episode
+    }
+
+    var body: some View {
+        let show = self.show, episode = self.episode
+        let about = abouts[episode.id]
+        let playable = Playable.episode(episode.id, picture: show.picture)
+        let resumeAt = resumePoint(Viewing(position: episode.position, played: episode.played))
+        let still = episode.still ?? show.backdrop
+        let title = about?.title.isEmpty == false ? about?.title ?? episode.title : episode.title
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                let facts = [show.title, episode.season == 0 ? "Special \(episode.number)" : "S\(episode.season), E\(episode.number)",
+                             about?.airedDay ?? "",
+                             episode.runtime > 0 ? length(Double(episode.runtime)) : "", about?.certification ?? "",
+                             about?.file?.qualityNote ?? ""]
+                if let still {
+                    HeroHeader(backdrop: still, logo: nil, title: title, facts: facts) { buttons(playable, resumeAt) }
+                } else {
+                    DetailHeader(picture: show.picture, title: title, symbol: "tv", facts: facts) { buttons(playable, resumeAt) }
+                }
+                if let note = about?.file?.note {
+                    LesserNote(text: note).pageMargins()
+                }
+                let overview = about?.overview.isEmpty == false ? about?.overview ?? "" : episode.overview ?? ""
+                if !overview.isEmpty {
+                    Overview(text: overview, lines: 8).pageMargins()
+                }
+                RatingsCard(ratings: about?.shownRatings)
+                InfoGrid(rows: about?.information ?? [])
+            }
+            .padding(.bottom, 40)
+        }
+        .scrollPosition($position)
+        .heroBar(title, hasPicture: still != nil)
+        .serverItem()
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("More", systemImage: "ellipsis") {
+                    if resumeAt != nil {
+                        Button("Play from Beginning", systemImage: "arrow.counterclockwise") {
+                            Task { await Player.shared.play(playable, fromStart: true) }
+                        }
+                    }
+                    WatchedItems(playable: .episode(episode.id), viewing: Viewing(position: episode.position, played: episode.played))
+                }
+            }
+        }
+        .task(id: episode.id) {
+            await abouts.load(episode.id)
+            // tests/phone-screens.py: "scroll:end" shows the foot of the page, its Information, once the server has said it.
+            guard Preview.word("scroll") == "end" else { return }
+            try? await Task.sleep(for: .seconds(1))
+            position.scrollTo(edge: .bottom)
+        }
+    }
+
+    private func buttons(_ playable: Playable, _ resumeAt: Double?) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            PlayButton(playable: playable, resumeAt: resumeAt, duration: Double(episode.runtime))
+            DownloadButton(playable: playable, title: episode.title, subtitle: "\(show.title) · S\(episode.season) E\(episode.number)",
+                           language: route.language, choices: episode.choices, round: true)
         }
     }
 }

@@ -489,6 +489,7 @@ struct ContentView: View {
             }
             .modifier(Chrome())
             .navigationDestination(for: TitleLink.self) { TitlePage(page: $0).arrivesAsPage() }
+            .navigationDestination(for: EpisodeLink.self) { EpisodePage(link: $0).arrivesAsPage() }
             .navigationDestination(for: BookLink.self) { BookTitlePage(id: $0.id).arrivesAsPage() }
             .navigationDestination(for: OfflinePlace.self) { _ in OfflinePage().arrivesAsPage() }
             .navigationDestination(for: OfflineShow.self) { OfflineShowPage(name: $0.name).arrivesAsPage() }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The last good reply to the calls the screens open with, kept on the device: the server's parts, the library, the
-/// books, each show's episodes, each title's ratings and cast (`about`), each ebook's read-along times and each book's
+/// books, each show's episodes and each episode's own page (`episode`), each title's ratings and cast (`about`), each ebook's read-along times and each book's
 /// description and chapters (`bookAbout`). The screens show them at once, before the server has answered, and offline
 /// Helper.call answers with them. The downloads list and the services aren't kept: an old one would mislead. Pictures,
 /// book covers too, are kept by PictureShelf.
@@ -35,7 +35,8 @@ nonisolated enum Remembered {
         guard id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
         return switch action {
         case "library", "bookLibrary", "serverInfo": folder.appending(path: "\(action).json")
-        case "episodes" where !id.isEmpty, "about" where !id.isEmpty, "readAlong" where !id.isEmpty, "bookAbout" where !id.isEmpty:
+        case "episodes" where !id.isEmpty, "episode" where !id.isEmpty, "about" where !id.isEmpty, "readAlong" where !id.isEmpty,
+             "bookAbout" where !id.isEmpty:
             folder.appending(path: "\(action)-\(id).json")
         default: nil
         }

@@ -844,6 +844,28 @@ extension Discovery {
     }
 }
 
+/// Each episode's own page (`episode`), by Jellyfin's ID: as last read, kept on this device, until it is read again,
+/// each time its page opens, as Sonarr may have a better copy of it since.
+@Observable final class EpisodeAbouts {
+    static let shared = EpisodeAbouts()
+
+    private(set) var found: [String: EpisodeAbout] = [:]
+    /// Read from this device once each.
+    @ObservationIgnored private var kept: [String: EpisodeAbout?] = [:]
+
+    subscript(id: String) -> EpisodeAbout? {
+        if let about = found[id] { return about }
+        if let about = kept[id] { return about }
+        let about: EpisodeAbout? = Remembered.value("episode", ["id": id])
+        kept[id] = about
+        return about
+    }
+
+    func load(_ id: String) async {
+        if let about: EpisodeAbout = try? await Helper.call("episode", ["id": id], timeout: 40) { found[id] = about }
+    }
+}
+
 /// A movie asked for straight from its poster. It waits a few seconds first, so a tap by mistake can be undone; a show
 /// opens its sheet instead, for its seasons.
 @Observable final class QuickRequests {

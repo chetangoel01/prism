@@ -2199,6 +2199,10 @@ def fresh(config_path=None):
             'xcode-select -p >/dev/null 2>&1 && echo tools; test -e /opt/homebrew && echo homebrew; '
             'arch -x86_64 /usr/bin/true 2>/dev/null && echo rosetta; true', check=False).strip() == '')
         vm('sudo pmset -c sleep 10')     # Asleep ten minutes after its display, as a Mac mini comes.
+        # Gatekeeper on, as a Mac comes: the image has its checks off, so it would let install.sh take a copy Apple
+        # hasn't notarized, and Homebrew's apps would open without asking.
+        vm('sudo spctl --global-enable 2>/dev/null || sudo spctl --master-enable', check=False)
+        check(f'{label}: with Gatekeeper on', vm('spctl --status 2>&1', check=False).strip() == 'assessments enabled')
         # Tailscale from the App Store, signed in: the stand-in at the app's own command line, so nothing joins a
         # tailnet and Homebrew's place stays as it comes.
         vm(f"mkdir -p '{Path(TAILSCALE_APP).parent}' && cat > '{TAILSCALE_APP}' && chmod 755 '{TAILSCALE_APP}'",

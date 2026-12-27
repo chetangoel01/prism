@@ -211,14 +211,16 @@ class Services:
     @classmethod
     def show_episodes(cls):
         return [{'Id': item_id(900 + n), 'Name': f'Part {n}', 'ParentIndexNumber': 1, 'IndexNumber': n, 'RunTimeTicks': 1800 * TICKS,
-                 'UserData': cls.watched.get(item_id(900 + n), {}), 'MediaSources': [], **cls.about.get(n, {})}
+                 'UserData': cls.watched.get(item_id(900 + n), {}), 'MediaSources': [], 'Path': f'/Volumes/Media/tv/A Show/Season 1/Part {n}.mkv',
+                 **cls.about.get(n, {})}
                 for n in range(1, cls.episodes + 1)]
 
     @classmethod
     def episode_file(cls, n):
         """Sonarr's file for an episode, with its path, which no reply may carry."""
         return {'id': 400 + n, 'seriesId': 7, 'seasonNumber': 1, 'size': 1_500_000_000, 'path': f'/data/media/tv/A Show/Season 1/Part {n}.mkv',
-                'relativePath': f'Season 1/Part {n}.mkv', 'dateAdded': '2026-11-02T10:00:00Z',
+                'relativePath': f'Season 1/Part {n}.mkv',
+                'dateAdded': (datetime.datetime(2026, 11, 1, 10) + datetime.timedelta(days=n - 1)).strftime('%Y-%m-%dT%H:%M:%SZ'),
                 'quality': {'quality': {'name': 'WEBDL-2160p', 'resolution': 2160}},
                 'mediaInfo': {'videoCodec': 'x265', 'videoDynamicRangeType': 'DV HDR10', 'resolution': '3840x2160', 'audioCodec': 'EAC3 Atmos',
                               'audioChannels': 5.1, 'audioLanguages': 'eng/spa', 'subtitles': 'eng/fre'}}
@@ -271,8 +273,13 @@ class Answer(http.server.BaseHTTPRequestHandler):
                      'statistics': {'episodeFileCount': Services.episodes, 'sizeOnDisk': Services.episodes * 1000}}
                     ][:Services.own_show] + Services.taken('sonarr')
         if asked == 'api/v3/episode':
-            return [{'id': 300 + n, 'seasonNumber': 1, 'episodeNumber': n, 'hasFile': n not in Services.fileless, 'airDateUtc': '2001-03-04T02:00:00Z',
+            # Each first aired in the evening in America, the next day in UTC.
+            return [{'id': 300 + n, 'seasonNumber': 1, 'episodeNumber': n, 'hasFile': n not in Services.fileless,
+                     'airDate': str(datetime.date(2001, 3, 1) + datetime.timedelta(days=n)),
+                     'airDateUtc': f'{datetime.date(2001, 3, 2) + datetime.timedelta(days=n)}T02:00:00Z',
                      **({} if n in Services.fileless else {'episodeFileId': 400 + n})} for n in range(1, Services.episodes + 1)]
+        if asked == 'api/v3/episodefile' and query.get('seriesId') == '7':
+            return [Services.episode_file(n) for n in range(1, Services.episodes + 1) if n not in Services.fileless]
         if asked.startswith('api/v3/episodefile/'):
             n = int(asked.rsplit('/', 1)[1]) - 400
             return Services.episode_file(n) if 1 <= n <= Services.episodes and n not in Services.fileless else None
@@ -644,10 +651,18 @@ def run(h):
           'audio': {'codec': 'Dolby Digital Plus Atmos', 'channels': '5.1', 'languages': ['eng', 'spa']}, 'subtitles': ['eng', 'fre'],
           'added': datetime.datetime(2026, 11, 2, 10, tzinfo=datetime.timezone.utc).timestamp()}, str(about['file']))
     about = ask('episode', id=item_id(903))
-    check('one Jellyfin knows less of: Sonarr’s date, no score, nobody named', about['aired'] == datetime.datetime(2001, 3, 4, 2,
-          tzinfo=datetime.timezone.utc).timestamp() and about['ratings']['imdb'] is None and about['directors'] == about['writers'] == about['guests'] == []
-          and about['overview'] == '' and about['certification'] == '', str(about))
-    S.fileless = {3}
+    check('one Jellyfin knows less of: the day Sonarr says it aired there, no score, nobody named',
+          about['aired'] == datetime.datetime(2001, 3, 4, tzinfo=datetime.timezone.utc).timestamp() and about['ratings']['imdb'] is None
+          and about['directors'] == about['writers'] == about['guests'] == [] and about['overview'] == '' and about['certification'] == '', str(about))
+    told, S.about = S.about, {4: {'ParentIndexNumber': 2, 'IndexNumber': 1, 'Path': '/Volumes/Media/tv/A Show/Season 1/Part 3.mkv'}}
+    about = ask('episode', id=item_id(904))
+    check('numbered otherwise in Jellyfin than in Sonarr: Sonarr’s episode is the one with its file, not its number',
+          (about['season'], about['number']) == (2, 1) and about['file']['added'] == datetime.datetime(2026, 11, 3, 10, tzinfo=datetime.timezone.utc).timestamp()
+          and about['aired'] == datetime.datetime(2001, 3, 4, tzinfo=datetime.timezone.utc).timestamp(), str(about))
+    S.about = {4: {'Path': '/Volumes/Media/tv/A Show/Season 1/Part 4 (copy).mkv'}}
+    about = ask('episode', id=item_id(904))
+    check('a file Sonarr doesn’t know: nothing of Sonarr’s', about['file'] is None and about['aired'] is None, str(about))
+    S.about, S.fileless = told, {3}
     check('one Sonarr has no file for: no file', ask('episode', id=item_id(903))['file'] is None)
     S.down, S.fileless = {'sonarr'}, set()
     about = ask('episode', id=item_id(902))

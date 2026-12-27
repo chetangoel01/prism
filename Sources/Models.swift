@@ -801,7 +801,8 @@ nonisolated struct EpisodeAbout: Codable {
     }
     let id, title, overview, certification: String
     let season, number: Int
-    /// When it first aired, in seconds. Nil when neither Jellyfin nor Sonarr knows.
+    /// The day it first aired, as that day's midnight in UTC: read it in GMT (airedDay), or a viewer west of UTC sees the
+    /// day before. Nil when neither Jellyfin nor Sonarr knows.
     let aired: Double?
     let ratings: TitleAbout.Ratings
     let directors, writers: [String]
@@ -830,10 +831,13 @@ nonisolated struct EpisodeAbout: Codable {
         ]
     }
 
-    /// "Aired Mar 4, 2024".
-    var airedWords: String {
-        aired.map { "Aired " + Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .omitted) } ?? ""
+    /// "Mar 4, 2024", the day it aired wherever this is read.
+    var airedDay: String {
+        aired.map { Date(timeIntervalSince1970: $0).formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt)) } ?? ""
     }
+
+    /// "Aired Mar 4, 2024".
+    var airedWords: String { aired == nil ? "" : "Aired " + airedDay }
 }
 
 /// "Season 2, Episode 5", "Special 3".

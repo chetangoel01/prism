@@ -669,7 +669,7 @@ def episode_about(state, id):
     lesser = bool(season.get('note')) and n <= 4
     return {
         'id': id, 'season': row['season'], 'number': n, 'title': row['title'], 'overview': STORY if first else row['overview'],
-        'aired': days_ago(state, 900 - 7 * n), 'certification': 'TV-MA' if first else '',
+        'aired': days_ago(state, 900 - 7 * n) // 86400 * 86400, 'certification': 'TV-MA' if first else '',
         'ratings': {'imdb': {'score': round(7.6 + 0.2 * (n % 5), 1), 'votes': 4200 - 150 * n, 'url': 'https://www.imdb.com/title/tt0000001/',
                              'reviews': 'https://www.imdb.com/title/tt0000001/reviews/'} if first else None,
                     'rottenTomatoes': None, 'letterboxd': None},

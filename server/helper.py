@@ -2859,6 +2859,17 @@ def episode_about(id):
     if item.get('Type') != 'Episode':
         raise Refused('That is no longer in Jellyfin.')
     season, number = item.get('ParentIndexNumber') or 0, item.get('IndexNumber') or 0
+    # Its file's name, which is how Sonarr's episode is found below: Jellyfin numbers a show's episodes as its own
+    # source does (often TMDB) and Sonarr as TVDB does, and the two differ for specials, split seasons and anime. The
+    # folders are mounted at different places in each, so only the name is compared.
+    path = item.get('Path') or next((m.get('Path') for m in item.get('MediaSources') or [] if isinstance(m, dict) and m.get('Path')), '')
+    name = str(path or '').replace('\\', '/').rsplit('/', 1)[-1]
+
+    def day(stamp):
+        """The day a stamp starts with ('2024-05-06T00:00:00.0000000Z', or Sonarr's '2024-05-06'), as its midnight in
+        UTC: Jellyfin keeps an episode's premiere as a day at midnight UTC, which the apps read in GMT."""
+        found = re.match(r'\d{4}-\d\d-\d\d', str(stamp or ''))
+        return epoch(found[0] + 'T00:00:00Z') if found else None
     people = [p for p in item.get('People') or [] if isinstance(p, dict) and isinstance(p.get('Name'), str) and p['Name'].strip()]
 
     def named(kind, most):
@@ -2869,7 +2880,7 @@ def episode_about(id):
     about = {
         'id': id, 'season': season, 'number': number, 'title': safe(item.get('Name') or '')[:200],
         'overview': safe(item.get('Overview') or '')[:3000],
-        'aired': epoch(item.get('PremiereDate')), 'certification': safe(str(item.get('OfficialRating') or ''))[:10],
+        'aired': day(item.get('PremiereDate')), 'certification': safe(str(item.get('OfficialRating') or ''))[:10],
         'ratings': {'imdb': imdb and {**(score or {'score': None, 'votes': None}), 'url': f'https://www.imdb.com/title/{imdb}/',
                                       'reviews': f'https://www.imdb.com/title/{imdb}/reviews/'},
                     'rottenTomatoes': None, 'letterboxd': None},
@@ -2878,16 +2889,21 @@ def episode_about(id):
                         for p in people if p.get('Type') == 'GuestStar'}.values())[:12],
         'file': None,
     }
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, IndexError, StopIteration):
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, IndexError):
+        if not name:
+            return about
         show = jellyfin(f"/Items/{item['SeriesId']}?userId={user}", token=key)
-        series = arr('sonarr', f"series?tvdbId={int(show['ProviderIds']['Tvdb'])}")[0]
-        found = next(e for e in arr('sonarr', f"episode?seriesId={int(series['id'])}")
-                     if e.get('seasonNumber') == season and e.get('episodeNumber') == number)
-        about['aired'] = about['aired'] or epoch(found.get('airDateUtc'))
-        if found.get('hasFile') and found.get('episodeFileId'):
-            file = arr('sonarr', f"episodefile/{int(found['episodeFileId'])}")
-            note = lesser_note(selector_settled().get(f"tv:{found.get('id')}"), file.get('id'), selector_looks())
-            about['file'] = {**file_facts(file), 'added': epoch(file.get('dateAdded')), **({'note': note} if note else {})}
+        series = int(arr('sonarr', f"series?tvdbId={int(show['ProviderIds']['Tvdb'])}")[0]['id'])
+        file = next((f for f in arr('sonarr', f'episodefile?seriesId={series}')
+                     if isinstance(f, dict) and str(f.get('path') or '').replace('\\', '/').rsplit('/', 1)[-1] == name), None)
+        if not file:     # Sonarr doesn't know this file: nothing of Sonarr's is surely about this episode.
+            return about
+        # The episode Sonarr has it for; of a file holding two (S01E01-E02), the one Jellyfin numbers the same, if any.
+        held = [e for e in arr('sonarr', f'episode?seriesId={series}') if isinstance(e, dict) and e.get('episodeFileId') == file.get('id')]
+        found = next((e for e in held if (e.get('seasonNumber'), e.get('episodeNumber')) == (season, number)), held[0] if held else {})
+        about['aired'] = about['aired'] or day(found.get('airDate'))
+        note = found and lesser_note(selector_settled().get(f"tv:{found.get('id')}"), file.get('id'), selector_looks())
+        about['file'] = {**file_facts(file), 'added': epoch(file.get('dateAdded')), **({'note': note} if note else {})}
     return about
 
 STILLS = STATE / 'stills.json'

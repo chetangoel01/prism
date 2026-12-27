@@ -928,7 +928,7 @@ struct EpisodeDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 let facts = [show.title, episode.season == 0 ? "Special \(episode.number)" : "S\(episode.season), E\(episode.number)",
-                             about?.aired.map { Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .omitted) } ?? "",
+                             about?.airedDay ?? "",
                              episode.runtime > 0 ? length(Double(episode.runtime)) : "", about?.certification ?? "",
                              about?.file?.qualityNote ?? ""]
                 if let still {

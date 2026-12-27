@@ -1068,6 +1068,10 @@ def jellyfin_setup(password, key, encoding):
 
 NODE = '/opt/homebrew/opt/node@22/bin'     # Seerr and Audiobookshelf ask for Node 22.
 ABS = ('v2.38.0', '1430c9fc642d586ff91c8d4cbed20aab2c47e473')     # Audiobookshelf's release tag and that tag's commit.
+# The nunicode SQLite library Audiobookshelf v2.38.0 downloads for itself (BinaryManager.js, version 1.2): arm64 and
+# Intel in one.
+ABS_NUNICODE = ('https://github.com/mikiher/nunicode-sqlite/releases/download/v1.2/libnusqlite3-osx-arm64.zip',
+                '46dc4c6dd018027d4d5737314a2ca6b41339e5d2e50dc9bd31036d043a840abe')
 ABS_URL = 'http://127.0.0.1:13378'
 SEERR = ('v3.5.2', '18a90b4ed962cc56abc9087e305da5c18a3c7275')     # Its release tag and that tag's commit, whose archive can't change.
 
@@ -1135,8 +1139,10 @@ def seerr_setup(jellyfin_password, keys, folders):
 def audiobookshelf(password):
     """Audiobookshelf, built from its release, and its admin; its library at books/ comes at the end, in touches(). It
     runs on a copy of Node 22 of its own (node_copy()), so macOS asks about Audiobookshelf, not about Node. It listens
-    on every address, as phones play books from it at the server's tailnet address. It brings its own ffmpeg, as it
-    refuses Homebrew's."""
+    on every address, as phones play books from it at the server's tailnet address. Its own check of its programs is
+    off: it takes only ffmpeg 5.1, and otherwise downloads one that's Intel-only, which a Mac without Rosetta, as each
+    new Mac comes, can't run, so it exits at every start. It runs on Homebrew's ffmpeg instead, as its Docker image runs
+    on Alpine's, with the nunicode library it would have downloaded (ABS_NUNICODE), for searches that ignore accents."""
     tag, commit = ABS
     folder, data = APPS / 'audiobookshelf', DATA / 'audiobookshelf'
     if answers().get('installed', {}).get('audiobookshelf') != tag:
@@ -1146,10 +1152,18 @@ def audiobookshelf(password):
         run(f'{NODE}/npm', 'run', 'generate', cwd=folder / 'client', env=node_environment())
         run(f'{NODE}/npm', 'ci', '--omit=dev', cwd=folder, env=node_environment())
         remember(installed={**answers().get('installed', {}), 'audiobookshelf': tag})
+    url, sha256 = ABS_NUNICODE
+    nunicode = APPS / 'nunicode'
+    if answers().get('installed', {}).get('nunicode') != sha256 or not (nunicode / 'libnusqlite3.dylib').exists():
+        unpack(url, nunicode, sha256)
+        remember(installed={**answers().get('installed', {}), 'nunicode': sha256})
     data.mkdir(parents=True, exist_ok=True)     # It makes its folders only one level deep.
     changed = node_copy(ABS_NODE, 'audiobookshelf')
     service = agent('audiobookshelf', [ABS_NODE, 'index.js'], {'NODE_ENV': 'production', 'PORT': '13378',
-                    'CONFIG_PATH': str(data / 'config'), 'METADATA_PATH': str(data / 'metadata')}, folder=folder)
+                    'CONFIG_PATH': str(data / 'config'), 'METADATA_PATH': str(data / 'metadata'),
+                    'SKIP_BINARIES_CHECK': '1', 'FFMPEG_PATH': '/opt/homebrew/bin/ffmpeg',
+                    'FFPROBE_PATH': '/opt/homebrew/bin/ffprobe',
+                    'NUSQLITE3_PATH': str(nunicode / 'libnusqlite3.dylib')}, folder=folder)
     if changed:
         restart('audiobookshelf')
     return service, audiobookshelf_admin(password)

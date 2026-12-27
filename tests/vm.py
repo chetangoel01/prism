@@ -2257,6 +2257,12 @@ def fresh(config_path=None):
         check(f'{label}: setup takes Homebrew’s downloaded mark off Jellyfin, once Gatekeeper accepts it',
               'accepted' in assessed and 'Notarized Developer ID' in assessed
               and vm('find /Applications/Jellyfin.app -xattrname com.apple.quarantine -print -quit', check=False).strip() == '')
+        # Audiobookshelf takes only ffmpeg 5.1 and otherwise downloads an Intel-only one, which can't run here.
+        books = vm(f'grep -h -e BinaryManager -e extension {HOME}/Library/Logs/media-server/audiobookshelf.log | tail -n 20',
+                   check=False)
+        check(f'{label}: Audiobookshelf runs on Homebrew’s ffmpeg, with its nunicode library loaded',
+              'Skipping check for binaries' in books and 'Successfully loaded extension' in books
+              and 'Installing binaries' not in books)
         address = subprocess.run(['tart', 'ip', name], capture_output=True, text=True).stdout.strip()
         tv_checks(label, address)
         vm('sudo shutdown -r now', check=False, timeout=30)

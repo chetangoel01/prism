@@ -1878,8 +1878,10 @@ def main():
     say('Setup goes on by itself from here.')
     say('As each service starts, macOS shows a notice and lists it in System Settings, under Login Items.')
     event('jellyfin', 'running', 'Installing what the services run on.')
-    brew('node@22', 'ffmpeg', 'qrencode', BAZARR_PYTHON)
-    # Homebrew's ffmpeg joins a book's files into one for the phones.
+    # Homebrew's ffmpeg joins a book's files into one for the phones. Bazarr opens .rar subtitles with the first of unar,
+    # unrar and 7z it finds, and without one on PATH runs the unrar in its release, which is an Intel program even in its
+    # arm64 folder: on a Mac without Rosetta, as each new Mac comes, Bazarr then exits at every start.
+    brew('node@22', 'ffmpeg', 'qrencode', 'unar', BAZARR_PYTHON)
     settings = {**saved_settings(), 'media': str(media), 'services': {}, 'ffmpeg': '/opt/homebrew/bin/ffmpeg'}
     doing('jellyfin', 'Setting up Jellyfin.')
     settings['jellyfin'] = jellyfin(secret, settings.get('jellyfin', {}).get('key'))

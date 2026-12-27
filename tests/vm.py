@@ -204,7 +204,7 @@ def until(test, seconds):
 
 
 def check(name, result):
-    passed[name] = result if isinstance(result, str) else bool(result)
+    passed[name] = result = result if isinstance(result, str) else bool(result)     # A match counts as true.
     print(('pass  ' if result is True or result == 'ok' else 'FAIL  ' if not isinstance(result, str) else '      ')
           + f'{name}' + (f': {result}' if isinstance(result, str) else ''), flush=True)
 

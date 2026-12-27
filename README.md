@@ -927,7 +927,11 @@ app's own command line, as a Mac with the App Store's Tailscale signed in has it
 `tart exec`, so `fresh` puts this Mac's in over ssh, outside Homebrew's place (`brew install
 openai/tools/tart-guest-agent` here first). It talks to the VM over its network too, which macOS counts as the local
 network, so run it from Terminal and choose Allow when macOS asks whether Terminal may find devices on it; keep the
-Mac awake and its lid open for the hour it takes. `MACOS=26 tests/vm.py setup` runs on macOS 26. CONFIG is a Proton VPN
+Mac awake and its lid open for the hour it takes. It serves the release from this Mac too: with the firewall on, run it
+on a Python the firewall lets answer, such as `/usr/bin/python3 tests/vm.py fresh`. The image has Gatekeeper's checks
+off, and `fresh` leaves them so (turned on with `spctl`, they refuse notarized apps a Mac accepts); `install.sh` asks
+for a notarized copy either way, and the TV's Bonjour browse goes over ssh, which macOS's Local Network privacy lets
+through as it doesn't `tart exec`. `MACOS=26 tests/vm.py setup` runs on macOS 26. CONFIG is a Proton VPN
 WireGuard config with port forwarding on; it goes into the VM only, on standard input. With it, `vpn`, `setup` and
 `docker` also check that downloads go through the tunnel and nothing leaves outside it. The results, in
 `results/vm-*.json`, name no address, port or key. `tart delete media-manager-vm-base` removes the base VM that `drive`

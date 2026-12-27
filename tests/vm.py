@@ -2804,8 +2804,11 @@ def docker_test(config_path=None):
 
 
 def main():
-    if shutil.disk_usage(Path.home()).free < 100e9:
-        raise SystemExit('This Mac needs 100 GB free for the VMs.')
+    # Room for what the VMs write past the image tart already holds, which their clones share. fresh runs one VM; the
+    # other tests run Docker or a second VM.
+    need = 60 if sys.argv[1:2] == ['fresh'] else 100
+    if shutil.disk_usage(Path.home()).free < need * 1e9:
+        raise SystemExit(f'This Mac needs {need} GB free for the VMs.')
     if sys.argv[1:2] == ['drive']:
         drive()
     elif sys.argv[1:2] == ['vpn'] and len(sys.argv) == 3:

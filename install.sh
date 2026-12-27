@@ -38,9 +38,12 @@ mounted=1
 app="$folder/mount/Prism.app"
 [ -d "$app" ] && codesign --verify --strict --deep "$app" 2>/dev/null ||
   fail "Prism.app in the download isn't whole or isn't signed, so nothing was installed."
-# What Gatekeeper asks of an app downloaded in a browser. curl marks nothing as downloaded, so it's asked here.
+# What Gatekeeper asks of an app downloaded in a browser. curl marks nothing as downloaded, so it's asked here, and
+# notarized it must be whatever this Mac's Gatekeeper is set to: with its checks off, spctl accepts any app, though it
+# still says where the app's signature comes from.
 if [ -z "${PRISM_NOT_NOTARIZED:-}" ]; then
-  spctl --assess --type execute "$app" 2>/dev/null ||
+  assessed=$(spctl --assess --verbose --type execute "$app" 2>&1) &&
+    printf '%s\n' "$assessed" | grep -qx 'source=Notarized Developer ID' ||
     fail "Apple hasn't notarized this copy of Prism, so nothing was installed."
 fi
 

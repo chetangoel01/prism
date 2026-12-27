@@ -2208,10 +2208,11 @@ def fresh(config_path=None):
             'xcode-select -p >/dev/null 2>&1 && echo tools; test -e /opt/homebrew && echo homebrew; '
             'arch -x86_64 /usr/bin/true 2>/dev/null && echo rosetta; true', check=False).strip() == '')
         vm('sudo pmset -c sleep 10')     # Asleep ten minutes after its display, as a Mac mini comes.
-        # Gatekeeper on, as a Mac comes: the image has its checks off, so it would let install.sh take a copy Apple
-        # hasn't notarized, and Homebrew's apps would open without asking.
-        vm('sudo spctl --global-enable 2>/dev/null || sudo spctl --master-enable', check=False)
-        check(f'{label}: with Gatekeeper on', vm('spctl --status 2>&1', check=False).strip() == 'assessments enabled')
+        # The image has Gatekeeper's checks off, unlike a Mac as it comes, and they can't be put back as a Mac has them:
+        # turned on with spctl, they refuse notarized apps a Mac accepts, Homebrew's Jellyfin among them. install.sh
+        # asks for a notarized copy whatever they're set to, and Homebrew's apps still wait at their downloaded-app
+        # prompt with them off.
+        check(f'{label}: Gatekeeper is', vm('spctl --status 2>&1', check=False).strip() + ', as the image has it')
         # Tailscale from the App Store, signed in: the stand-in at the app's own command line, so nothing joins a
         # tailnet and Homebrew's place stays as it comes.
         vm(f"mkdir -p '{Path(TAILSCALE_APP).parent}' && cat > '{TAILSCALE_APP}' && chmod 755 '{TAILSCALE_APP}'",
@@ -2235,7 +2236,7 @@ def fresh(config_path=None):
             check(f'{label}: Gatekeeper opens Prism.dmg and Prism.app as downloaded, notarized and stapled',
                   said.count('source=Notarized Developer ID') == 2 and 'ticket stapled' in said)
         else:
-            check(f'{label}: Gatekeeper, as downloaded', 'not checked: a test copy, not notarized')
+            check(f'{label}: Gatekeeper, as downloaded, is', 'not checked: a test copy, not notarized')
             terminal = Terminal(line.format('release', ''))
             status = terminal.finish(600)
             check(f'{label}: install.sh refuses a copy Apple hasn’t notarized, and installs nothing',

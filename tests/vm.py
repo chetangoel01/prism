@@ -2120,8 +2120,11 @@ class Releases:
             for file, data in files.items():
                 (Path(self.place.name) / name / file).write_bytes(data)
         gateway = vm("route -n get default | awk '$1 == \"gateway:\" {print $2}'").strip()
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=self.place.name)
-        handler.log_message = lambda *_: None
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *_):     # Its requests stay out of the test's output.
+                pass
+
+        handler = functools.partial(Quiet, directory=self.place.name)
         self.server = http.server.ThreadingHTTPServer((gateway, 0), handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f'http://{gateway}:{self.server.server_port}'

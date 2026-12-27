@@ -778,8 +778,8 @@ struct ShowDetail: View {
 }
 
 /// One episode Jellyfin has, as the TV app lists them: its own still at 16:9 with how far the person got along the
-/// bottom, then its number, name and length, what happens in it under them, and the button at its end that downloads it.
-/// A tap on the still plays it; on its words, opens its own page.
+/// bottom, then its number, name and length, and the button at its end that downloads it. What happens in it is on its
+/// own page, not in the list. A tap on the still plays it; on its words, opens its own page.
 private struct EpisodeRow: View {
     let episode: Episodes.Episode
     let show: Library.Show
@@ -808,15 +808,6 @@ private struct EpisodeRow: View {
                 }
                 DownloadButton(playable: playable, title: episode.title, subtitle: "\(show.title) · S\(episode.season) E\(episode.number)",
                                language: language, choices: episode.choices)
-            }
-            if let overview = episode.overview, !overview.isEmpty {
-                NavigationLink(value: route) {
-                    Text(overview).font(.subheadline).foregroundStyle(.secondary).lineLimit(3).multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityHidden(true)     // Its name says where it goes.
             }
         }
         .pageMargins()

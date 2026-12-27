@@ -292,7 +292,7 @@ struct PadShow: View {
 }
 
 /// An episode in its season's row: its still with how far the person got across the foot, then which one it is and what
-/// is left, its name and what happens. A tap on the still plays it, on its words opens its own page; holding it offers
+/// is left, and its name; what happens in it is on its own page. A tap on the still plays it, on its words opens its own page; holding it offers
 /// the rest.
 private struct PadEpisodeCard: View {
     let episode: Episodes.Episode
@@ -338,10 +338,6 @@ private struct PadEpisodeCard: View {
                     .foregroundStyle(.secondary)
                     .padding(.top, 10)
                     Text(episode.title).font(.headline).foregroundStyle(.primary).lineLimit(1).padding(.top, 2)
-                    if let overview = episode.overview, !overview.isEmpty {
-                        Text(overview).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
-                            .lineLimit(2, reservesSpace: true).padding(.top, 3)
-                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)

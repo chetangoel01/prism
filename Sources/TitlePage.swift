@@ -453,7 +453,7 @@ private struct EpisodeCard: View {
         EpisodeTile(playable: playable, still: episode.still ?? show.backdrop.map { "wide:" + $0 } ?? show.picture,
                     facts: ["\(episode.season == 0 ? "Special" : "Episode") \(episode.number)",
                             resumeAt.map { timeLeft(Double(episode.runtime) - $0) } ?? runtime(episode.runtime / 60)],
-                    title: episode.title, overview: episode.overview,
+                    title: episode.title, overview: nil,     // What happens in it is on its own page, not in the list.
                     progress: episode.runtime > 0 ? resumeAt.map { $0 / Double(episode.runtime) } : nil,
                     isWatched: episode.played, isKept: Downloaded.shared.title(for: playable) != nil,
                     coming: Downloaded.shared.comingWords(for: playable), details: details) {

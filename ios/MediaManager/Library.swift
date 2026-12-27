@@ -911,6 +911,7 @@ struct EpisodeDetail: View {
     let route: EpisodeRoute
     @Environment(Store.self) private var store
     @State private var abouts = EpisodeAbouts.shared
+    @State private var position = ScrollPosition()
 
     /// As the latest reads have them, so where the person got to moves after playing.
     private var show: Library.Show { store.library?.shows?.first { $0.tvdbId == route.show.tvdbId } ?? route.show }
@@ -948,6 +949,7 @@ struct EpisodeDetail: View {
             }
             .padding(.bottom, 40)
         }
+        .scrollPosition($position)
         .heroBar(title, hasPicture: still != nil)
         .serverItem()
         .toolbar {
@@ -962,7 +964,13 @@ struct EpisodeDetail: View {
                 }
             }
         }
-        .task(id: episode.id) { await abouts.load(episode.id) }
+        .task(id: episode.id) {
+            await abouts.load(episode.id)
+            // tests/phone-screens.py: "scroll:end" shows the foot of the page, its Information, once the server has said it.
+            guard Preview.word("scroll") == "end" else { return }
+            try? await Task.sleep(for: .seconds(1))
+            position.scrollTo(edge: .bottom)
+        }
     }
 
     private func buttons(_ playable: Playable, _ resumeAt: Double?) -> some View {

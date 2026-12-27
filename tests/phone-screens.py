@@ -80,6 +80,7 @@ SHOTS = {
     # An episode's own page, opened from its words on the show's: Slow Horses' second, watched, with all the server says of
     # it; The West Wing's third, a 720p copy, which says why.
     'episode': 'tab:shows open:1 episode:2',
+    'episode-end': 'tab:shows open:1 episode:2 scroll:end',     # Its Information: who made it, and its file.
     'episode-lesser': 'tab:shows open:2 episode:3',
     'books': 'tab:books',
     'book': 'tab:books open:1',

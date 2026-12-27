@@ -711,7 +711,10 @@ struct ShowDetail: View {
                 }
                 LazyVStack(spacing: 0) {
                     ForEach(episodes?.episodes.filter { $0.season == shown } ?? []) { episode in
-                        EpisodeRow(episode: episode, show: show, language: episodes?.show.map(Player.shared.rememberedAudio) ?? "")
+                        let language = episodes?.show.map(Player.shared.rememberedAudio) ?? ""
+                        EpisodeRow(episode: episode, show: show, language: language) {
+                            previewed = EpisodeRoute(show: show, episode: episode, language: language)
+                        }
                     }
                 }
                 InfoGrid(rows: [("Episodes", show.owned == show.total ? episodeCount(show.total) : "\(show.owned) of \(show.total)"),
@@ -746,7 +749,7 @@ struct ShowDetail: View {
                 try? await Task.sleep(for: .seconds(1))
                 position.scrollTo(id: "episodes", anchor: UnitPoint(x: 0.5, y: 0.15))
             }
-            // "episode:2" opens the second episode of the season on show, as a tap on its words does.
+            // "episode:2" opens the second episode of the season on show, as its Show Details does.
             let show = current
             if previewed == nil, let n = Preview.number("episode"), let list = episodes {
                 let shown = list.episodes.first { $0.id == list.next }?.season ?? list.episodes.first?.season
@@ -778,37 +781,28 @@ struct ShowDetail: View {
 }
 
 /// One episode Jellyfin has, as the TV app lists them: its own still at 16:9 with how far the person got along the
-/// bottom, then its number, name and length, and the button at its end that downloads it. What happens in it is on its
-/// own page, not in the list. A tap on the still plays it; on its words, opens its own page.
+/// bottom, then its number, name and length, and the button at its end that downloads it. A tap plays it, as it always
+/// has; its own page opens only on purpose, from Show Details in the menu that touching and holding it brings up.
 private struct EpisodeRow: View {
     let episode: Episodes.Episode
     let show: Library.Show
     /// The audio language last picked in the show.
     let language: String
+    /// Opens its own page.
+    let details: () -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var size
 
     private var playable: Playable { .episode(episode.id, picture: show.picture) }
-    private var route: EpisodeRoute { EpisodeRoute(show: show, episode: episode, language: language) }
     /// The same key as the page's header, so a backdrop standing in is the one already loaded.
     private var still: String? { episode.still ?? show.backdrop.map { "wide:" + $0 } ?? show.picture }
 
     var body: some View {
         let at = resumePoint(Viewing(position: episode.position, played: episode.played))
-        // Under its picture at the largest sizes on an iPhone, where "Episode" broke in two beside it.
-        let line = size.isAccessibilitySize && sizeClass != .regular
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                line {
-                    play(at)
-                    NavigationLink(value: route) { words(at) }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Shows what happens in it, and more")
-                }
-                DownloadButton(playable: playable, title: episode.title, subtitle: "\(show.title) · S\(episode.season) E\(episode.number)",
-                               language: language, choices: episode.choices)
-            }
+        HStack(spacing: 8) {
+            play(at)
+            DownloadButton(playable: playable, title: episode.title, subtitle: "\(show.title) · S\(episode.season) E\(episode.number)",
+                           language: language, choices: episode.choices)
         }
         .pageMargins()
         .padding(.vertical, 8)
@@ -819,79 +813,63 @@ private struct EpisodeRow: View {
                     Task { await Player.shared.play(playable, fromStart: true) }
                 }
             }
+            Button("Show Details", systemImage: "info.circle", action: details)
+            Divider()
             WatchedItems(playable: .episode(episode.id), viewing: Viewing(position: episode.position, played: episode.played))
         }
     }
 
-    /// The still, which plays it, with a play mark in its middle that says so.
+    /// Its still and its words, which play it.
     private func play(_ at: Double?) -> some View {
-        Button {
+        // Under its picture at the largest sizes on an iPhone, where "Episode" broke in two beside it.
+        let line = size.isAccessibilitySize && sizeClass != .regular
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+        return Button {
             Task { await Player.shared.play(playable, fromStart: false) }
         } label: {
-            Artwork(id: still, title: "", symbol: "tv", aspect: 16.0 / 9, radius: 8)
-                .frame(width: sizeClass == .regular ? 200 : 128)
-                .overlay(alignment: .bottom) {
-                    if !episode.played, let at, episode.runtime > 0 {
-                        Progress(fraction: at / Double(episode.runtime), tint: .white)
-                            .padding(.horizontal, 8)
-                            .padding(.bottom, 6)
-                            .background(alignment: .bottom) {
-                                LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: 28)
-                            }
-                            .clipShape(.rect(cornerRadius: 8, style: .continuous))
-                            .environment(\.colorScheme, .dark)
+            line {
+                Artwork(id: still, title: "", symbol: "tv", aspect: 16.0 / 9, radius: 8)
+                    .frame(width: sizeClass == .regular ? 200 : 128)
+                    .overlay(alignment: .bottom) {
+                        if !episode.played, let at, episode.runtime > 0 {
+                            Progress(fraction: at / Double(episode.runtime), tint: .white)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 6)
+                                .background(alignment: .bottom) {
+                                    LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+                                        .frame(height: 28)
+                                }
+                                .clipShape(.rect(cornerRadius: 8, style: .continuous))
+                                .environment(\.colorScheme, .dark)
+                        }
                     }
+                    .overlay(alignment: .topTrailing) { if episode.played { WatchedTick().padding(5) } }
+                VStack(alignment: .leading, spacing: 3) {
+                    if episode.title != "Episode \(episode.number)" {
+                        Text("Episode \(episode.number)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    Text(episode.title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading).lineLimit(2)
+                    Group {
+                        if !episode.played, let at, episode.runtime > 0 {
+                            Text(timeLeft(Double(episode.runtime) - at))
+                        } else if episode.runtime > 0 {
+                            Text(length(Double(episode.runtime)))
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
                 }
-                .overlay(alignment: .topTrailing) { if episode.played { WatchedTick().padding(5) } }
-                .overlay { if !Player.shared.isWaiting(for: playable) { PlayMark(size: 30) } }
-                .contentShape(.rect)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
         }
         .waitsToPlay(over: .episode(episode.id))
         .buttonStyle(.plain)
-        .accessibilityLabel("Play Episode \(episode.number)")
         .accessibilityHint("Plays this episode")
-    }
-
-    private func words(_ at: Double?) -> some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
-                if episode.title != "Episode \(episode.number)" {
-                    Text("Episode \(episode.number)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                }
-                Text(episode.title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                    .multilineTextAlignment(.leading).lineLimit(2)
-                Group {
-                    if !episode.played, let at, episode.runtime > 0 {
-                        Text(timeLeft(Double(episode.runtime) - at))
-                    } else if episode.runtime > 0 {
-                        Text(length(Double(episode.runtime)))
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(.rect)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// A round play mark in the middle of a still whose tap plays it, as there is no pointer to show it under.
-struct PlayMark: View {
-    var size: CGFloat = 30
-
-    var body: some View {
-        Image(systemName: "play.fill")
-            .font(.system(size: size * 0.42, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(.black.opacity(0.4), in: .circle)
-            .overlay { Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5) }
-            .accessibilityHidden(true)
+        .accessibilityAction(named: "Show Details", details)
     }
 }
 

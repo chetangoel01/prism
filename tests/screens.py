@@ -92,8 +92,9 @@ SHOTS = {
     'show-page-end': ('busy', 'TV Shows', 'page:show:11 scroll:end', 'Both'),
     'show-page-seasons': ('busy', 'TV Shows', 'page:show:12', 'Dark'),
     'show-page-real': ('real', 'TV Shows', 'page:show', 'Both'),
-    # An episode's own page, opened from its words on the show's: Slow Horses' second, with all the server says of it, and
-    # its foot; The West Wing's third, a 720p copy, which says why; one of its second season, of which the server knows little.
+    # An episode's own page, opened from Show Details in its menu on the show's: Slow Horses' second, with all the
+    # server says of it, and its foot; The West Wing's third, a 720p copy, which says why; one of its second season, of
+    # which the server knows little.
     'episode-page': ('busy', 'TV Shows', 'page:show:11 episode:2', 'Both'),
     'episode-page-end': ('busy', 'TV Shows', 'page:show:11 episode:2 scroll:end', 'Both'),
     'episode-page-lesser': ('busy', 'TV Shows', 'page:show:14 episode:3', 'Dark'),

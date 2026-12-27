@@ -341,7 +341,7 @@ private struct ShowPage: View {
             if let fresh: ShowEpisodes = try? await Helper.call("episodes", ["tvdb": show.tvdbId], timeout: 40) { reply = fresh }
         }
         .task(id: reply == nil) {
-            // tests/screens.py: "episode:2" opens the season's second episode's page, as a click on its words does.
+            // tests/screens.py: "episode:2" opens the season's second episode's page, as its Show Details does.
             guard let n = Preview.number("episode"), let season, let reply else { return }
             let list = episodes.filter { $0.season == season }
             guard list.indices.contains(n - 1) else { return }
@@ -435,7 +435,8 @@ private struct ShowPage: View {
     }
 }
 
-/// An episode in its season's row, as the server has it. A click on its words opens its own page (`details`).
+/// An episode in its season's row, as the server has it. A click plays it, as it always has; its own page opens only on
+/// purpose, from Show Details in its right-click menu (`details`).
 private struct EpisodeCard: View {
     let episode: Episodes.Episode
     let show: Library.Show
@@ -456,7 +457,7 @@ private struct EpisodeCard: View {
                     title: episode.title, overview: nil,     // What happens in it is on its own page, not in the list.
                     progress: episode.runtime > 0 ? resumeAt.map { $0 / Double(episode.runtime) } : nil,
                     isWatched: episode.played, isKept: Downloaded.shared.title(for: playable) != nil,
-                    coming: Downloaded.shared.comingWords(for: playable), details: details) {
+                    coming: Downloaded.shared.comingWords(for: playable)) {
             Button("Play", systemImage: "play.fill") { play(fromStart: false) }
             if resumeAt != nil { Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(fromStart: true) } }
             Button("Show Details", systemImage: "info.circle") { details() }
@@ -465,6 +466,7 @@ private struct EpisodeCard: View {
             DownloadItems(playable: playable, title: episode.title, subtitle: "\(show.title) · S\(episode.season) E\(episode.number)",
                           language: language, choices: choices)
         }
+        .accessibilityAction(named: "Show Details", details)
     }
 
     private func play(fromStart: Bool) {
@@ -473,8 +475,7 @@ private struct EpisodeCard: View {
 }
 
 /// An episode in a row: its still with how far the person got across the foot, then which one it is and what is left, its
-/// name and what happens. A click plays it, from where the person got to; with `details`, only a click on its still
-/// does, and one on its words opens its own page.
+/// name and what happens (where `overview` isn't nil). A click plays it, from where the person got to.
 struct EpisodeTile<Items: View>: View {
     private let playable: Playable
     private let still, fallback: String?
@@ -484,121 +485,81 @@ struct EpisodeTile<Items: View>: View {
     private let progress: Double?
     private let isWatched, isKept: Bool
     private let coming: String?
-    private let details: (() -> Void)?
     private let items: Items
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
-    @State private var isOverWords = false
 
     /// `fallback`: a picture to show until the still comes, or in its place where none does. `isKept` marks one that is on
     /// this Mac among others that aren't, and `coming` how far one on its way here has got. `items` is its right-click menu.
     init(playable: Playable, still: String?, fallback: String? = nil, facts: [String], title: String, overview: String?,
-         progress: Double?, isWatched: Bool = false, isKept: Bool = false, coming: String? = nil, details: (() -> Void)? = nil,
-         @ViewBuilder items: () -> Items) {
+         progress: Double?, isWatched: Bool = false, isKept: Bool = false, coming: String? = nil, @ViewBuilder items: () -> Items) {
         (self.playable, self.still, self.fallback, self.facts, self.title) = (playable, still, fallback, facts, title)
         (self.overview, self.progress, self.isWatched, self.isKept) = (overview, progress, isWatched, isKept)
-        (self.coming, self.details, self.items) = (coming, details, items())
+        (self.coming, self.items) = (coming, items())
     }
 
     var body: some View {
-        Group {
-            if let details {
-                VStack(alignment: .leading, spacing: 0) {
-                    Button(action: play) { picture.contentShape(.rect) }
-                        .buttonStyle(Pressable())
-                        .disabled(Player.shared.isBusy(besides: playable))
-                        .onHover { isHovered = $0 }
-                        .help("Play")
-                        .accessibilityLabel("Play \(title)")
-                    Button(action: details) {
-                        words(underlined: isOverWords).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { isOverWords = $0 }
-                    .help("Show Details")
-                    .accessibilityElement(children: .combine)
-                    .accessibilityHint("Shows what happens in it, and more")
-                }
-                .frame(width: EpisodeCard.width, alignment: .leading)
-            } else {
-                Button(action: play) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        picture
-                        words(underlined: false)
-                    }
-                    .frame(width: EpisodeCard.width, alignment: .leading)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(Pressable())
-                .disabled(Player.shared.isBusy(besides: playable))
-                .onHover { isHovered = $0 }
-                .help(title)
-                .accessibilityElement(children: .combine)
-                .accessibilityHint("Plays")
-            }
-        }
-        .animation(Motion.hover, value: isHovered)
-        .contextMenu { items }
-    }
-
-    private func play() { Task { await Player.shared.play(playable, fromStart: false, opening: openWindow) } }
-
-    private var picture: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return WideImage(id: still, fallback: fallback)
-            .aspectRatio(16.0 / 9, contentMode: .fit)
-            .overlay(alignment: .bottom) {
-                if let progress {
-                    ThinBar(value: max(progress, 0.02))
-                        .environment(\.colorScheme, .dark)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 10)
-                        .background(alignment: .bottom) {
-                            LinearGradient(colors: [.clear, .black.opacity(0.4)], startPoint: .top, endPoint: .bottom).frame(height: 40)
+        Button { Task { await Player.shared.play(playable, fromStart: false, opening: openWindow) } } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                WideImage(id: still, fallback: fallback)
+                    .aspectRatio(16.0 / 9, contentMode: .fit)
+                    .overlay(alignment: .bottom) {
+                        if let progress {
+                            ThinBar(value: max(progress, 0.02))
+                                .environment(\.colorScheme, .dark)
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 10)
+                                .background(alignment: .bottom) {
+                                    LinearGradient(colors: [.clear, .black.opacity(0.4)], startPoint: .top, endPoint: .bottom).frame(height: 40)
+                                }
                         }
+                    }
+                    .overlay(alignment: .topTrailing) { if isWatched { WatchedTick().padding(8) } }
+                    .overlay {
+                        if isHovered || Player.shared.isWaiting(for: playable) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(.black)
+                                .waitsToPlay(playable)
+                                .frame(width: 46, height: 46)
+                                .background(.white, in: .circle)
+                                .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                                .transition(.opacity)
+                        }
+                    }
+                    .clipShape(shape)
+                    .overlay { shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
+                    .shadow(color: .black.opacity(isHovered ? 0.32 : 0.14), radius: isHovered ? 16 : 4, y: isHovered ? 9 : 2)
+                    .scaleEffect(isHovered && !reduceMotion ? 1.04 : 1)
+                HStack(spacing: 5) {
+                    Text(facts.filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).monospacedDigit()
+                    if isKept { Image(systemName: "laptopcomputer").accessibilityLabel("On This Mac").help("On This Mac") }
+                    if let coming {
+                        Image(systemName: "arrow.down.circle").accessibilityLabel("To this Mac").help("Coming to this Mac")
+                        Text(coming).monospacedDigit()
+                    }
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(.top, 10)
+                Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(1).padding(.top, 2)
+                if let overview, !overview.isEmpty {
+                    Text(overview).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).padding(.top, 3)
                 }
             }
-            .overlay(alignment: .topTrailing) { if isWatched { WatchedTick().padding(8) } }
-            .overlay {
-                if isHovered || Player.shared.isWaiting(for: playable) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(.black)
-                        .waitsToPlay(playable)
-                        .frame(width: 46, height: 46)
-                        .background(.white, in: .circle)
-                        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
-                        .transition(.opacity)
-                }
-            }
-            .clipShape(shape)
-            .overlay { shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
-            .shadow(color: .black.opacity(isHovered ? 0.32 : 0.14), radius: isHovered ? 16 : 4, y: isHovered ? 9 : 2)
-            .scaleEffect(isHovered && !reduceMotion ? 1.04 : 1)
-    }
-
-    /// Which one it is and what is left, its name, and what happens in it. Its name is underlined under the pointer, where
-    /// a click opens its page.
-    private func words(underlined: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Text(facts.filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).monospacedDigit()
-                if isKept { Image(systemName: "laptopcomputer").accessibilityLabel("On This Mac").help("On This Mac") }
-                if let coming {
-                    Image(systemName: "arrow.down.circle").accessibilityLabel("To this Mac").help("Coming to this Mac")
-                    Text(coming).monospacedDigit()
-                }
-            }
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
-            .padding(.top, 10)
-            Text(title).font(.system(size: 14, weight: .semibold)).underline(underlined).lineLimit(1).padding(.top, 2)
-            if let overview, !overview.isEmpty {
-                Text(overview).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).padding(.top, 3)
-            }
+            .frame(width: EpisodeCard.width, alignment: .leading)
+            .contentShape(.rect)
         }
-        .frame(width: EpisodeCard.width, alignment: .leading)
+        .buttonStyle(Pressable())
+        .disabled(Player.shared.isBusy(besides: playable))
+        .onHover { isHovered = $0 }
+        .animation(Motion.hover, value: isHovered)
+        .help(title)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Plays")
+        .contextMenu { items }
     }
 }
 

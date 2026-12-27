@@ -2161,8 +2161,15 @@ def tv(address, method, path, body=None, key=None):
 def tv_checks(when, address):
     """A TV on the server's network, without Tailscale: it finds the server by Bonjour and its /hello, asks to connect,
     is allowed as the server's own Prism allows it, and calls with the key it gets."""
-    browsed = vm("perl -e 'alarm 8; exec @ARGV' dns-sd -B _prism-tv._tcp local. 2>&1", check=False)
-    check(f'{when}: the server shows on the network for TVs (Bonjour)', re.search(r'\bAdd\b.*_prism-tv\._tcp', browsed))
+    # Browsed over ssh, which macOS lets reach the network as it is: through tart's agent, a LaunchAgent, the browse
+    # itself would wait for a Local Network allowance no one gives, whatever the server says.
+    browsed = ssh(current, "perl -e 'alarm 8; exec @ARGV' dns-sd -B _prism-tv._tcp local. 2>&1").stdout.decode(errors='replace')
+    shown = re.search(r'\bAdd\b.*_prism-tv\._tcp', browsed)
+    check(f'{when}: the server shows on the network for TVs (Bonjour)', shown)
+    if not shown:     # What the front door asked for, and whether macOS's Local Network privacy refused it.
+        print(vm("pgrep -lf 'dns-sd -R'; log show --last 30m --style compact --predicate "
+                 "'process == \"mDNSResponder\" AND eventMessage CONTAINS[c] \"policy\"' 2>/dev/null | tail -n 15",
+                 check=False), flush=True)
     status, hello = tv(address, 'GET', '/hello')
     data = hello.get('data') or {}
     check(f'{when}: a TV on the network gets /hello, with the server’s name but not its owner',
@@ -2172,9 +2179,11 @@ def tv_checks(when, address):
     check(f'{when}: an LG TV asks to connect and gets a number to match',
           status == 200 and re.fullmatch(r'\d{4}', str(asking.get('number', ''))) is not None)
     allowed = helper({'action': 'allow', 'id': asking.get('id', '')})
-    key = None
-    if until(lambda: (tv(address, 'GET', f"/join/{asking.get('id')}")[1].get('data') or {}).get('state') == 'allowed', 30):
-        key = (tv(address, 'GET', f"/join/{asking.get('id')}")[1].get('data') or {}).get('key')
+    # The front door hands the key out once, in the reply that says allowed, and then forgets the request.
+    answer = {}
+    until(lambda: answer.update(tv(address, 'GET', f"/join/{asking.get('id')}")[1].get('data') or {})
+          or answer.get('state') == 'allowed', 30)
+    key = answer.get('key') if answer.get('state') == 'allowed' else None
     check(f'{when}: allowed on the server, it gets its key', isinstance(allowed, dict) and allowed.get('ok') and bool(key))
     status, info = tv(address, 'POST', '/call', {'action': 'serverInfo'}, key=key)
     check(f'{when}: and its key works on the home network',

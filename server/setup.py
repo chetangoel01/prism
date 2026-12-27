@@ -993,10 +993,35 @@ def jellyfin_info():
     stop(f'Jellyfin didn’t start within 5 minutes. {its_log("Jellyfin")}')
 
 
+def opened(app, name):
+    """An app Homebrew installed, ready to start from a LaunchAgent. Homebrew marks an app as downloaded, and macOS then
+    holds its first start at an "Are you sure you want to open it?" prompt, which nobody sees when a LaunchAgent starts
+    it: on a new Mac Jellyfin sat at that prompt and never answered. The person asked setup for the app, so setup
+    answers for them, but only for an app Gatekeeper accepts, as it would before showing that prompt."""
+    marked = subprocess.run(['find', app, '-xattrname', 'com.apple.quarantine', '-print', '-quit'],
+                            capture_output=True, text=True).stdout.strip()
+    if not marked:
+        return
+    with LOG.open('a') as log:
+        log.write(f'\n$ spctl --assess --verbose --type execute {app}\n')
+        log.flush()
+        assessed = subprocess.run(['spctl', '--assess', '--verbose', '--type', 'execute', app], stdout=log,
+                                  stderr=subprocess.STDOUT)
+    # Or the person opened it and said yes themselves, which marks the app's own copy of the mark (0x40).
+    mark = output('xattr', '-p', 'com.apple.quarantine', app).split(';')[0]
+    approved = re.fullmatch(r'[0-9a-fA-F]{1,4}', mark) and int(mark, 16) & 0x40
+    if assessed.returncode and not approved:
+        stop(f'macOS doesn’t accept the {name} app Homebrew installed, so setup didn’t start it. Open {name} in '
+             'Applications once; if macOS won’t, choose Open Anyway in System Settings, Privacy & Security. Then run '
+             'setup again.')
+    run('xattr', '-dr', 'com.apple.quarantine', app)
+
+
 def jellyfin(password, key=None):
     """Jellyfin from Homebrew's app, its first-run wizard and admin, the Movies and Shows libraries (their folders come
     at the end, in touches()), Media Manager's key, VideoToolbox and Quick Connect."""
     brew('jellyfin', cask=True)
+    opened(JELLYFIN_APP.parent, 'Jellyfin')
     version = plistlib.loads((JELLYFIN_APP / 'Info.plist').read_bytes())['CFBundleShortVersionString']
     remember(installed={**answers().get('installed', {}), 'jellyfin': version})
     folder = DATA / 'jellyfin'

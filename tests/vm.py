@@ -2251,6 +2251,11 @@ def fresh(config_path=None):
               final.get('clt') == 'done' and final.get('homebrew') == 'done'
               and vm('test -x /opt/homebrew/bin/brew && xcode-select -p', check=False).strip() == '/Library/Developer/CommandLineTools')
         check(f'{label}: and keeps the Mac awake while it’s plugged in', vm(AC_SLEEP, check=False).strip() == '0')
+        # Homebrew marks Jellyfin's app as downloaded, and macOS holds its first start at a prompt nobody sees.
+        assessed = vm(f"grep -A 3 -F 'spctl --assess' {SETUP_LOG}", check=False)
+        check(f'{label}: setup takes Homebrew’s downloaded mark off Jellyfin, once Gatekeeper accepts it',
+              'accepted' in assessed and 'Notarized Developer ID' in assessed
+              and vm('find /Applications/Jellyfin.app -xattrname com.apple.quarantine -print -quit', check=False).strip() == '')
         address = subprocess.run(['tart', 'ip', name], capture_output=True, text=True).stdout.strip()
         tv_checks(label, address)
         vm('sudo shutdown -r now', check=False, timeout=30)

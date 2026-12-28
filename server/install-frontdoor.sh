@@ -13,19 +13,27 @@ DOMAIN="gui/$(id -u)"
 
 # Setup's folder, label and Python for a new front door. One installed before keeps its own, read from its LaunchAgent,
 # so running this again never moves it, and setup's own Python, a signed copy macOS asks about by name, comes in
-# MEDIA_MANAGER_PYTHON.
+# MEDIA_MANAGER_PYTHON. So does its door for TVs on the home network (frontdoor.py --lan-port), off unless setup's
+# MEDIA_MANAGER_TV_PORT names a port, and kept as it was when that isn't set at all.
 STATE="$HOME/media-server/state"
 LABEL=local.media-manager.frontdoor
 LOG="$HOME/Library/Logs/media-server/frontdoor.log"
+LAN=
 for plist in "$HOME"/Library/LaunchAgents/*.plist; do
   grep -q '/frontdoor.py</string>' "$plist" 2>/dev/null || continue
   LABEL=$(/usr/libexec/PlistBuddy -c 'Print :Label' "$plist")
   STATE=$(dirname "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$plist")")
   LOG=$(/usr/libexec/PlistBuddy -c 'Print :StandardOutPath' "$plist")
   PYTHON=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$plist")
+  LAN=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments' "$plist" | awk '$1 == "--lan-port" {getline; print $1}')
   break
 done
 PYTHON=${MEDIA_MANAGER_PYTHON:-$PYTHON}
+LAN=${MEDIA_MANAGER_TV_PORT-$LAN}
+case $LAN in
+  '' | *[!0-9]*) LAN= DOOR= ;;
+  *) DOOR="<string>--lan-port</string><string>$LAN</string>" ;;
+esac
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
 # frontdoor.json: the owner's login, this Mac's addresses, the server's name and its model, from Tailscale.
@@ -52,7 +60,7 @@ cat > "$PLIST.new" <<PLIST
 <dict>
 	<key>Label</key><string>$LABEL</string>
 	<key>ProgramArguments</key>
-	<array><string>$PYTHON</string><string>$STATE/frontdoor.py</string><string>--port</string><string>$PORT</string><string>--forwarded-port</string><string>$FORWARDED</string></array>
+	<array><string>$PYTHON</string><string>$STATE/frontdoor.py</string><string>--port</string><string>$PORT</string><string>--forwarded-port</string><string>$FORWARDED</string>$DOOR</array>
 	<key>EnvironmentVariables</key>
 	<dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string><key>LANG</key><string>en_US.UTF-8</string><key>MEDIA_MANAGER_HOME</key><string>$STATE</string></dict>
 	<key>RunAtLoad</key><true/>
@@ -74,6 +82,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
 done
 curl -s -o /dev/null "http://127.0.0.1:$PORT/" || { echo "The front door did not start. See $LOG."; exit 1; }
+[ -z "$LAN" ] || echo "TVs on this home network reach the front door at port $LAN, and its streams at $((LAN + 1))."
 [ -f "$STATE/frontdoor-key" ] && grep ' Calls ' "$LOG" | tail -n 1
 
 # Adds these entries; serve's other entries stay. The forward starts each connection with a PROXY line. HTTPS at the

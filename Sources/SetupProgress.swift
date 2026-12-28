@@ -404,6 +404,15 @@ struct SetupReady: View {
                         URL(string: "x-apple.systempreferences:com.apple.Users-Groups-Settings.extension")!)
                 }
             }
+        case "filevault":
+            todo("lock.laptopcomputer", "FileVault is on",
+                 "So after a restart the server waits until someone logs in. With FileVault off, automatic login "
+                 + "brings it back by itself. It’s in Privacy & Security.") {
+                Button("Open Settings") {
+                    NSWorkspace.shared.open(
+                        URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension")!)
+                }
+            }
         default:
             EmptyView()
         }

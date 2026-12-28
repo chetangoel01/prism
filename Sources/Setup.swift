@@ -57,6 +57,8 @@ import SwiftUI
     private(set) var events: [Event] = []
     /// The answers file as the app wrote it: media, name and vpn.
     private(set) var answers: [String: String] = [:]
+    /// Its answer for TVs on this home network, which connect through the front door's door there, without Tailscale.
+    private(set) var tvs = false
     /// The job is loaded, or the run's process is alive and is setup.
     private(set) var isAlive = false
     /// Stored, not worked out from the events, so the app's scenes are drawn again only when it changes.
@@ -186,6 +188,8 @@ import SwiftUI
         let object = (try? Data(contentsOf: Self.answersFile)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
         let given = (object as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
         if given != answers { answers = given }
+        let givenTVs = (object as? [String: Any])?["tvs"] as? Bool ?? false
+        if givenTVs != tvs { tvs = givenTVs }
         if showsDetails {
             let tail = (try? FileHandle(forReadingFrom: Self.log)).flatMap { handle -> Data? in
                 defer { try? handle.close() }
@@ -247,7 +251,7 @@ import SwiftUI
     // MARK: Starting and stopping
 
     /// Set Up: the media folders, the WireGuard file and the answers, then the job.
-    func start(media: URL, name: String, vpn: URL?) async throws {
+    func start(media: URL, name: String, vpn: URL?, tvs: Bool) async throws {
         guard !Self.isReplay else { return }
         let files = FileManager.default
         var isFolder: ObjCBool = false
@@ -267,7 +271,7 @@ import SwiftUI
             try? files.removeItem(at: Self.vpnCopy)     // Else setup.sh installs the one left waiting from before.
         }
         if vpn != nil { try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.vpnCopy.path) }
-        try writeAnswers(media: media.path, name: name, vpn: vpn == nil ? nil : Self.vpnCopy.path)
+        try writeAnswers(media: media.path, name: name, vpn: vpn == nil ? nil : Self.vpnCopy.path, tvs: tvs)
         try await launch()
     }
 
@@ -279,12 +283,12 @@ import SwiftUI
         guard let media = answers["media"], let name = answers["name"] else {
             throw Helper.Failure.refused("Setup’s answers are gone. Choose Change Answers.")
         }
-        try writeAnswers(media: media, name: name, vpn: answers["vpn"])
+        try writeAnswers(media: media, name: name, vpn: answers["vpn"], tvs: tvs)
         try await launch()
     }
 
     /// Choose VPN File… after a run without one: the same answers with this file, and setup again, which carries on
-    /// and does only the VPN. A server set up in Terminal has its media folder and name only in setup.json.
+    /// and does only the VPN. A server set up in Terminal has its answers only in setup.json.
     func addVPN(_ vpn: URL) async throws {
         let saved = (try? Data(contentsOf: Self.state.appending(path: "setup.json")))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
@@ -292,17 +296,19 @@ import SwiftUI
               let name = answers["name"] ?? saved["name"] as? String else {
             throw Helper.Failure.refused("Setup’s answers are gone. Run setup again in Terminal with the VPN file.")
         }
-        try await start(media: URL(filePath: media), name: name, vpn: vpn)
+        try await start(media: URL(filePath: media), name: name, vpn: vpn,
+                        tvs: answers.isEmpty ? saved["tvs"] as? Bool ?? false : tvs)
     }
 
-    private func writeAnswers(media: String, name: String, vpn: String?) throws {
-        let written: [String: Any] = ["media": media, "name": name, "vpn": vpn ?? NSNull()]
+    private func writeAnswers(media: String, name: String, vpn: String?, tvs: Bool) throws {
+        let written: [String: Any] = ["media": media, "name": name, "vpn": vpn ?? NSNull(), "tvs": tvs]
         let data = try JSONSerialization.data(withJSONObject: written)
         try? FileManager.default.removeItem(at: Self.answersFile)
         guard FileManager.default.createFile(atPath: Self.answersFile.path, contents: data,
                                              attributes: [.posixPermissions: 0o600])
         else { throw Helper.Failure.refused("Setup couldn’t save its answers in \(Self.state.path).") }
         answers = ["media": media, "name": name].merging(vpn.map { ["vpn": $0] } ?? [:]) { $1 }
+        self.tvs = tvs
     }
 
     /// Copies the bundled setup, so an update to the app can't change it mid-run, and starts it in this person's
@@ -378,7 +384,7 @@ import SwiftUI
     /// the reply file.
     private static func runAsRoot(_ asked: String) async {
         let names = ["clt": "Apple’s command line tools", "homebrew": "Homebrew", "tailscale": "Tailscale",
-                     "vpn": "the VPN"]
+                     "power": "keeping this Mac awake", "vpn": "the VPN"]
         let parts = asked.split(separator: " ").map(String.init)
         let sums = Bundle.main.object(forInfoDictionaryKey: "SetupRootSHA256") as? String ?? ""
         let files = ["as-root.sh", "install-vpn.sh", "vpn.py"]

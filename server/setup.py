@@ -68,6 +68,7 @@ VPN_STATUS = '/Library/Application Support/Media Manager/vpn/status.json'     # 
 # wireguard-go makes it for its socket when the VPN's daemon starts the tunnel, which the daemon does only after setting
 # qBittorrent's saved bind to nowhere. macOS empties /var/run at each boot.
 TUNNEL_STARTED = '/var/run/wireguard'
+TV_PORT = 4173     # The front door's door on the home network, for TVs without Tailscale (frontdoor.py --lan-port).
 PORTS = {'jellyfin': 8096, 'radarr': 7878, 'sonarr': 8989, 'prowlarr': 9696, 'seerr': 5055, 'audiobookshelf': 13378,
          'bazarr': 6767, 'front door': 4171}
 # Each program a LaunchAgent starts that uses the media, as a copy of its own signed with this Mac's identity (copy()):
@@ -289,6 +290,11 @@ def questions():
             break
         say(problem)
         config = None
+    if not LINUX:
+        before = bool(given.get('tvs'))
+        answer = ask('Will TVs on this home network use the server? They connect without Tailscale. '
+                     f'[{"Y/n" if before else "y/N"}]').lower()
+        remember(tvs=before if not answer else answer in ('y', 'yes'))
     event('questions', 'done')
     return media, name, config
 
@@ -338,6 +344,8 @@ def given_answers():
         media, name, config = Path(given['media']), str(given.get('name') or '').strip(), given.get('vpn')
     except (OSError, ValueError, KeyError, TypeError):
         stop(f'Setup couldn’t read its answers in {ANSWERS}. Set it up again from Prism.', 'questions')
+    if isinstance(given.get('tvs'), bool):     # A Prism from before TVs gives none: the front door keeps its own.
+        remember(tvs=given['tvs'])
     if not media.is_absolute():
         stop(f'{media} isn’t a folder’s full path. Choose the folder again.', 'questions')
     name = name or output('scutil', '--get', 'ComputerName')
@@ -598,28 +606,46 @@ def operator():
         return False
 
 
+def sleeps():
+    """Whether this Mac sleeps while plugged in, or could start up by itself after a power cut and doesn't, as a Mac
+    comes: as-root.sh's power part changes both, as a server asleep can't be reached. setup.sh's sleeps() is the same."""
+    ac = found = False
+    capable = 'autorestart' in output('pmset', '-g', 'cap').split()
+    for line in output('pmset', '-g', 'custom').splitlines():
+        if line[:1] not in (' ', '\t'):
+            ac = line.startswith('AC Power')
+        elif ac and line.split()[:1] == ['sleep'] and line.split()[1:2] != ['0']:
+            found = True
+        elif ac and capable and line.split()[:2] == ['autorestart', '0']:
+            found = True
+    return found
+
+
 def as_root(config):
     """In Terminal, everything that needs the password, together, so it's asked once and nothing later waits on it:
     as-root.sh with the parts this Mac needs. Those are Homebrew's tailscaled as a root service, which starts at boot
-    without a login, with this user as its operator, unless Tailscale is signed in or already runs so; and with a
-    config, the VPN's tunnel. From Prism's setup window, setup.sh runs it before setup.py."""
+    without a login, with this user as its operator, unless Tailscale is signed in or already runs so; keeping the Mac
+    awake on power, unless it is; and with a config, the VPN's tunnel. From Prism's setup window, setup.sh runs it
+    before setup.py."""
     signed = signed_in()
     needs_tailscale = not (signed or operator())
-    if not (needs_tailscale or config):
+    needs_power = sleeps()
+    if not (needs_tailscale or needs_power or config):
         event('password', 'skipped')
     if signed:     # As setup.sh does from Prism's setup window, in the order the app lists them.
         event('tailscale', 'skipped', 'Tailscale is already signed in.')
     if not config:
         event('vpn', 'skipped')
-    if not (needs_tailscale or config):
+    if not (needs_tailscale or needs_power or config):
         return
-    sentence = 'Setup needs your Mac’s password once, for ' + ' and '.join(
-        ['Tailscale'] * needs_tailscale + ['the VPN'] * bool(config)) + '.'
+    what = ['Tailscale'] * needs_tailscale + ['keeping this Mac awake'] * needs_power + ['the VPN'] * bool(config)
+    sentence = f'Setup needs your Mac’s password once, for {", ".join(what[:-1]) + " and " if what[1:] else ""}{what[-1]}.'
     say(sentence)
     event('password', 'asking', sentence)
     if subprocess.run(['sudo', '-v']).returncode:
         stop('Setup needs your password to go on. Run it again when you have it.')
-    parts = [pwd.getpwuid(os.getuid()).pw_name, PROGRESS, *['tailscale'] * needs_tailscale,
+    # The VPN's arguments follow its part, so it goes last.
+    parts = [pwd.getpwuid(os.getuid()).pw_name, PROGRESS, *['tailscale'] * needs_tailscale, *['power'] * needs_power,
              *(['vpn', config, STATE, QBITTORRENT, QBITTORRENT_INI] if config else [])]
     with LOG.open('a') as log:
         log.write(f'\n$ sudo sh as-root.sh {" ".join(map(str, parts))}\n')
@@ -967,10 +993,35 @@ def jellyfin_info():
     stop(f'Jellyfin didn’t start within 5 minutes. {its_log("Jellyfin")}')
 
 
+def opened(app, name):
+    """An app Homebrew installed, ready to start from a LaunchAgent. Homebrew marks an app as downloaded, and macOS then
+    holds its first start at an "Are you sure you want to open it?" prompt, which nobody sees when a LaunchAgent starts
+    it: on a new Mac Jellyfin sat at that prompt and never answered. The person asked setup for the app, so setup
+    answers for them, but only for an app Gatekeeper accepts, as it would before showing that prompt."""
+    marked = subprocess.run(['find', app, '-xattrname', 'com.apple.quarantine', '-print', '-quit'],
+                            capture_output=True, text=True).stdout.strip()
+    if not marked:
+        return
+    with LOG.open('a') as log:
+        log.write(f'\n$ spctl --assess --verbose --type execute {app}\n')
+        log.flush()
+        assessed = subprocess.run(['spctl', '--assess', '--verbose', '--type', 'execute', app], stdout=log,
+                                  stderr=subprocess.STDOUT)
+    # Or the person opened it and said yes themselves, which marks the app's own copy of the mark (0x40).
+    mark = output('xattr', '-p', 'com.apple.quarantine', app).split(';')[0]
+    approved = re.fullmatch(r'[0-9a-fA-F]{1,4}', mark) and int(mark, 16) & 0x40
+    if assessed.returncode and not approved:
+        stop(f'macOS doesn’t accept the {name} app Homebrew installed, so setup didn’t start it. Open {name} in '
+             'Applications once; if macOS won’t, choose Open Anyway in System Settings, Privacy & Security. Then run '
+             'setup again.')
+    run('xattr', '-dr', 'com.apple.quarantine', app)
+
+
 def jellyfin(password, key=None):
     """Jellyfin from Homebrew's app, its first-run wizard and admin, the Movies and Shows libraries (their folders come
     at the end, in touches()), Media Manager's key, VideoToolbox and Quick Connect."""
     brew('jellyfin', cask=True)
+    opened(JELLYFIN_APP.parent, 'Jellyfin')
     version = plistlib.loads((JELLYFIN_APP / 'Info.plist').read_bytes())['CFBundleShortVersionString']
     remember(installed={**answers().get('installed', {}), 'jellyfin': version})
     folder = DATA / 'jellyfin'
@@ -1017,6 +1068,10 @@ def jellyfin_setup(password, key, encoding):
 
 NODE = '/opt/homebrew/opt/node@22/bin'     # Seerr and Audiobookshelf ask for Node 22.
 ABS = ('v2.38.0', '1430c9fc642d586ff91c8d4cbed20aab2c47e473')     # Audiobookshelf's release tag and that tag's commit.
+# The nunicode SQLite library Audiobookshelf v2.38.0 downloads for itself (BinaryManager.js, version 1.2): arm64 and
+# Intel in one.
+ABS_NUNICODE = ('https://github.com/mikiher/nunicode-sqlite/releases/download/v1.2/libnusqlite3-osx-arm64.zip',
+                '46dc4c6dd018027d4d5737314a2ca6b41339e5d2e50dc9bd31036d043a840abe')
 ABS_URL = 'http://127.0.0.1:13378'
 SEERR = ('v3.5.2', '18a90b4ed962cc56abc9087e305da5c18a3c7275')     # Its release tag and that tag's commit, whose archive can't change.
 
@@ -1084,8 +1139,10 @@ def seerr_setup(jellyfin_password, keys, folders):
 def audiobookshelf(password):
     """Audiobookshelf, built from its release, and its admin; its library at books/ comes at the end, in touches(). It
     runs on a copy of Node 22 of its own (node_copy()), so macOS asks about Audiobookshelf, not about Node. It listens
-    on every address, as phones play books from it at the server's tailnet address. It brings its own ffmpeg, as it
-    refuses Homebrew's."""
+    on every address, as phones play books from it at the server's tailnet address. Its own check of its programs is
+    off: it takes only ffmpeg 5.1, and otherwise downloads one that's Intel-only, which a Mac without Rosetta, as each
+    new Mac comes, can't run, so it exits at every start. It runs on Homebrew's ffmpeg instead, as its Docker image runs
+    on Alpine's, with the nunicode library it would have downloaded (ABS_NUNICODE), for searches that ignore accents."""
     tag, commit = ABS
     folder, data = APPS / 'audiobookshelf', DATA / 'audiobookshelf'
     if answers().get('installed', {}).get('audiobookshelf') != tag:
@@ -1095,10 +1152,18 @@ def audiobookshelf(password):
         run(f'{NODE}/npm', 'run', 'generate', cwd=folder / 'client', env=node_environment())
         run(f'{NODE}/npm', 'ci', '--omit=dev', cwd=folder, env=node_environment())
         remember(installed={**answers().get('installed', {}), 'audiobookshelf': tag})
+    url, sha256 = ABS_NUNICODE
+    nunicode = APPS / 'nunicode'
+    if answers().get('installed', {}).get('nunicode') != sha256 or not (nunicode / 'libnusqlite3.dylib').exists():
+        unpack(url, nunicode, sha256)
+        remember(installed={**answers().get('installed', {}), 'nunicode': sha256})
     data.mkdir(parents=True, exist_ok=True)     # It makes its folders only one level deep.
     changed = node_copy(ABS_NODE, 'audiobookshelf')
     service = agent('audiobookshelf', [ABS_NODE, 'index.js'], {'NODE_ENV': 'production', 'PORT': '13378',
-                    'CONFIG_PATH': str(data / 'config'), 'METADATA_PATH': str(data / 'metadata')}, folder=folder)
+                    'CONFIG_PATH': str(data / 'config'), 'METADATA_PATH': str(data / 'metadata'),
+                    'SKIP_BINARIES_CHECK': '1', 'FFMPEG_PATH': '/opt/homebrew/bin/ffmpeg',
+                    'FFPROBE_PATH': '/opt/homebrew/bin/ffprobe',
+                    'NUSQLITE3_PATH': str(nunicode / 'libnusqlite3.dylib')}, folder=folder)
     if changed:
         restart('audiobookshelf')
     return service, audiobookshelf_admin(password)
@@ -1442,7 +1507,12 @@ def install_helper(name):
         (STATE / file).chmod(0o755)
     server = STATE / 'server.json'
     server.write_text(json.dumps({'name': name}))
-    run('/bin/sh', SERVER / 'install-frontdoor.sh', env={**os.environ, 'MEDIA_MANAGER_PYTHON': str(HELPER_PYTHON)})
+    # The door for TVs on the home network, as answered; with no answer, as from a Prism from before TVs, the front door
+    # keeps the one it had.
+    tvs = answers().get('tvs')
+    door = {} if tvs is None else {'MEDIA_MANAGER_TV_PORT': str(TV_PORT) if tvs else ''}
+    run('/bin/sh', SERVER / 'install-frontdoor.sh',
+        env={**os.environ, 'MEDIA_MANAGER_PYTHON': str(HELPER_PYTHON), **door})
     remember(installed={**answers().get('installed', {}), 'front door': True})
 
 
@@ -1503,14 +1573,15 @@ def finish(secret, downloads, name, port=None):
         say(f'- Get a WireGuard config with port forwarding from {"Proton VPN" if LINUX else "your VPN"}, then run setup '
             'again to turn on downloads. Proton VPN’s steps: https://protonvpn.com/support/wireguard-configurations')
     # The services start at login. With FileVault on, macOS can't log in by itself, which checks() said.
-    autologin = not (LINUX or filevault() or output('defaults', 'read', '/Library/Preferences/com.apple.loginwindow',
-                                                     'autoLoginUser'))
+    locked = not LINUX and filevault()
+    autologin = not (LINUX or locked or output('defaults', 'read', '/Library/Preferences/com.apple.loginwindow',
+                                               'autoLoginUser'))
     if autologin:
         say('- Turn on “Automatically log in as” in System Settings, Users & Groups, so the server comes back by itself '
             'after a power cut.')
     event('ready', 'done', 'Your server is set up.', name=name,
           todo=[{'id': 'indexer', 'url': 'http://127.0.0.1:9696'}, *[{'id': 'vpn'}] * (not downloads),
-                *[{'id': 'autologin'}] * autologin, {'id': 'password', 'new': new}])
+                *[{'id': 'autologin'}] * autologin, *[{'id': 'filevault'}] * locked, {'id': 'password', 'new': new}])
     if new:
         remember(**{'password shown': True})
     event('run', 'done')
@@ -1821,8 +1892,10 @@ def main():
     say('Setup goes on by itself from here.')
     say('As each service starts, macOS shows a notice and lists it in System Settings, under Login Items.')
     event('jellyfin', 'running', 'Installing what the services run on.')
-    brew('node@22', 'ffmpeg', 'qrencode', BAZARR_PYTHON)
-    # Homebrew's ffmpeg joins a book's files into one for the phones.
+    # Homebrew's ffmpeg joins a book's files into one for the phones. Bazarr opens .rar subtitles with the first of unar,
+    # unrar and 7z it finds, and without one on PATH runs the unrar in its release, which is an Intel program even in its
+    # arm64 folder: on a Mac without Rosetta, as each new Mac comes, Bazarr then exits at every start.
+    brew('node@22', 'ffmpeg', 'qrencode', 'unar', BAZARR_PYTHON)
     settings = {**saved_settings(), 'media': str(media), 'services': {}, 'ffmpeg': '/opt/homebrew/bin/ffmpeg'}
     doing('jellyfin', 'Setting up Jellyfin.')
     settings['jellyfin'] = jellyfin(secret, settings.get('jellyfin', {}).get('key'))

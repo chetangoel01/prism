@@ -160,12 +160,22 @@ event checks done ""
 event questions done ""
 
 # What needs root this time, and the password dialog only then: the command line tools and Homebrew where they're
-# missing; Tailscale's service unless it's signed in, or runs with this person as its operator; and a waiting VPN file.
+# missing; Tailscale's service unless it's signed in, or runs with this person as its operator; keeping the Mac awake
+# on power, which a Mac comes without, as setup.py's sleeps() reads it; and a waiting VPN file, last, as its arguments
+# follow the parts.
 parts= what=
 need() {
   parts="$parts $1"
   what="$what
 $2"
+}
+sleeps() {
+  capable=$(pmset -g cap 2>/dev/null | grep -cw autorestart) || capable=0
+  pmset -g custom 2>/dev/null | awk -v capable="$capable" '
+    /^[^ \t]/ { ac = /^AC Power/ }
+    ac && $1 == "sleep" && $2 != 0 { found = 1 }
+    ac && $1 == "autorestart" && $2 == 0 && capable > 0 { found = 1 }
+    END { exit !found }'
 }
 [ -e /Library/Developer/CommandLineTools/usr/bin/git ] || need clt "Apple’s command line tools"
 [ -x "$BREW" ] || need homebrew Homebrew
@@ -182,6 +192,9 @@ if [ -n "$tailscale" ]; then
 fi
 if [ "$state" != Running ] && [ "$operator" != "$(id -un)" ]; then
   need tailscale Tailscale
+fi
+if sleeps; then
+  need power "keeping this Mac awake"
 fi
 if [ -f "$VPN" ]; then
   need vpn "the VPN"

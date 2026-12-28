@@ -2,19 +2,21 @@
 # Everything setup does as root, each part only when it's asked for, so the Mac's password is asked once:
 #
 #     sudo sh server/as-root.sh PERSON PROGRESS [clt] [homebrew] [tailscale] \
-#         [vpn CONFIG STATE QBITTORRENT_URL QBITTORRENT_INI]
+#         [vpn CONFIG STATE QBITTORRENT_URL QBITTORRENT_INI] [power]
 #
 # clt installs Apple's command line tools as Homebrew's installer does; homebrew, Homebrew from its signed .pkg;
 # tailscale, Homebrew's Tailscale with tailscaled as a root service, so it starts at boot without a login, and PERSON as
 # its operator, so the sign-in and `tailscale serve` that follow run as PERSON; vpn, wireguard-go and wireguard-tools
-# and the tunnel (install-vpn.sh, beside this file, with the arguments it takes). Homebrew's commands run as PERSON, as
+# and the tunnel (install-vpn.sh, beside this file, with the arguments it takes); power keeps the Mac awake while it's
+# plugged in (its display still sleeps), and where the Mac can, has it start up by itself after a power cut, as a Mac
+# comes set to sleep, and a server asleep can't be reached. Homebrew's commands run as PERSON, as
 # Homebrew refuses root. In Terminal, setup.py runs it with sudo; from Prism's setup window, setup.sh runs a copy that
 # root checked against the hashes the app was built with. Each part appends its events to PROGRESS, setup's progress
 # file, as PERSON, so the file stays theirs and root never writes through a link put in its place.
 set -eu
 [ "$(id -u)" = 0 ] || { echo "Run it with sudo."; exit 1; }
 usage() {
-  echo "Usage: sudo sh as-root.sh PERSON PROGRESS [clt] [homebrew] [tailscale] [vpn CONFIG STATE QBITTORRENT_URL QBITTORRENT_INI]"
+  echo "Usage: sudo sh as-root.sh PERSON PROGRESS [clt] [homebrew] [tailscale] [vpn CONFIG STATE QBITTORRENT_URL QBITTORRENT_INI] [power]"
   exit 1
 }
 [ $# -ge 2 ] || usage
@@ -28,12 +30,13 @@ CLT=/Library/Developer/CommandLineTools
 # The team ID of the Developer ID that signs Homebrew's .pkg, read off pkgutil --check-signature of release 7.0.20.
 HOMEBREW_TEAM=927JGANW46
 
-clt=false homebrew=false tailscale=false vpn=false
+clt=false homebrew=false tailscale=false vpn=false power=false
 while [ $# -gt 0 ]; do
   case $1 in
     clt) clt=true ;;
     homebrew) homebrew=true ;;
     tailscale) tailscale=true ;;
+    power) power=true ;;
     vpn) [ $# -ge 5 ] || usage; vpn=true CONFIG=$2 STATE=$3 QBITTORRENT=$4 INI=$5; shift 4 ;;
     *) usage ;;
   esac
@@ -85,13 +88,31 @@ if $homebrew; then
   # In a folder only root can change, so the package checked is the one installed.
   folder=$(mktemp -d /tmp/media-manager-homebrew.XXXXXX)
   trap 'rm -rf "$folder"' EXIT
-  curl -fsSL --retry 3 -o "$folder/Homebrew.pkg" https://github.com/Homebrew/brew/releases/latest/download/Homebrew.pkg ||
-    stop "Setup couldn’t download Homebrew. Check the Mac is online, then run setup again."
-  signature=$(pkgutil --check-signature "$folder/Homebrew.pkg" 2>&1) || signature=
-  echo "$signature"
-  printf '%s\n' "$signature" | grep -q 'Status: signed by a developer certificate issued by Apple for distribution' &&
-    printf '%s\n' "$signature" | grep -qE "^ *1\. Developer ID Installer: .*\($HOMEBREW_TEAM\)$" ||
-    stop "The Homebrew package setup downloaded isn’t signed by Homebrew, so setup didn’t install it. Run setup again; if it happens again, install Homebrew from brew.sh, then run setup again."
+  # GitHub's download can break off partway, and curl's own retries leave a reset connection alone. A package cut short
+  # reads as unsigned, so each try is downloaded and checked whole, three at most.
+  signed=false
+  signature=
+  for try in 1 2 3; do
+    rm -f "$folder/Homebrew.pkg"
+    if curl -fsSL --retry 3 --retry-all-errors -o "$folder/Homebrew.pkg" \
+         https://github.com/Homebrew/brew/releases/latest/download/Homebrew.pkg; then
+      signature=$(pkgutil --check-signature "$folder/Homebrew.pkg" 2>&1) || true
+      echo "Homebrew.pkg, try $try, $(stat -f %z "$folder/Homebrew.pkg") bytes:"
+      echo "$signature"
+      if printf '%s\n' "$signature" | grep -q 'Status: signed by a developer certificate issued by Apple for distribution' &&
+         printf '%s\n' "$signature" | grep -qE "^ *1\. Developer ID Installer: .*\($HOMEBREW_TEAM\)$"; then
+        signed=true
+        break
+      fi
+    fi
+    [ "$try" = 3 ] || sleep 5
+  done
+  if ! $signed; then
+    # A status means pkgutil read a whole package, and it isn't Homebrew's.
+    printf '%s\n' "$signature" | grep -q 'Status:' &&
+      stop "The Homebrew package setup downloaded isn’t signed by Homebrew, so setup didn’t install it. Run setup again; if it happens again, install Homebrew from brew.sh, then run setup again."
+    stop "Setup couldn’t download Homebrew whole. Check the Mac is online, then run setup again."
+  fi
   installer -pkg "$folder/Homebrew.pkg" -target / || stop "Homebrew’s installer failed. Run setup again."
   [ -x "$BREW" ] || stop "Homebrew didn’t install. Run setup again."
   event homebrew done ""
@@ -130,5 +151,14 @@ if $vpn; then
   else
     echo "$said"
     stop "$(printf '%s\n' "${said:-The VPN didn’t come up.}" | tail -n 1) Run setup again once that’s fixed."
+  fi
+fi
+
+# Last, and never a reason to stop: the server works without it, only not while the Mac sleeps. It has no row of its own
+# in the app, so it writes no event.
+if $power; then
+  pmset -c sleep 0 || echo "pmset couldn’t keep this Mac awake on power."
+  if pmset -g cap | grep -qw autorestart; then
+    pmset -a autorestart 1 || echo "pmset couldn’t have this Mac start up after a power cut."
   fi
 fi

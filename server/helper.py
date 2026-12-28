@@ -2591,12 +2591,80 @@ def link(speed):
     return {}
 
 
-def stream_words(wide, high, range_type, rate=None):
-    """What streams, for the Quality menu's Automatic: "4K HDR · 12 Mbps", "4K Dolby Vision · Original", "8 Mbps"."""
+def stream_words(wide, high, range_type, rate=None, whole=True):
+    """What streams, for the Quality menu's Automatic: "4K HDR · 12 Mbps", "4K Dolby Vision · Original", "8 Mbps". The
+    original's picture with its sound converted (TrueHD or DTS, say, or 7.1 mixed down to 5.1) is "Original picture"."""
     kind = RANGE_NAMES.get(range_type or 'SDR', '')
     picture = ' '.join(filter(None, (picture_size(wide, high) if wide and high else '',
                                      'HDR' if kind in ('HDR10', 'HDR10+') else kind)))
-    return ' · '.join(filter(None, (picture, 'Original' if rate is None else f'{max(round(rate / 1e6), 1)} Mbps')))
+    return ' · '.join(filter(None, (picture, ('Original' if whole else 'Original picture') if rate is None
+                                    else f'{max(round(rate / 1e6), 1)} Mbps')))
+
+
+# What a stream's TranscodingUrl says Jellyfin was asked, by its own names: TranscodeReasons, VideoBitrate, AudioBitrate.
+def asked_of(source):
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(source.get('TranscodingUrl') or '').query)
+    return {'reasons': [r for r in (query.get('TranscodeReasons') or [''])[0].split(',') if r],
+            **{k: int(query[k][0]) if (query.get(k) or [''])[0].isdigit() else 0 for k in ('VideoBitrate', 'AudioBitrate')}}
+
+
+def stream_copies(picture, reasons=()):
+    """Whether Jellyfin's stream (VIDEO_PROFILE) sends the file's own picture: its codec is on the profile's list, it
+    meets that codec's conditions there, as Jellyfin checks them only once the copy starts, and none of Jellyfin's
+    reasons for the stream is about the picture. Anything else it converts to H.264 (SDR), as a VP9 or AV1 file always."""
+    codec = picture.get('Codec')
+    rules = next((p['Conditions'] for p in VIDEO_PROFILE['CodecProfiles'] if p['Codec'] == codec), None)
+    if rules is None or codec not in VIDEO_PROFILE['TranscodingProfiles'][0]['VideoCodec'].split(','):
+        return False
+    # A condition that isn't IsRequired holds where Jellyfin doesn't know the value, as for a profile it didn't read.
+    has = {'VideoProfile': (picture.get('Profile') or '').lower(), 'VideoRangeType': (picture.get('VideoRangeType') or 'SDR').lower()}
+    return (all(has[rule['Property']] in rule['Value'].lower().split('|') or not has[rule['Property']] and not rule['IsRequired']
+                for rule in rules)
+            and not any(r.startswith(PICTURE_REASONS) for r in reasons))
+
+
+def stream_keeps_sound(sound, reasons=()):
+    """Whether Jellyfin's stream sends this sound as it is: a codec on the profile's list, in no more channels than it
+    allows (more are mixed down to 5.1), and no reason of Jellyfin's about the sound."""
+    profile = VIDEO_PROFILE['TranscodingProfiles'][0]
+    return (sound.get('Codec') in profile['AudioCodec'].split(',') and (sound.get('Channels') or 0) <= int(profile['MaxAudioChannels'])
+            and not any(r.startswith('Audio') for r in reasons))
+
+
+def converted_rate(own, sound=None, cap=0):
+    """About how many bits a second Jellyfin's stream carries when it converts this file's picture to H.264, under `cap`
+    (0 for none), by Jellyfin's own sum (EncodingHelper.GetVideoBitrateParamValue and ScaleBitrate, 10.11): the picture's
+    bitrate, raised for a low one, for one of more than 8 bits, and by how many more bits H.264 needs than HEVC or VP9
+    (1/0.6) or AV1 (1/0.5) for the same picture, then held to what was asked; and the sound's. A 4K VP9 picture at 11.2
+    Mbps comes to 18.7 (seen on a new server, Dec 28): more than the file, which the apps took for what streamed."""
+    picture = next(iter(streams(own, 'Video')), {})
+    total = own.get('Bitrate') or 0
+    rate = picture.get('BitRate') or total
+    sound_rate = ((sound.get('BitRate') or 640_000) if stream_keeps_sound(sound) else 640_000) if sound else 0
+    asked = max((cap or VIDEO_PROFILE['MaxStreamingBitrate']) - sound_rate, 64_000)
+    if not rate:
+        return 0
+    video = min(rate * (2.5 if rate <= 2_000_000 else 2 if rate <= 3_000_000 else 1), asked)
+    if (picture.get('BitDepth') or 8) > 8:
+        video *= 1.5 if rate <= 4_000_000 else 1.2 if rate <= 8_000_000 else 1.1 if rate <= 12_000_000 else 1.05
+    scale = 1 / {'hevc': 0.6, 'h265': 0.6, 'vp9': 0.6, 'av1': 0.5}.get(picture.get('Codec'), 1)
+    scale = (max(scale, 4) if video <= 500_000 else max(scale, 3) if video <= 1_000_000 else max(scale, 2.5) if video <= 2_000_000
+             else max(scale, 2) if video <= 3_000_000 else 1 if video >= 30_000_000 else scale)
+    return int(min(video * scale, asked) + sound_rate)
+
+
+def full_rate(own, sound=None, reasons=()):
+    """What a stream of this file carries with no cap, for Automatic: the file's own bitrate where Jellyfin sends its
+    picture as it is, else its conversion's. `reasons` are Jellyfin's for a stream with no cap, where it was asked for one."""
+    picture = next(iter(streams(own, 'Video')), {})
+    copied = stream_copies(picture, reasons)
+    return (own.get('Bitrate') or 0) if copied else converted_rate(own, sound) or own.get('Bitrate') or 0
+
+
+def listed_rate(master):
+    """The bits a second Jellyfin's list of streams gives its first stream (BANDWIDTH): its own sum of what it sends."""
+    found = re.search(r'^#EXT-X-STREAM-INF:(?:.*,)?BANDWIDTH=(\d+)', master or '', re.M)
+    return int(found[1]) if found else 0
 
 
 def jellyfin_key():
@@ -3053,7 +3121,7 @@ def stream_video(what, id, device, from_start, max_bitrate, burn, audio, times):
     if max_bitrate < 0:
         locating.join(6)
         network = located.get('network', 'relayed')
-        max_bitrate = automatic_cap(network, own.get('Bitrate') or 0)
+        max_bitrate = automatic_cap(network, full_rate(own, sound_of(own, audio if audio >= 0 else None)))
         times.steps.update(network='home' if network == 'home' else 'relayed' if network == 'relayed' else 'away',
                            startCap=max_bitrate)
         times.lap('located')
@@ -3131,21 +3199,31 @@ def stream_video(what, id, device, from_start, max_bitrate, burn, audio, times):
     times.lap('details')
     warming.join(WARM_WAIT)
     times.lap('warm')
-    streamed = plan['total'] if plan else min(source.get('Bitrate') or bitrate, bitrate)
-    picture = next(iter(streams(own, 'Video')), {})
+    # What streams, in bits a second and in words. "Original" only for the file's own picture, sent as it is: a picture
+    # Jellyfin converts (a VP9 or AV1 file, say, or subtitles burned in) streams as H.264 at Jellyfin's own bitrate,
+    # which can be more than the file's.
+    picture, sound, reasons = next(iter(streams(own, 'Video')), {}), sound_of(own, audio if audio >= 0 else None), asked_of(source)['reasons']
+    capped = bool(max_bitrate and max_bitrate < (own.get('Bitrate') or 0))
     if plan:
+        streamed = plan['total']
         words = stream_words(plan['wide'], plan['high'], {'SDR': 'SDR', 'HLG': 'HLG'}.get(plan['kind'], 'HDR10'), plan['total'])
-    elif burn < 0 and not (max_bitrate and max_bitrate < (own.get('Bitrate') or 0)):
-        words = stream_words(picture.get('Width'), picture.get('Height'), picture.get('VideoRangeType'))
+    elif burn < 0 and not capped and stream_copies(picture, reasons):
+        streamed = min(source.get('Bitrate') or bitrate, bitrate)
+        words = stream_words(picture.get('Width'), picture.get('Height'), picture.get('VideoRangeType'),
+                             whole=not sound or stream_keeps_sound(sound, reasons))
     else:
-        words = stream_words(0, 0, None, streamed)     # Jellyfin's H.264, its size its own.
+        streamed = listed_rate(master) or converted_rate(own, sound, 0 if bitrate >= VIDEO_PROFILE['MaxStreamingBitrate'] else bitrate)
+        # Converted at the file's own size, but under a cap Jellyfin may make it smaller.
+        words = (stream_words(0, 0, None, streamed) if capped else
+                 stream_words(picture.get('Width'), picture.get('Height'), 'SDR', streamed))
     return {**shown, 'session': info['PlaySessionId'],
             'url': url, 'mime': None,
             # A phone's: the list of streams, with this device's sign-in in it as `url` has.
             **({'master': listed} if from_phone() else {}),
-            # What streams, and what the file has: a Mac that measured a slow link once can see the original fits now.
+            # What streams, and what a stream with no cap carries (full_rate): a Mac that measured a slow link once can see
+            # the original fits now.
             'bitrate': streamed,
-            'sourceBitrate': source.get('Bitrate') or 0,
+            'sourceBitrate': full_rate(own, sound, () if capped or burn >= 0 else reasons),
             # The cap it streams under (0 for none): Automatic's start (-1) is the server's to pick. What streams, in words.
             'cap': max_bitrate, 'stream': words,
             **({'network': 'home' if located['network'] == 'home' else 'away'} if 'network' in located else {}),

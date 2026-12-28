@@ -18,13 +18,16 @@
 # from FILE.
 #
 # Both ways, setup writes its progress to ~/media-server/state/setup-progress.jsonl, one JSON event per line, for the
-# app: this script starts the file, and everything after it appends.
+# app: this script starts the file, and everything after it appends. On a Mac, what it installs outside ~/media-server
+# goes to setup-added.txt beside it, for the uninstall (server/uninstall-root.sh), which removes only what was there:
+# this script makes the file, once, so when it was made says when the list began.
 set -eu
 ARCHIVE=${MEDIA_MANAGER_ARCHIVE:-https://github.com/chetangoel01/prism/archive/refs/heads/main.tar.gz}
 BREW=/opt/homebrew/bin/brew
 STATE=$HOME/media-server/state
 PROGRESS=$STATE/setup-progress.jsonl
 LOG=$HOME/Library/Logs/media-server/setup.log
+ADDED=$STATE/setup-added.txt
 FREE=10     # GB setup needs: 6.2 at most with a VPN config, measured in the VM, and room for Homebrew's updates.
 ANSWERS= mode=terminal
 if [ "${1:-}" = --answers ] && [ $# = 2 ]; then
@@ -55,7 +58,8 @@ stop() {
   fail "$1"
 }
 
-# Homebrew's Python on a Mac, which setup.py and the helper run on, where it's missing: about half a minute.
+# Homebrew's Python on a Mac, which setup.py and the helper run on, where it's missing: about half a minute. It goes in
+# setup-added.txt with what came with it.
 homebrew_python() {
   step=python
   if [ -x "$PYTHON" ]; then
@@ -63,7 +67,11 @@ homebrew_python() {
   else
     printf '%s\n' "Installing Python with Homebrew."
     event python running "Installing Python."
+    before=$("$BREW" list --formula -1 2>/dev/null) || before=
     "$BREW" install --quiet python || stop "Homebrew couldn’t install Python. Run setup again."
+    "$BREW" list --formula -1 2>/dev/null | awk -v before="$before" '
+      BEGIN {n = split(before, had, "\n"); for (i = 1; i <= n; i++) seen[had[i]] = 1}
+      !($0 in seen) {print "formula " $0}' >> "$ADDED"
     event python done ""
   fi
 }
@@ -76,6 +84,7 @@ event checks running ""
 computer=Mac
 case "$(uname -s)" in
   Darwin)
+    [ -e "$ADDED" ] || : > "$ADDED"
     [ "$(uname -m)" = arm64 ] || stop "Prism's server needs a Mac with Apple silicon."
     version=$(sw_vers -productVersion)
     [ "${version%%.*}" -ge 15 ] || stop "This Mac has macOS $version. Prism's server needs macOS 15 or later."

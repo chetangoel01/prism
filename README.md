@@ -625,6 +625,45 @@ and to 127.0.0.1. Run it, then run `install-frontdoor.sh` again. Until then, or 
 door starts, calls run the helper directly. Pairing and downloads always do. Calls over this ssh key don't use the
 helper the front door keeps loaded, so each one starts the helper.
 
+### Uninstalling
+
+**Uninstall Prism…**, at the bottom of Prism's settings (General), takes Prism off the Mac, and the server setup made
+there, if there is one. So does this line in Terminal, which asks first:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/chetangoel01/prism/main/uninstall.sh | sh
+```
+
+or, from a copy of this repository, `sh uninstall.sh`; `--list` says what would go and changes nothing. Both say what
+they will remove and what stays before anything goes, and ask for the Mac's password once, first, only when something
+needs root, so a password not given leaves everything as it was. What goes: Prism, with its settings, pictures and
+offline downloads; the services and their LaunchAgents; `~/media-server` and the server's logs; the VPN's daemon and
+its folder; the server's password and signing keychain in the Keychain; the front door's key in
+`~/.ssh/authorized_keys`; and what setup installed outside `~/media-server`: Homebrew's packages (Jellyfin with what
+its app keeps, which Homebrew moves to the Trash), Tailscale's service (this Mac signs out of the tailnet), Homebrew
+itself once nothing else is in it, Apple's command line tools once Homebrew is gone, and the Mac's sleep on power as it
+was. What was on the Mac before setup stays: a Homebrew of your own, and its packages, a Tailscale of your own, which
+keeps everything but the server's two entries in `tailscale serve`, and anything setup didn't install. A package setup
+installed that one of yours needs stays too, and the uninstall says which.
+
+The media stays unless you ask: in the app, Also delete my media, which is off; in Terminal, a second question,
+`[y/N]`, or `--media` (`--keep-media` to keep it without asking, `--yes` to ask nothing). It deletes only the
+`movies`, `shows`, `books` and `downloads` folders setup made in the media folder, and that folder if nothing else is
+left in it.
+
+Setup knows what it installed because it writes it down: `~/media-server/state/setup-added.txt`, made at its first run,
+gets a line for each thing it installs outside `~/media-server` (`clt`, `homebrew`, `formula NAME` for each formula
+Homebrew installed, those that came with one too, `cask NAME`, and `power SLEEP AUTORESTART`, the values it changed).
+On a server set up before that file, the uninstall finds the rest by when each was installed: since `~/media-server`
+was made and before the file was, Homebrew and the command line tools by their package receipts and a formula by its
+`INSTALL_RECEIPT.json`, when it's one setup installs or came with one; and Jellyfin by `setup.json`, as setup never
+takes over a Jellyfin it didn't install. The caches its builds left in your home folder before they kept them in
+`~/media-server/apps` go the same way. `server/uninstall-root.sh` holds these rules and does the part that needs root;
+Prism runs it as it runs setup's (see [How Prism's setup window runs setup](#how-prisms-setup-window-runs-setup)),
+checked against `UninstallRootSHA256` in its `Info.plist`, then starts `uninstall.sh` from a copy of its own and quits
+when only Prism's own files are left, which `uninstall.sh` removes once it has. The uninstall is for a Mac: a server on
+Linux is its Docker containers and `~/media-server`, which it doesn't remove yet.
+
 ## Connecting
 
 ### Building the apps

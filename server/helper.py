@@ -4881,7 +4881,11 @@ def requests():
         raise Refused('Seerr is not answering.') from None
     jobs = [j for j in selector_jobs() if j.get('state') not in ('done', 'removed', 'cancelled', 'downloading', 'paused')
             and not j.get('better')]     # A better copy of a lesser one in the library isn't anyone's request.
-    return {'requests': listed, 'looking': looking_for(jobs)}
+    looking = looking_for(jobs)
+    # A server with a selector has it find every copy: its Radarr and Sonarr have no search sites of their own.
+    with contextlib.suppress(Exception):     # Without what became of the rest, the list is as before.
+        looking += [] if SELECTOR else what_happened(listed, looking)
+    return {'requests': listed, 'looking': looking}
 
 
 def looking_for(jobs):
@@ -4927,6 +4931,183 @@ def job_titles(jobs):
             shows = {show['id']: show for show in arr('sonarr', 'series')}
             episodes = {f"tv:{e['id']}": e for e in arr('sonarr', 'episode?' + '&'.join('episodeIds=' + w for w in wanted))}
     return movies, shows, episodes
+
+
+# What became of a request no selector is finding a copy for, as on a new server, which has none. Radarr and Sonarr
+# search once, as they're given a title, and after that take only a copy a site's feed lists as new: a request they
+# found nothing for, couldn't look for or couldn't download waited as "Looking or downloading" without a word more
+# (seen on a new server, Dec 28). Each gets a row in `looking` as the selector's do, with no state, saying what
+# happened, under which the apps offer Choose a Copy.
+
+SEARCHING_FOR = 120     # Seconds after Radarr or Sonarr is given a title that its first search may still be going.
+
+
+def ago(stamp, now=None):
+    """'just now', '5 minutes ago', '3 hours ago', 'yesterday', '4 days ago'."""
+    seconds = max((now or time.time()) - stamp, 0)
+    if seconds < 90:
+        return 'just now'
+    if seconds < 3600:
+        return f'{round(seconds / 60)} minutes ago'
+    if seconds < DAY:
+        return 'an hour ago' if seconds < 5400 else f'{round(seconds / 3600)} hours ago'
+    return 'yesterday' if seconds < 2 * DAY else f'{round(seconds / DAY)} days ago'
+
+
+def for_how_long(seconds):
+    """'25 minutes', 'an hour', '3 hours'."""
+    minutes = max(round(seconds / 60), 1)
+    if minutes < 60:
+        return f"{minutes} minute{'s' * (minutes != 1)}"
+    return 'an hour' if minutes < 90 else f'{round(minutes / 60)} hours'
+
+
+def a_day(stamp):
+    """'Mar 4, 2027'. Radarr's and Sonarr's release and air dates are days, at midnight UTC."""
+    day = datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc)
+    return f'{day:%b} {day.day}, {day.year}'
+
+
+class Manager:
+    """What Radarr or Sonarr can do for any title, read once for a reply and only when a title asks: whether it has a
+    download client, which search sites it has and when the first of those failing is back, and what its queue holds."""
+    def __init__(self, app):
+        self.app, self.name, self.read = app, MANAGERS[app], None
+
+    def facts(self):
+        if self.read is None:
+            now = time.time()
+            sites = [i for i in arr(self.app, 'indexer') if i.get('enableAutomaticSearch') or i.get('enableRss')]
+            off = {s.get('indexerId'): epoch(s.get('disabledTill')) or 0 for s in arr(self.app, 'indexerstatus')}
+            backs = [off.get(i.get('id'), 0) for i in sites]
+            records = arr(self.app, 'queue?page=1&pageSize=500').get('records') or []
+            self.read = {'downloads': any(c.get('enable') for c in arr(self.app, 'downloadclient')), 'sites': len(sites),
+                         'back': min(backs) if backs and all(b > now for b in backs) else 0,
+                         'queued': {r.get('movieId' if self.app == 'radarr' else 'episodeId') for r in records}}
+        return self.read
+
+    def cannot(self):
+        """Why it can't look for or download anything now, or ''."""
+        facts = self.facts()
+        if not facts['downloads']:
+            return 'Nothing can download yet: this server needs a VPN first. Server Details says what’s missing.'
+        if not facts['sites']:
+            return f'{self.name} has no search sites to look on. Add one in Prowlarr: Server Details says what’s missing.'
+        if facts['back']:
+            return (f'Every search site is off after failures for another {for_how_long(facts["back"] - time.time())}, so '
+                    f'{self.name} can’t look.')
+        return ''
+
+    def history(self, path, ids=None):
+        """The newest of what happened to a title's downloads: a grab, a failed download or one it ignored."""
+        events = [e for e in arr(self.app, path) if isinstance(e, dict)
+                  and e.get('eventType') in ('grabbed', 'downloadFailed', 'downloadIgnored')
+                  and (ids is None or e.get('episodeId') in ids)]
+        return max(events, key=lambda e: epoch(e.get('date')) or 0, default=None)
+
+    def happened(self, event, searched, added, monitored):
+        """The sentence for a title with nothing in the library or the queue."""
+        now = time.time()
+        if event and event['eventType'] == 'downloadFailed':
+            said = safe((event.get('data') or {}).get('message') or '')[:140].rstrip('. ')
+            return (f"The download failed{f' ({said})' if said else ''} {ago(epoch(event.get('date')) or now)}. "
+                    f'{self.name} takes another copy when it finds one.')
+        if event and event['eventType'] == 'grabbed' and (epoch(event.get('date')) or 0) >= (searched or 0) - 60:
+            return f"{self.name} took a copy {ago(epoch(event.get('date')) or now)}, but it isn’t downloading. It may have been removed."
+        if not monitored:
+            return f'{self.name} isn’t looking for it: it’s not monitored there.'
+        if searched:
+            return f'{self.name} searched {ago(searched)} and found no copy it would take. It takes one if a site lists a new copy.'
+        if now - (added or 0) < SEARCHING_FOR:
+            return f'{self.name} is searching for it.'
+        return f'{self.name} hasn’t searched for it.'
+
+
+def what_happened(listed, looking):
+    """A `looking` row for each request not in the library, not downloading and not among the selector's (`looking`):
+    what became of it, in a sentence. Nothing for a title Radarr or Sonarr didn't answer for."""
+    told = {('movie' if j['id'].startswith('movie:') else 'tv', j.get('tmdbId'), j.get('tvdbId')) for j in looking}
+    told_tmdb = {(kind, tmdb) for kind, tmdb, _ in told if tmdb}
+    told_tvdb = {tvdb for kind, _, tvdb in told if kind == 'tv' and tvdb}
+    waiting = [r for r in listed if not r['done'] and r['status'] in ('Looking or downloading', 'Requested', 'Partly in your library')
+               and (r['type'] == 'movie' and r['tmdbId'] and ('movie', r['tmdbId']) not in told_tmdb
+                    or r['type'] == 'tv' and r['tvdbId'] and r['tvdbId'] not in told_tvdb and ('tv', r['tmdbId']) not in told_tmdb)]
+    rows, seen = [], set()
+    if not waiting:
+        return rows
+
+    def row(key, title, reason, picture, tmdb, tvdb, season=None, episodes=()):
+        return {'id': key, 'title': safe(title)[:200], 'reason': reason, 'why': '', 'picture': picture, 'season': season,
+                'episodes': sorted(episodes), 'state': None, 'next': 0, 'upgrade': False, 'allowed': [],
+                'tmdbId': media_id(tmdb), 'tvdbId': media_id(tvdb)}
+    if any(r['type'] == 'movie' for r in waiting):
+        with contextlib.suppress(Exception):
+            radarr, movies = Manager('radarr'), {m.get('tmdbId'): m for m in arr('radarr', 'movie', timeout=15)}
+            for request in [r for r in waiting if r['type'] == 'movie']:
+                if request['tmdbId'] in seen:
+                    continue
+                seen.add(request['tmdbId'])
+                movie = movies.get(request['tmdbId'])
+                with contextlib.suppress(Exception):
+                    if not movie:
+                        rows.append(row(f"request:{request['id']}", request['title'], 'Radarr hasn’t been given it yet.',
+                                        request['picture'], request['tmdbId'], None))
+                        continue
+                    if movie.get('hasFile') or movie['id'] in radarr.facts()['queued']:
+                        continue
+                    reason = radarr.cannot()
+                    if not reason and not movie.get('isAvailable'):
+                        dates = [epoch(movie.get(k)) or 0 for k in (('inCinemas',) if movie.get('minimumAvailability') == 'inCinemas'
+                                                                    else ('digitalRelease', 'physicalRelease'))]
+                        coming = min((d for d in dates if d > time.time()), default=0)
+                        reason = (f'Not out until {a_day(coming)}. Radarr takes a copy when one turns up after that.' if coming
+                                  else 'Not out yet. Radarr takes a copy when one turns up after it’s released.')
+                    if not reason:
+                        reason = radarr.happened(radarr.history(f"history/movie?movieId={movie['id']}"), epoch(movie.get('lastSearchTime')),
+                                                 epoch(movie.get('added')), movie.get('monitored'))
+                    rows.append(row(f"movie:{movie['id']}", movie.get('title') or request['title'], reason, poster(movie) or request['picture'],
+                                    movie.get('tmdbId'), None))
+    if any(r['type'] == 'tv' for r in waiting):
+        with contextlib.suppress(Exception):
+            sonarr, shows = Manager('sonarr'), {s.get('tvdbId'): s for s in arr('sonarr', 'series', timeout=15)}
+            for tvdb in dict.fromkeys(r['tvdbId'] for r in waiting if r['type'] == 'tv'):
+                show, asked = shows.get(tvdb), [r for r in waiting if r['type'] == 'tv' and r['tvdbId'] == tvdb]
+                with contextlib.suppress(Exception):
+                    if not show:
+                        rows.append(row(f"request:{asked[0]['id']}", asked[0]['title'], 'Sonarr hasn’t been given it yet.',
+                                        asked[0]['picture'], asked[0]['tmdbId'], tvdb))
+                        continue
+                    rows += show_happened(sonarr, show, {n for r in asked for n in r['seasons']}, row)
+    return rows
+
+
+def show_happened(sonarr, show, seasons, row):
+    """For each season asked for (every one, when none is named) with an episode that's aired and isn't in the library
+    or the queue, what became of those; and for one that hasn't aired at all, when it starts."""
+    now, rows = time.time(), []
+    episodes = [e for e in arr('sonarr', f"episode?seriesId={int(show['id'])}") if isinstance(e, dict)]
+    numbers = sorted({e.get('seasonNumber') or 0 for e in episodes} - {0}) if not seasons else sorted(seasons)
+    for number in numbers:
+        these = [e for e in episodes if e.get('seasonNumber') == number]
+        aired = [e for e in these if 0 < (epoch(e.get('airDateUtc')) or 0) <= now]
+        missing = [e for e in aired if not e.get('hasFile') and e.get('id') not in sonarr.facts()['queued']]
+        key = lambda episodes: f"tv:{episodes[0]['id']}"
+        if not aired and these:
+            coming = min((epoch(e.get('airDateUtc')) or 0 for e in these if (epoch(e.get('airDateUtc')) or 0) > now), default=0)
+            reason = (f'Season {number} starts {a_day(coming)}. Sonarr takes each episode when a copy turns up after it airs.' if coming
+                      else f'Season {number} hasn’t aired yet. Sonarr takes each episode when a copy turns up after it airs.')
+            rows.append(row(key(these), show.get('title') or 'Show', reason, poster(show), show.get('tmdbId'), show.get('tvdbId'),
+                            number, [e.get('episodeNumber') or 0 for e in these]))
+            continue
+        if not missing:
+            continue
+        reason = sonarr.cannot() or sonarr.happened(
+            sonarr.history(f"history/series?seriesId={int(show['id'])}&seasonNumber={number}", {e['id'] for e in missing}),
+            max((epoch(e.get('lastSearchTime')) or 0 for e in missing), default=0) or None, epoch(show.get('added')),
+            any(e.get('monitored') for e in missing))
+        rows.append(row(key(missing), show.get('title') or 'Show', reason, poster(show), show.get('tmdbId'), show.get('tvdbId'),
+                        number, [e.get('episodeNumber') or 0 for e in missing]))
+    return rows
 
 
 def media_id(value):

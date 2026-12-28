@@ -29,6 +29,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import ssl
 import struct
 import subprocess
 import sys
@@ -1598,6 +1599,183 @@ def sync_sites():
     except (OSError, ValueError, KeyError, TypeError):
         raise Refused('Prowlarr isn’t answering. Nothing was changed.') from None
     return services()
+
+
+# Check a Site: why Prowlarr can't add or reach a search site, from this server's own network. Prowlarr's own test says
+# only "Unable to connect to indexer, check your DNS settings and ensure IPv6 is working or disabled", or an SSL error,
+# whatever the cause. On a new server the cause was the network: its router or provider drops a connection that names
+# the site (the name rides in the open in TLS's first message), while the same address answers under another name.
+
+A_HOST = re.compile(r'(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}')
+
+
+def site_address(address, indexer):
+    """The host, port and scheme to check: an address as typed, or the one Prowlarr has for a site of its own, by
+    name. None for anything that isn't a site on the internet by its name."""
+    if indexer:
+        try:
+            found = next((i for i in prowlarr('indexer') if i.get('name') == indexer), None)
+        except Exception:
+            raise Refused('Prowlarr isn’t answering.') from None
+        if not found:
+            raise Refused(f'Prowlarr has no site named {safe(indexer)[:80]}.')
+        fields = {f.get('name'): f.get('value') for f in found.get('fields') or []}
+        address = str(fields.get('baseUrl') or next(iter(found.get('indexerUrls') or []), '') or '')
+    address = address.strip()
+    parts = urllib.parse.urlsplit(address if '://' in address else f'https://{address}')
+    try:
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ('http', 'https') or not host or not A_HOST.fullmatch(host):
+        return None
+    return host.lower().rstrip('.'), port or (443 if parts.scheme == 'https' else 80), parts.scheme
+
+
+def looked_up(host):
+    """The addresses this server's own DNS gives, [] for none."""
+    try:
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        return []
+    return list(dict.fromkeys(item[4][0] for item in found))
+
+
+def looked_up_publicly(host):
+    """The addresses public DNS gives, asked over HTTPS, which a network's own DNS can't change: None when it can't be
+    asked."""
+    request = urllib.request.Request(f'https://cloudflare-dns.com/dns-query?name={urllib.parse.quote(host)}&type=A',
+                                     headers={'Accept': 'application/dns-json'})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            answer = json.load(response)
+    except (OSError, ValueError):
+        return None
+    return [a.get('data') for a in answer.get('Answer') or [] if a.get('type') == 1]
+
+
+def on_the_internet(address):
+    try:
+        return ipaddress.ip_address(address).is_global
+    except ValueError:
+        return False
+
+
+def handshake(address, port, name, checked=True):
+    """TLS to one address naming `name`: 'ok', 'certificate' (it answered, with a certificate that isn't the site's),
+    'dropped' (cut off or never answered after the name was sent), 'refused' or 'timeout' (nothing answered at all)."""
+    context = ssl.create_default_context()
+    if not checked:
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    try:
+        plain = socket.create_connection((address, port), timeout=5)
+    except ConnectionRefusedError:
+        return 'refused'
+    except OSError:
+        return 'timeout'
+    try:
+        with context.wrap_socket(plain, server_hostname=name):
+            return 'ok'
+    except ssl.SSLCertVerificationError:
+        return 'certificate'
+    except (ssl.SSLError, OSError):
+        return 'dropped'
+    finally:
+        plain.close()
+
+
+def first_page(address, port, host, scheme):
+    """The status, headers and the start of the page the site sends to a program, as Prowlarr's request is: connected
+    to the address found, and named, and checked, by the host."""
+    plain = socket.create_connection((address, port), timeout=8)
+    try:
+        sock = ssl.create_default_context().wrap_socket(plain, server_hostname=host) if scheme == 'https' else plain
+        named = host if port == (443 if scheme == 'https' else 80) else f'{host}:{port}'
+        sock.sendall(f'GET / HTTP/1.1\r\nHost: {named}\r\nUser-Agent: {SAFARI}\r\nAccept: text/html\r\n'
+                     'Connection: close\r\n\r\n'.encode())
+        response = http.client.HTTPResponse(sock)
+        response.begin()
+        return (response.status, {k.lower(): v for k, v in response.getheaders()},
+                response.read(65536).decode('utf-8', 'replace'))
+    finally:
+        plain.close()
+
+
+def cloudflare_check(status, headers, page):
+    return headers.get('cf-mitigated') == 'challenge' or (
+        status in (403, 429, 503) and 'cloudflare' in headers.get('server', '').lower()
+        and any(sign in page for sign in ('Just a moment', 'challenge-platform', 'cf-chl', 'Attention Required')))
+
+
+def check_site(address, indexer):
+    """What happens when this server reaches for a site, step by step, and what it means. Never connects to an
+    address that isn't on the internet: a network that blocks a site by name often answers with one of those."""
+    target = site_address(address, indexer)
+    if not target:
+        raise Refused('That isn’t a site’s address. Type one like example.org.')
+    host, port, scheme = target
+    steps = []
+
+    def step(name, ok, words):
+        steps.append({'name': name, 'ok': ok, 'words': words})
+
+    def said(verdict, words):
+        return {'host': host, 'verdict': verdict, 'words': words, 'steps': steps}
+    own, public = looked_up(host), looked_up_publicly(host)
+    reachable = [a for a in own if on_the_internet(a)]
+    if not reachable:
+        sinkhole = ', '.join(own[:2])
+        step('Name lookup', False, f'This network’s DNS gives {sinkhole} for it, an address that isn’t on the internet.'
+             if own else 'This network’s DNS finds no address for it.')
+        if public:
+            step('Public DNS', True, f'Public DNS finds it at {public[0]}.')
+            return said('dns', f'This network hides {host}: its DNS gives no address on the internet for it, while '
+                               'public DNS does. The router or internet provider blocks the site by name. Choose '
+                               'another site, or change this server’s DNS to a public one, such as 1.1.1.1.')
+        return said('missing', f'{host} isn’t found anywhere: the name doesn’t exist, or the site has gone. Check the '
+                               'address, or choose another site.')
+    step('Name lookup', True, f'Found at {reachable[0]}.')
+    first = reachable[0]
+    if scheme == 'https':
+        shake = handshake(first, port, host)
+        if shake in ('refused', 'timeout'):
+            step('Connection', False, 'Nothing answers at that address.' if shake == 'timeout'
+                 else 'The address turns the connection away.')
+            return said('down', f'{host} doesn’t answer from this network. The site may be down, or the network blocks '
+                                'its address. Try again later, or choose another site.')
+        if shake == 'dropped':
+            step('Secure connection', False, 'Cut off as soon as the connection named the site.')
+            other = handshake(first, port, 'example.com', checked=False)
+            if other in ('ok', 'certificate'):
+                step('Same address, another name', True, 'Answers when the connection names another site.')
+                return said('name', f'This network blocks {host} by name: the connection is cut off as soon as it '
+                                    'names the site, while the same address answers under another name. That’s the '
+                                    'router or internet provider, not Prowlarr, whatever Prowlarr’s error says. Choose '
+                                    'another site.')
+            step('Same address, another name', False, 'Cut off under another name too.')
+            return said('down', f'{host} cuts every secure connection off. The site may be down, or the network blocks '
+                                'its address. Try again later, or choose another site.')
+        if shake == 'certificate':
+            step('Secure connection', False, 'Answered with a certificate that isn’t the site’s.')
+            return said('certificate', f'Something answers for {host} with a certificate that isn’t the site’s: a '
+                                       'network that blocks it often puts a page of its own there. Prowlarr refuses '
+                                       'it, rightly. Choose another site.')
+        step('Secure connection', True, 'The site’s own certificate.')
+    try:
+        status, headers, page = first_page(first, port, host, scheme)
+    except (OSError, http.client.HTTPException, ssl.SSLError):
+        step('First page', False, 'The site stopped answering before it sent a page.')
+        return said('down', f'{host} connects, then stops answering. The site may be overloaded. Try again later.')
+    if cloudflare_check(status, headers, page):
+        step('First page', False, 'Cloudflare asks for a browser check first.')
+        bypass = ' Prowlarr can search it only through a Cloudflare bypass' + (
+            ', such as this server’s Byparr, set as a proxy in Prowlarr for this site.' if 'byparr' in SERVICES
+            else ', which this server doesn’t have. Choose another site.')
+        return said('cloudflare', f'{host} answers, but Cloudflare stops programs with a browser check.{bypass}')
+    step('First page', status < 500, f'Answered: HTTP {status}.')
+    if status >= 500:
+        return said('down', f'{host} answers with an error of its own (HTTP {status}). Try again later.')
+    return said('ok', f'This server reaches {host}. If Prowlarr still can’t, its own log says why.')
 
 
 def services():
@@ -10004,6 +10182,8 @@ ACTIONS = {
     'bookRemove': (book_remove, {'id': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None}),
     'services': (services, {}),
     'syncSites': (sync_sites, {}),
+    'checkSite': (check_site, {'address': lambda v: isinstance(v, str) and len(v) <= 300,
+                               'indexer': lambda v: isinstance(v, str) and len(v) <= 80}),
     'media': (media, {}),
     'restart': (restart, {'service': one_of('radarr', 'sonarr', 'prowlarr', 'byparr', 'seerr', 'shelfmark', 'audiobookshelf')}),
     'library': (library, {}),

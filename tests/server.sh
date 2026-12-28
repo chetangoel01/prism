@@ -18,6 +18,6 @@ run() {
 }
 run book-discover &
 run hardcover &
-for suite in ready explore copies lesser play-start happened missing watching kept-helper resume away koreader frontdoor; do run "$suite"; done
+for suite in ready explore copies lesser play-start happened missing check-site watching kept-helper resume away koreader frontdoor; do run "$suite"; done
 wait
 [ ! -e "$said/failed" ]

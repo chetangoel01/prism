@@ -162,6 +162,10 @@ def run(h):
           line(107))
     check('A movie in the library, or downloading, has no row', (108, None) not in rows and (109, None) not in rows, str(sorted(rows)))
     check('One Radarr wasn\'t given says so', line(111) == 'Radarr hasn’t been given it yet.', line(111))
+    briefs = {tmdb: (rows.get((tmdb, None)) or {}).get('brief') for tmdb in (101, 102, 103, 104, 105, 106, 107, 110, 111)}
+    check('Each row has a few words for a one-line row', briefs == {
+        101: 'No copy found yet', 102: 'Searching', 103: 'Not searched yet', 104: 'Not monitored', 105: 'Not out yet',
+        106: 'Download failed', 107: 'Not downloading', 110: 'Not out yet', 111: 'Not added yet'}, str(briefs))
 
     told = [{'id': 'movie:1', 'tmdbId': 101, 'tvdbId': None}]
     check('A title a selector job is about has no row of these', (101, None) not in said(h, fake, asked[:1], told))
@@ -172,7 +176,13 @@ def run(h):
     # What stops Radarr for every title.
     fake.clients['radarr'] = []
     check('No download client: nothing can download until the server has a VPN',
-          said(h, fake, asked[:1])[(101, None)]['reason'].startswith('Nothing can download yet: this server needs a VPN first.'))
+          said(h, fake, asked[:1])[(101, None)]['reason'].startswith('Nothing can download yet: this server needs a VPN first.')
+          and said(h, fake, asked[:1])[(101, None)]['brief'] == 'Downloads are off')
+    vpn, h.VPN = h.VPN, {'kind': 'wireguard', 'status': '/nonexistent'}
+    row = said(h, fake, asked[:1])[(101, None)]
+    check('…or, with a VPN, that Radarr has no download client', row['reason'] == 'Radarr has no download client. Server '
+          'Details says what’s missing.' and row['brief'] == 'No download client', str(row))
+    h.VPN = vpn
     fake.clients['radarr'], fake.sites['radarr'] = [{'enable': True}], []
     check('No search sites: add one in Prowlarr', said(h, fake, asked[:1])[(101, None)]['reason'].startswith(
         'Radarr has no search sites to look on. Add one in Prowlarr'))
@@ -205,6 +215,8 @@ def run(h):
           and one.get('reason') == 'Sonarr searched 4 hours ago and found no copy it would take. It takes one if a site lists a new copy.',
           str(one))
     check('…leaving out one downloading', two.get('episodes') == [2] and two.get('reason') == 'Sonarr hasn’t searched for it.', str(two))
+    check('…in few words, too', (one.get('brief'), two.get('brief'), three.get('brief')) ==
+          ('No copy found yet', 'Not searched yet', 'Not aired yet'))
     check('A season not aired yet says when it starts', three.get('reason') == 'Season 3 starts Jan 1, 2100. Sonarr takes each episode '
           'when a copy turns up after it airs.' and three.get('episodes') == [1, 2], str(three))
     check('A season all in the library has no row', (3000, 4) not in rows, str(sorted(rows)))

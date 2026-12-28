@@ -5368,6 +5368,18 @@ class Manager:
         return f'{self.name} hasn’t searched for it.'
 
 
+BRIEFS = (('download failed', 'Download failed'), ('isn’t downloading', 'Not downloading'), ('not monitored', 'Not monitored'),
+          ('found no copy', 'No copy found yet'), ('is searching', 'Searching'), ('hasn’t searched', 'Not searched yet'),
+          ('hasn’t been given', 'Not added yet'), ('Not out', 'Not out yet'), ('starts', 'Not aired yet'),
+          ('hasn’t aired', 'Not aired yet'), ('needs a VPN', 'Downloads are off'), ('no download client', 'No download client'),
+          ('no search sites', 'No search sites'), ('off after failures', 'Search sites are off'))
+
+
+def brief(reason):
+    """A request row's few words for what its sentence says, for a line too short for the sentence."""
+    return next((words for sign, words in BRIEFS if sign in reason), 'Not downloading yet')
+
+
 def what_happened(listed, looking):
     """A `looking` row for each request not in the library, not downloading and not among the selector's (`looking`):
     what became of it, in a sentence. Nothing for a title Radarr or Sonarr didn't answer for."""
@@ -5382,7 +5394,8 @@ def what_happened(listed, looking):
         return rows
 
     def row(key, title, reason, picture, tmdb, tvdb, season=None, episodes=()):
-        return {'id': key, 'title': safe(title)[:200], 'reason': reason, 'why': '', 'picture': picture, 'season': season,
+        return {'id': key, 'title': safe(title)[:200], 'reason': reason, 'brief': brief(reason), 'why': '', 'picture': picture,
+                'season': season,
                 'episodes': sorted(episodes), 'state': None, 'next': 0, 'upgrade': False, 'allowed': [],
                 'tmdbId': media_id(tmdb), 'tvdbId': media_id(tvdb)}
     if any(r['type'] == 'movie' for r in waiting):

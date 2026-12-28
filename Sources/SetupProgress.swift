@@ -374,7 +374,8 @@ struct SetupReady: View {
     @ViewBuilder private func row(_ item: Setup.Event.Todo) -> some View {
         switch item.id {
         case "indexer":
-            todo("magnifyingglass", "Add a search site in Prowlarr", "Downloads find nothing until it has one.") {
+            todo("magnifyingglass", "Add a search site in Prowlarr",
+                 "Downloads find nothing until it has one. If Prowlarr can’t add one, Check a Site in Server Details says why.") {
                 if let url = item.url.flatMap(URL.init(string:)) {
                     Button("Open Prowlarr") { NSWorkspace.shared.open(url) }
                 }

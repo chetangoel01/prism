@@ -55,8 +55,20 @@ nonisolated struct Library: Codable {
         /// For its ratings. Nil from a helper older than Dec 7, or when Sonarr doesn't know it.
         var tmdbId: Int?
     }
+    /// A video of the person's own that Jellyfin plays and Radarr doesn't know, by Jellyfin's ID. `picture` is one
+    /// Jellyfin made from the video ("video:" and its ID), if it made one.
+    struct Video: Codable, Identifiable, Hashable {
+        let id, title: String
+        let year, runtime: Int
+        let added: Double?
+        let viewing: Viewing?
+        let picture: String?
+        var playable: Playable { .video(id, picture: picture) }
+    }
     let movies: [Movie]?
     let shows: [Show]?
+    /// Nil from a helper older than release 12, and when Jellyfin was never read.
+    var videos: [Video]?
     let errors: [String]
 }
 
@@ -274,7 +286,8 @@ nonisolated struct Playback: Codable {
 
 /// Something the details panels play.
 nonisolated struct Playable: Hashable {
-    enum Kind: String { case movie, episode, book }
+    /// A video is one of the person's own that Radarr doesn't know (the library's `videos`), by Jellyfin's ID.
+    enum Kind: String { case movie, episode, video, book }
     let kind: Kind
     /// A TMDB number for a movie, else Jellyfin's or Audiobookshelf's ID.
     let id: String
@@ -284,6 +297,7 @@ nonisolated struct Playable: Hashable {
     static func movie(_ tmdb: Int, picture: String? = nil) -> Playable { Playable(kind: .movie, id: String(tmdb), picture: picture) }
     static func episode(_ id: String, picture: String? = nil) -> Playable { Playable(kind: .episode, id: id, picture: picture) }
     static func book(_ id: String, picture: String? = nil) -> Playable { Playable(kind: .book, id: id, picture: picture) }
+    static func video(_ id: String, picture: String? = nil) -> Playable { Playable(kind: .video, id: id, picture: picture) }
     /// Whichever episode of the show with this picture plays, for its Play's spinner before the episode is known.
     static func show(picture: String?) -> Playable { Playable(kind: .episode, id: "", picture: picture) }
 }
@@ -376,10 +390,24 @@ nonisolated struct ServiceStatus: Codable {
         var id: String { name }
         var isFailing: Bool { enabled && disabledUntil != nil }
     }
+    /// Something setup left to do, or that went missing since: the part, its state in a few words, a sentence, and the
+    /// button that puts it right (`fix`: prowlarr, sync, vpn or repair). Only sync works away from the server's Mac.
+    struct Missing: Codable, Identifiable, Hashable {
+        let id, fix, name, state, words: String
+        var symbol: String {
+            switch fix {
+            case "prowlarr", "sync": "magnifyingglass"
+            case "vpn": id == "forwarding" ? "arrow.left.arrow.right" : "lock.shield"
+            default: id.hasPrefix("link") ? "link" : "arrow.down.circle"
+            }
+        }
+    }
     let docker, stackOff: Bool
     let services: [Service]
     /// Empty when Prowlarr did not answer.
     let indexers: [Indexer]?
+    /// Nil from a helper older than release 12.
+    var missing: [Missing]?
 }
 
 /// What each part does, its product, its symbol and what stops while it restarts. An id it does not know still shows.

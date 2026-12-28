@@ -76,7 +76,8 @@ nonisolated struct Playback: Codable {
 
 /// Something the title and book pages play.
 nonisolated struct Playable: Hashable {
-    enum Kind: String { case movie, episode, book }
+    /// A video is one of the person's own that Radarr doesn't know (the library's `videos`), by Jellyfin's ID.
+    enum Kind: String { case movie, episode, video, book }
     let kind: Kind
     /// A TMDB number for a movie, else Jellyfin's or Audiobookshelf's ID.
     let id: String
@@ -86,6 +87,7 @@ nonisolated struct Playable: Hashable {
     static func movie(_ tmdb: Int, picture: String? = nil) -> Playable { Playable(kind: .movie, id: String(tmdb), picture: picture) }
     static func episode(_ id: String, picture: String? = nil) -> Playable { Playable(kind: .episode, id: id, picture: picture) }
     static func book(_ id: String, picture: String? = nil) -> Playable { Playable(kind: .book, id: id, picture: picture) }
+    static func video(_ id: String, picture: String? = nil) -> Playable { Playable(kind: .video, id: id, picture: picture) }
     /// Whichever episode of the show with this picture plays, for its Play's spinner before the episode is known.
     static func show(picture: String?) -> Playable { Playable(kind: .episode, id: "", picture: picture) }
 }

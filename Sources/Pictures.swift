@@ -205,6 +205,10 @@ final class Pictures {
         var cover: (action: String, fields: [String: Any])?
         if id.hasPrefix("download:") { cover = ("bookCover", ["hash": String(id.dropFirst(9))]) }
         if id.hasPrefix("library:") { cover = ("bookLibraryCover", ["id": String(id.dropFirst(8))]) }
+        // A home video's, which Jellyfin made: at one size whatever size was asked for.
+        if let video = id.firstMatch(of: /^(?:wide:|largest:|small:)?video:([0-9a-f]{32})$/) {
+            cover = ("videoPicture", ["id": String(video.1)])
+        }
         if let cover {
             do {
                 let sent: Cover = try await Helper.call(cover.action, cover.fields, timeout: 40)

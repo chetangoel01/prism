@@ -442,8 +442,20 @@ private struct ServicesSection: View {
     @State private var confirming: ServiceStatus.Service?
     /// The part a restart was asked for, until it is back.
     @State private var restarting: String?
+    @State private var isSyncing = false
 
     var body: some View {
+        if let missing = store.services?.missing, !missing.isEmpty {
+            Section {
+                ForEach(missing) { lack($0) }
+            } header: {
+                Text("What’s Missing")
+            } footer: {
+                if missing.contains(where: { $0.fix != "sync" }) {
+                    Text("Repair and the VPN file are in Server Details on the server’s Mac.")
+                }
+            }
+        }
         Section {
             if let status = store.services {
                 ForEach(status.services) { row($0) }
@@ -460,14 +472,55 @@ private struct ServicesSection: View {
             }
         }
         let failing = store.services?.indexers?.filter(\.isFailing) ?? []
-        if !failing.isEmpty {
-            Section("Failing Indexers") {
-                ForEach(failing) { indexer in
+        Section {
+            ForEach(failing) { indexer in
+                NavigationLink {
+                    SiteCheckPage(indexer: indexer.name)
+                } label: {
                     LabeledContent(indexer.name, value: indexer.disabledUntil.map {
                         "Off until " + Date(timeIntervalSince1970: $0).formatted(date: .omitted, time: .shortened)
                     } ?? "")
                 }
             }
+            NavigationLink("Check a Site") { SiteCheckPage(indexer: "") }
+        } header: {
+            Text(failing.isEmpty ? "Indexers" : "Failing Indexers")
+        } footer: {
+            Text("When Prowlarr can’t reach a site, the server checks it from its own network and says why.")
+        }
+    }
+
+    /// Something setup left to do, or that went missing since. Only Sync Again works away from the server's Mac.
+    private func lack(_ missing: ServiceStatus.Missing) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: missing.symbol).font(.body).keepsToItsRoom().foregroundStyle(.secondary).frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(missing.name)
+                    Text(missing.state).font(.subheadline).foregroundStyle(Color.amber)
+                }
+                Text(missing.words).font(.caption).foregroundStyle(.secondary)
+                if missing.fix == "sync" {
+                    Button(isSyncing ? "Syncing…" : "Sync Again") { syncAgain() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isSyncing)
+                        .padding(.top, 4)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func syncAgain() {
+        isSyncing = true
+        Task {
+            do {
+                store.services = try await Helper.call("syncSites", timeout: 90)
+            } catch {
+                store.alert = changeProblem(error)
+            }
+            isSyncing = false
         }
     }
 
@@ -534,6 +587,72 @@ private struct ServicesSection: View {
                 store.alert = changeProblem(error)
                 restarting = nil
             }
+        }
+    }
+}
+
+/// Check a Site: the server reaches for a search site from its own network, step by step, and says why Prowlarr can't,
+/// where Prowlarr's own test calls every failure a DNS or SSL problem. A Prowlarr site is checked at its own address, at once.
+struct SiteCheckPage: View {
+    let indexer: String
+    @State private var address = ""
+    @State private var found: SiteCheck?
+    @State private var failure: String?
+    @State private var isChecking = false
+
+    var body: some View {
+        Form {
+            if indexer.isEmpty {
+                Section {
+                    TextField("Address", text: $address, prompt: Text("example.org"))
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit(check)
+                    Button("Check", action: check)
+                        .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || isChecking)
+                } footer: {
+                    Text("The server reaches for the site from its own network, as Prowlarr does, and says what stops it.")
+                }
+            }
+            if isChecking {
+                Section { HStack { ProgressView(); Text("Checking…").foregroundStyle(.secondary) } }
+            }
+            if let failure { Section { Outcome(failure) } }
+            if let found {
+                Section { Outcome(found.words, isDone: found.isFine) }
+                Section(found.host) {
+                    ForEach(found.steps) { step in
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(step.name)
+                                Text(step.words).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: step.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                .foregroundStyle(step.ok ? .green : .red)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(indexer.isEmpty ? "Check a Site" : indexer)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { if !indexer.isEmpty { check() } }
+    }
+
+    private func check() {
+        guard !isChecking else { return }
+        (isChecking, failure, found) = (true, nil, nil)
+        Task {
+            do {
+                found = try await Helper.call("checkSite", ["address": indexer.isEmpty ? address : "", "indexer": indexer],
+                                              timeout: 60)
+            } catch {
+                failure = error.localizedDescription
+            }
+            isChecking = false
         }
     }
 }

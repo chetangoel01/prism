@@ -80,7 +80,9 @@ struct LibraryScreen: View {
         let failed = store.library.map { $0.errors.contains(kind.source) } ?? (store.libraryFailure != nil)
         if kind == .movies {
             let movies = sorted(store.library?.movies ?? [])
-            if movies.isEmpty { empty(failed: failed) } else { LastList(kind: kind).pageMargins().padding(.top, 8) }
+            let videos = (store.library?.videos ?? []).filter { $0.matches(search) }
+            if movies.isEmpty, videos.isEmpty { empty(failed: failed) }
+            if !movies.isEmpty { LastList(kind: kind).pageMargins().padding(.top, 8) }
             PosterGrid {
                 ForEach(movies) { movie in
                     NavigationLink(value: movie) {
@@ -92,6 +94,7 @@ struct LibraryScreen: View {
                 }
             }
             .padding(.vertical, 8)
+            HomeVideosShelf(videos: videos).padding(.bottom, 16)
         } else {
             let shows = sorted(store.library?.shows ?? [])
             if shows.isEmpty { empty(failed: failed) } else { LastList(kind: kind).pageMargins().padding(.top, 8) }
@@ -158,6 +161,51 @@ struct LibraryScreen: View {
         case .title: found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         case .year: found.sorted { $0.year > $1.year }
         case .size: found.sorted { $0.size > $1.size }
+        }
+    }
+}
+
+/// The person's own videos that Jellyfin plays and Radarr doesn't know, under the movies on the iPhone and the iPad:
+/// each plays at once, as it has no page of its own.
+struct HomeVideosShelf: View {
+    let videos: [Library.Video]
+    var width: CGFloat = 300
+    var spacing: CGFloat = 12
+    var margin: CGFloat?
+
+    var body: some View {
+        if !videos.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                if let margin {
+                    Text("Home Videos").font(.title2.bold()).padding(.horizontal, margin)
+                } else {
+                    ShelfHeader("Home Videos")
+                }
+                Shelf(spacing: spacing, margin: margin) {
+                    ForEach(videos) { video in
+                        Button { Task { await Player.shared.play(video.playable, fromStart: false) } } label: {
+                            WatchCard(backdrop: video.picture, poster: nil, title: video.title, subtitle: video.note,
+                                      symbol: "video", progress: video.progress)
+                                .overlay(alignment: .topTrailing) { if video.isWatched { WatchedTick().padding(8) } }
+                        }
+                        .waitsToPlay(over: video.playable)
+                        .buttonStyle(.plain)
+                        .frame(width: width)
+                        .contextMenu {
+                            Button("Play", systemImage: "play.fill") {
+                                Task { await Player.shared.play(video.playable, fromStart: false) }
+                            }
+                            if video.resume != nil {
+                                Button("Play from Beginning", systemImage: "arrow.counterclockwise") {
+                                    Task { await Player.shared.play(video.playable, fromStart: true) }
+                                }
+                            }
+                            Divider()
+                            WatchedItems(playable: video.playable, viewing: video.viewing)
+                        }
+                    }
+                }
+            }
         }
     }
 }

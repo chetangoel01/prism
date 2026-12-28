@@ -46,6 +46,8 @@ struct PadLibrary: View {
     }
 
     private var genres: [String] { store.library?.genres(kind) ?? [] }
+    /// The person's own videos, under the movies.
+    private var videos: [Library.Video] { kind == .movies ? store.library?.videos ?? [] : [] }
 
     /// What the filter leaves on show, in the chosen order: newest first unless the person
     /// picks another, as on the phone.
@@ -78,10 +80,12 @@ struct PadLibrary: View {
                                 .contextMenu(deleting: item.deletable) { menu(item) }
                         }
                     }
+                    HomeVideosShelf(videos: videos, width: 360, spacing: 20, margin: PadLook.page)
+                        .padding(.top, items.isEmpty ? 0 : 12)
                 }
                 .padding(.vertical, 16)
             }
-            .overlay { placeholder(isEmpty: items.isEmpty) }
+            .overlay { placeholder(isEmpty: items.isEmpty && videos.isEmpty) }
             .refreshable { await store.pulled("library") { await store.loadLibrary() } }
             .task(id: store.library != nil) { openPreview(items) }
             .onChange(of: genres, initial: true) { order.drop(unless: genres) }

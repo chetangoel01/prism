@@ -400,6 +400,10 @@ struct ServiceSections: View {
             if confirming == nil, let id = Preview.word("confirm") {     // For tests/screens.
                 confirming = new.services.first { $0.id == id }
             }
+            // For tests/screens: "check:TV+Tracker" checks that site, "check:" opens Check a Site to type one.
+            if checking == nil, let site = Preview.word("check") {
+                checking = CheckedSite(indexer: site.replacingOccurrences(of: "+", with: " "))
+            }
         } catch {
             failure = error.localizedDescription
         }

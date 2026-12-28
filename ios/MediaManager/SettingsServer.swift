@@ -73,6 +73,8 @@ private struct ServicesSummary: View {
 /// The services on a page of their own, with the indexers Prowlarr has turned off.
 struct ServicesSettings: View {
     @Environment(Store.self) private var store
+    /// For tests/phone-screens.py: "check:TV+Tracker" opens Check a Site on that site, "check:" on one to type.
+    @State private var checking = Preview.word("check")?.replacingOccurrences(of: "+", with: " ")
 
     var body: some View {
         List { ServicesSection() }
@@ -80,6 +82,7 @@ struct ServicesSettings: View {
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await store.pulled { await store.loadServices() } }
             .task { await store.loadServices() }
+            .navigationDestination(item: $checking) { SiteCheckPage(indexer: $0) }
     }
 }
 

@@ -9,6 +9,7 @@ struct LibraryScreen: View {
     @Environment(Store.self) private var store
     @State private var search = ""
     @State private var path = NavigationPath()
+    @State private var position = ScrollPosition()
 
     private var order: LibraryOrder { .of(kind) }
     private var genres: [String] { store.library?.genres(kind) ?? [] }
@@ -27,6 +28,7 @@ struct LibraryScreen: View {
                 if order.filter != .all { filtered }
                 content
             }
+            .scrollPosition($position)
             .navigationTitle("Library")
             .searchable(text: $search, placement: .shelf, prompt: kind == .movies ? "Search movies" : "Search TV shows")
             .toolbar {
@@ -47,6 +49,12 @@ struct LibraryScreen: View {
                     do { try await Task.sleep(for: .seconds(seconds)) } catch { return }     // Not when the library came meanwhile.
                 }
                 openPreview()
+            }
+            .task(id: store.library != nil) {
+                // tests/phone-screens.py: "scroll:end" shows the foot of the movies, their Home Videos.
+                guard store.library != nil, Preview.word("scroll") == "end" else { return }
+                try? await Task.sleep(for: .seconds(1))
+                position.scrollTo(edge: .bottom)
             }
             .libraryDestinations()
         }

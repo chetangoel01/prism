@@ -28,6 +28,7 @@ struct PadLibrary: View {
     let kind: LibraryKind
     @Environment(Store.self) private var store
     @State private var path = NavigationPath()
+    @State private var position = ScrollPosition()
 
     private var order: LibraryOrder { .of(kind) }
 
@@ -85,9 +86,16 @@ struct PadLibrary: View {
                 }
                 .padding(.vertical, 16)
             }
+            .scrollPosition($position)
             .overlay { placeholder(isEmpty: items.isEmpty && videos.isEmpty) }
             .refreshable { await store.pulled("library") { await store.loadLibrary() } }
             .task(id: store.library != nil) { openPreview(items) }
+            .task(id: store.library != nil) {
+                // tests/phone-screens.py: "scroll:end" shows the foot of the movies, their Home Videos.
+                guard store.library != nil, Preview.word("scroll") == "end" else { return }
+                try? await Task.sleep(for: .seconds(1))
+                position.scrollTo(edge: .bottom)
+            }
             .onChange(of: genres, initial: true) { order.drop(unless: genres) }
             .serverItem()
             .libraryDestinations()

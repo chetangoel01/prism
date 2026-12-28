@@ -68,6 +68,7 @@ SHOTS = {
     'allow-sheet': 'tab:movies',     # With an iPad asking, found by the phone's 15-second check: Library reads no downloads.
     'home': 'tab:home',
     'movies': 'tab:movies',
+    'movies-home-videos': 'tab:movies scroll:end',     # The person's own videos, under the movies.
     'movie': 'tab:movies open:1',
     'movie-long': 'tab:movies open:3',     # A title of three lines over its backdrop.
     'tv': 'tab:shows',
@@ -128,6 +129,9 @@ SHOTS = {
     # After 30 Days picked for finished downloads: it asks first, with how many it clears now.
     'settings-server-clear': 'tab:home settings:server clear:30',
     'settings-services': 'tab:home settings:services',
+    # Check a Site, on a site Prowlarr has and on one to type (=trouble finds the first blocked by name).
+    'check-site': 'tab:home settings:services check:TV+Tracker',
+    'check-site-type': 'tab:home settings:services check:',
     'settings-devices': 'tab:home settings:devices',
     'settings-playback': 'tab:home settings:playback',
     # Two shows' audio and subtitles remembered (PREFERENCES), named from the library.

@@ -1485,13 +1485,128 @@ def indexers():
     return sorted(rows, key=lambda row: row['name'].lower())
 
 
+# What's missing: setup's "still yours to do", kept up to date after it, with what puts each right. Each row has the part
+# (`name`), its `state` in a few words and a sentence (`words`), as Home's Needs Attention shows a part's. `fix` names
+# the app's button: prowlarr opens Prowlarr's page, sync asks Prowlarr to send its sites again, vpn chooses a WireGuard
+# file and repair runs setup again with its answers. All but sync are only on the server Mac, where setup runs.
+
+def lack(id, fix, name, state, words):
+    return {'id': id, 'fix': fix, 'name': name, 'state': state, 'words': words}
+
+
+def synced(app, sites, prowlarr_id, name):
+    """Whether Radarr or Sonarr has the site Prowlarr sends: Prowlarr names it "<name> (Prowlarr)", at its own address
+    for the site, which ends in the site's id in Prowlarr."""
+    return any(site.get('name') == f'{name} (Prowlarr)' or str(next(
+        (f.get('value') for f in site.get('fields') or [] if f.get('name') == 'baseUrl'), '')).rstrip('/')
+        .endswith(f'/{prowlarr_id}') for site in sites)
+
+
+def categories(site):
+    """Each category a Prowlarr site has, with the ones inside them, by number (Movies is 2000, TV 5000)."""
+    found = set()
+    for category in (site.get('capabilities') or {}).get('categories') or []:
+        found.add(category.get('id'))
+        found.update(sub.get('id') for sub in category.get('subCategories') or [])
+    return found
+
+
+def unsynced(on):
+    """Prowlarr's sites that Radarr or Sonarr should have and doesn't: those with a category the app takes, and a tag
+    it has, if it has any, as Prowlarr itself sends them. Radarr turns down a site it can't reach, and Prowlarr then
+    leaves it out without a word anywhere Prism shows. An app Prowlarr isn't linked to at all is setup's to put back."""
+    rows, linked = [], {a.get('implementation'): a for a in prowlarr('applications') if a.get('syncLevel') != 'disabled'}
+    for app, name in MANAGERS.items():
+        link = linked.get(name)
+        if not link:
+            rows.append(lack(f'link-{app}', 'repair', 'Prowlarr', f'Not linked to {name}',
+                             f'Prowlarr isn’t linked to {name}, so no search site reaches it. Repair links them.'))
+            continue
+        fields = {f.get('name'): f.get('value') for f in link.get('fields') or []}
+        takes = set(fields.get('syncCategories') or []) | set(fields.get('animeSyncCategories') or [])
+        try:
+            tags, sites = set(link.get('tags') or []), arr(app, 'indexer')
+        except Exception:
+            continue     # Left out, not missing.
+        left = [s['name'] for s in on if categories(s) & takes and (not tags or tags & set(s.get('tags') or []))
+                and not synced(app, sites, s.get('id'), s.get('name'))]
+        if left:
+            names = [safe(n)[:80] for n in sorted(left, key=str.lower)]
+            one = len(names) == 1
+            rows.append({**lack(f'sync-{app}', 'sync', 'Search Sites', f'Missing from {name}',
+                                f'{name} doesn’t have {names[0] if one else f"{len(names)} sites"} from Prowlarr, so it '
+                                f'never searches {"there" if one else "them"}. Usually {name} turned {"it" if one else "them"} '
+                                f'down because it couldn’t reach {"it" if one else "them"}.'), 'names': names})
+    return rows
+
+
+def forwarding():
+    """Whether the VPN forwards a port to qBittorrent. None when it can't say: the tunnel down, or Gluetun not
+    answering."""
+    if VPN['kind'] == 'wireguard':
+        status = tunnel()
+        return bool(status['port']) if status['up'] else None
+    return forwarded_port() > 0
+
+
+def missing():
+    """What stops requests from finding or downloading anything, each read on its own: one that can't be read is left
+    out, never reported missing. A server with a media selector finds its own copies, so its Radarr and Sonarr have no
+    search sites or download client by design."""
+    rows = []
+    try:
+        on = [site for site in prowlarr('indexer') if site.get('enable') is True]
+    except Exception:
+        on = None
+    if on == []:
+        rows.append(lack('indexer', 'prowlarr', 'Search Sites', 'None yet',
+                         'Prowlarr has no search sites, so nothing you request can be found. Add one in Prowlarr.'))
+    elif on and not SELECTOR:
+        with contextlib.suppress(Exception):
+            rows += unsynced(on)
+    if not VPN:
+        rows.append(lack('vpn', 'vpn', 'Downloads', 'Off',
+                         'Downloads are off: this server has no VPN. Choose your VPN’s WireGuard file to turn them on.'))
+        return rows
+    with contextlib.suppress(Exception):
+        if forwarding() is False:
+            rows.append(lack('forwarding', 'vpn', 'Port Forwarding', 'Off',
+                             'The VPN doesn’t forward a port, so fewer people can send you a download and it can be '
+                             'slow. Choose a WireGuard file made with port forwarding (NAT-PMP) on.'))
+    for app, name in MANAGERS.items():
+        with contextlib.suppress(Exception):
+            if not SELECTOR and not any(c.get('enable') for c in arr(app, 'downloadclient')):
+                rows.append(lack(f'client-{app}', 'repair', name, 'No download client',
+                                 f'{name} has no download client, so it can’t download what it finds. Repair puts '
+                                 'qBittorrent back.'))
+    return rows
+
+
+def sync_sites():
+    """Sync Again: Prowlarr sends its sites to Radarr and Sonarr now, as it does by itself every few hours, then says
+    what's still missing. Radarr tests each one it's sent, so this can take a while."""
+    request = urllib.request.Request(f"{SETTINGS['prowlarr']['url']}/api/v1/command",
+                                     json.dumps({'name': 'ApplicationIndexerSync'}).encode(), method='POST',
+                                     headers={'X-Api-Key': SETTINGS['prowlarr']['key'], 'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            command = json.load(response)
+        for _ in range(60):
+            time.sleep(1)
+            if prowlarr(f"command/{command['id']}").get('status') in ('completed', 'failed', 'aborted', 'cancelled'):
+                break
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refused('Prowlarr isn’t answering. Nothing was changed.') from None
+    return services()
+
+
 def services():
     """One failed read leaves only its own part unknown."""
     # Jellyfin is a Mac app, checked on its own, unless it's one of the Docker install's containers, as on Linux.
     app = 'jellyfin' not in SERVICES
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         jobs = [pool.submit(f, *a) for f, a in ((states, (list(SERVICES),)), (jellyfin_service if app else lambda: None, ()),
-                                                (selector if SELECTOR else lambda: None, ()), (indexers, ()))]
+                                                (selector if SELECTOR else lambda: None, ()), (indexers, ()), (missing, ()))]
 
         def result(job, fallback):
             try:
@@ -1502,7 +1617,7 @@ def services():
         rows = [container_row(name, found, restarting) for name in SERVICES]
         rows += ([result(jobs[1], service('jellyfin'))] if app else []) + ([result(jobs[2], service('selector'))] if SELECTOR else [])
         return {'docker': found is not None, 'stackOff': stack_off(), 'services': rows,
-                'indexers': result(jobs[3], None)}
+                'indexers': result(jobs[3], None), 'missing': result(jobs[4], None)}
 
 
 def restart(service):
@@ -4990,7 +5105,8 @@ class Manager:
         """Why it can't look for or download anything now, or ''."""
         facts = self.facts()
         if not facts['downloads']:
-            return 'Nothing can download yet: this server needs a VPN first. Server Details says what’s missing.'
+            return ('Nothing can download yet: this server needs a VPN first. Server Details says what’s missing.'
+                    if not VPN else f'{self.name} has no download client. Server Details says what’s missing.')
         if not facts['sites']:
             return f'{self.name} has no search sites to look on. Add one in Prowlarr: Server Details says what’s missing.'
         if facts['back']:
@@ -9887,6 +10003,7 @@ ACTIONS = {
     'bookRetry': (book_retry, {'id': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None}),
     'bookRemove': (book_remove, {'id': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None}),
     'services': (services, {}),
+    'syncSites': (sync_sites, {}),
     'media': (media, {}),
     'restart': (restart, {'service': one_of('radarr', 'sonarr', 'prowlarr', 'byparr', 'seerr', 'shelfmark', 'audiobookshelf')}),
     'library': (library, {}),

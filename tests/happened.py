@@ -166,6 +166,11 @@ def run(h):
     check('Each row has a few words for a one-line row', briefs == {
         101: 'No copy found yet', 102: 'Searching', 103: 'Not searched yet', 104: 'Not monitored', 105: 'Not out yet',
         106: 'Download failed', 107: 'Not downloading', 110: 'Not out yet', 111: 'Not added yet'}, str(briefs))
+    try:
+        title = h.brief({'id': 5, 'title': 'Made Up', 'releaseDate': '2020-01-01'}, 'movie')['title']
+    except Exception as error:
+        title = repr(error)
+    check('…and Discover’s own brief of a title still works beside them', title == 'Made Up', title)
 
     told = [{'id': 'movie:1', 'tmdbId': 101, 'tvdbId': None}]
     check('A title a selector job is about has no row of these', (101, None) not in said(h, fake, asked[:1], told))

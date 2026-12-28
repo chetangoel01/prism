@@ -5375,7 +5375,7 @@ BRIEFS = (('download failed', 'Download failed'), ('isn’t downloading', 'Not d
           ('no search sites', 'No search sites'), ('off after failures', 'Search sites are off'))
 
 
-def brief(reason):
+def in_brief(reason):
     """A request row's few words for what its sentence says, for a line too short for the sentence."""
     return next((words for sign, words in BRIEFS if sign in reason), 'Not downloading yet')
 
@@ -5394,7 +5394,7 @@ def what_happened(listed, looking):
         return rows
 
     def row(key, title, reason, picture, tmdb, tvdb, season=None, episodes=()):
-        return {'id': key, 'title': safe(title)[:200], 'reason': reason, 'brief': brief(reason), 'why': '', 'picture': picture,
+        return {'id': key, 'title': safe(title)[:200], 'reason': reason, 'brief': in_brief(reason), 'why': '', 'picture': picture,
                 'season': season,
                 'episodes': sorted(episodes), 'state': None, 'next': 0, 'upgrade': False, 'allowed': [],
                 'tmdbId': media_id(tmdb), 'tvdbId': media_id(tvdb)}

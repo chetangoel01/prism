@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 11     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 12     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -2015,9 +2015,10 @@ def last_library():
         kept = json.loads(LAST_LIBRARY.read_text())
         if kept['release'] != RELEASE:
             raise ValueError
-        return {'movies': titles('movies', 'tmdbId'), 'shows': titles('shows', 'tvdbId')}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {'movies': None, 'shows': None}
+        return {'movies': titles('movies', 'tmdbId'), 'shows': titles('shows', 'tvdbId'),
+                'videos': titles('videos', 'id') if kept.get('videos') is not None else None}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {'movies': None, 'shows': None, 'videos': None}
 
 
 def keep_library(found, last):
@@ -2076,9 +2077,10 @@ def library():
             for show in found:
                 show['backdrop'] = backdrops.get(show['tmdbId']) or show['backdrop']
         return found
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         # Jellyfin briefly: one that hangs mustn't hold up the library.
-        jobs = {'radarr': pool.submit(movies), 'sonarr': pool.submit(shows), 'jellyfin': pool.submit(jellyfin_movies, 4)}
+        jobs = {'radarr': pool.submit(movies), 'sonarr': pool.submit(shows), 'jellyfin': pool.submit(jellyfin_movies, 4),
+                'videos': pool.submit(jellyfin_videos, 4)}
         found, errors = {}, []
         for service, job in jobs.items():
             try:
@@ -2086,11 +2088,15 @@ def library():
             except Exception:
                 found[service] = None
                 errors.append(service)
+    errors = list(dict.fromkeys('jellyfin' if e == 'videos' else e for e in errors))
     last = last_library()
     before = {m.get('tmdbId'): m for m in last['movies'] or []}
     if found['radarr'] is None and last['movies'] is not None:
         found['radarr'] = [dict(m) for m in last['movies']]
     reply = {'movies': found['radarr'], 'shows': last['shows'] if found['sonarr'] is None else found['sonarr']}
+    # Radarr's own, as last read when it didn't answer: never a movie of its as a video.
+    reply['videos'] = last['videos'] if found['videos'] is None or 'radarr' in errors else \
+        home_videos(found['videos'], found['radarr'], {name for _, name in files.get('movies', {}).values()})
     left, waiting = times(LEFT_WATCHING), False
     for movie in reply['movies'] or []:
         new = 0 <= time.time() - (movie['added'] or 0) < JUST_ADDED
@@ -3008,6 +3014,47 @@ def jellyfin_movies(timeout=20):
     return found
 
 
+def jellyfin_videos(timeout=20):
+    """Every movie and video Jellyfin has, with the owner's resume point and watched mark, for `videos`."""
+    key = jellyfin_key()
+    user = jellyfin_user(key, timeout)
+    # Each movie by itself: a collection of them otherwise comes in their place.
+    return jellyfin(f'/Items?userId={user}&Recursive=true&IncludeItemTypes=Movie,Video&CollapseBoxSetItems=false'
+                    '&Fields=ProviderIds,Path,DateCreated&EnableImageTypes=Primary&ImageTypeLimit=1', token=key,
+                    timeout=timeout)['Items']
+
+
+def home_videos(items, movies, names):
+    """What Jellyfin plays that Radarr doesn't know: a video of the person's own put in a library's folder, which has
+    no match on TMDB, or one Radarr never added. A movie Radarr has, by its TMDB number or its file's name, isn't one.
+    Each by Jellyfin's ID, with Jellyfin's own picture where it made one from the video."""
+    known = {str(m.get('tmdbId')) for m in movies or []}
+    rows = []
+    for item in items:
+        tmdb = str((item.get('ProviderIds') or {}).get('Tmdb') or '')
+        if not AN_ID.fullmatch(item.get('Id') or '') or (tmdb and tmdb in known) or file_name(item.get('Path')) in names:
+            continue
+        rows.append({'id': item['Id'], 'title': safe(item.get('Name') or 'Video')[:200],
+                     'year': item.get('ProductionYear') or 0, 'runtime': round((item.get('RunTimeTicks') or 0) / TICKS),
+                     'added': epoch(item.get('DateCreated')), 'viewing': viewing(item),
+                     'picture': f"video:{item['Id']}" if (item.get('ImageTags') or {}).get('Primary') else None})
+    return sorted(rows, key=lambda row: -(row['added'] or 0))
+
+
+def video_picture(id):
+    """A home video's picture, which Jellyfin made from the video itself: through here, as the apps load pictures
+    only from TMDB and the like."""
+    try:
+        with urllib.request.urlopen(jellyfin_request(f'/Items/{id}/Images/Primary?maxWidth=1280&quality=85',
+                                                     token=jellyfin_key()), timeout=20) as response:
+            image = response.read(10_000_001)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return {'image': None}
+        raise
+    return {'image': base64.b64encode(image).decode() if len(image) <= 10_000_000 else None}
+
+
 def keep_movie_ids(found):
     """Keeps Jellyfin's ID for each movie, so a play finds its movie without listing them all (video). Written only
     when one changed."""
@@ -3357,6 +3404,9 @@ def original_language(item, user, token, device):
     return found
 
 
+PLAYED_AS = {'movie': ('Movie',), 'episode': ('Episode',), 'video': ('Movie', 'Video')}     # Jellyfin's types.
+
+
 def video(what, id, device):
     """A movie (by TMDB number) or an episode in Jellyfin, with its own file's details and this Mac's sign-in. A movie
     is found by the ID Jellyfin last had for it, which is checked, and else among all of Jellyfin's movies (40 to 65 ms
@@ -3384,7 +3434,7 @@ def video(what, id, device):
     item = read(id)
     if known and (item.get('Type') != 'Movie' or str((item.get('ProviderIds') or {}).get('Tmdb') or '') != str(tmdb)):
         item = read(listed(tmdb))     # Gone, or replaced by another file under a new ID.
-    if item.get('Type') != ('Movie' if what == 'movie' else 'Episode'):
+    if item.get('Type') not in PLAYED_AS[what]:
         raise Refused('That is no longer in Jellyfin.')
     own = next((s for s in item.get('MediaSources') or [] if s.get('Id') == item['Id']), {})
     return user, device, token, item, own
@@ -3950,8 +4000,9 @@ def download_book(id, device):
 
 
 def matching(what, id):
-    """A movie by its TMDB number, an episode by Jellyfin's ID, a book by Audiobookshelf's."""
+    """A movie by its TMDB number, an episode or a home video by Jellyfin's ID, a book by Audiobookshelf's."""
     if not {'movie': type(id) is int, 'episode': isinstance(id, str) and AN_ID.fullmatch(id),
+            'video': isinstance(id, str) and AN_ID.fullmatch(id),
             'book': isinstance(id, str) and AN_ITEM.fullmatch(id)}[what]:
         raise Refused('The request has a value that is not allowed. Nothing was changed.')
 
@@ -4150,7 +4201,7 @@ def place(what, id, device, position, at):
         if error.code in (400, 404):
             raise Refused('That is no longer in Jellyfin.') from None
         raise
-    if item.get('Type') != ('Movie' if what == 'movie' else 'Episode'):
+    if item.get('Type') not in PLAYED_AS[what]:
         raise Refused('That is no longer in Jellyfin.')
     last = max(epoch((item.get('UserData') or {}).get('LastPlayedDate')) or 0, times(MARKED).get(id, 0))
     if position is not None and last < at:
@@ -10189,11 +10240,13 @@ ACTIONS = {
     'library': (library, {}),
     'episodes': (episodes, {'tvdb': whole(1, 2**31)}),
     'episode': (episode_about, {'id': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None}),
-    'markWatched': (mark_watched, {'what': one_of('movie', 'episode'), 'id': a_playable, 'watched': lambda v: type(v) is bool}),
+    'markWatched': (mark_watched, {'what': one_of('movie', 'episode', 'video'), 'id': a_playable,
+                                   'watched': lambda v: type(v) is bool}),
     'leaveWatching': (leave_watching, {'what': one_of('movie', 'show'), 'id': whole(1, 2**31)}),
     'movieLogo': (movie_logo, {'tmdb': whole(1, 2**31)}),
     'episodeStill': (episode_still, {'id': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None}),
-    'play': (play, {'what': one_of('movie', 'episode', 'book'), 'id': a_playable, 'device': text(200),
+    'videoPicture': (video_picture, {'id': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None}),
+    'play': (play, {'what': one_of('movie', 'episode', 'video', 'book'), 'id': a_playable, 'device': text(200),
                     'fromStart': lambda v: type(v) is bool,
                     'maxBitrate': lambda v: v in (0, -1) or whole(1_000_000, 400_000_000)(v),
                     'burn': lambda v: v == -1 or whole(0, 10_000)(v), 'audio': lambda v: v == -1 or whole(0, 10_000)(v)}),
@@ -10221,7 +10274,7 @@ ACTIONS = {
                                 'source': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None,
                                 'width': whole(1, 1920), 'sheet': whole(0, 10_000)}),
     'link': (link, {'speed': number(100_000, 10_000_000_000)}),
-    'played': (played, {'what': one_of('movie', 'episode', 'book'), 'id': a_playable, 'session': a_session,
+    'played': (played, {'what': one_of('movie', 'episode', 'video', 'book'), 'id': a_playable, 'session': a_session,
                         'source': lambda v: v == '' or (isinstance(v, str) and AN_ID.fullmatch(v) is not None),
                         'position': number(0, 10**6), 'listened': number(0, 10**5),
                         'paused': lambda v: type(v) is bool, 'done': lambda v: type(v) is bool, 'device': text(200)}),

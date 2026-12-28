@@ -79,6 +79,12 @@ and no Gluetun or port-sync among the services.
 MEDIA_MANAGER_STAND_IN_SLOW=<seconds> makes every call but joining wait that long before it answers, as each call takes
 seconds on a phone's slow network. The front door's own ping still answers at once.
 MEDIA_MANAGER_STAND_IN_PLAY_SLOW=<seconds> makes play alone wait that long more, before it starts or refuses.
+The library's two home videos, Beach Day and Garden in Spring, play the test pattern, and videoPicture sends a frame of it for
+each. Services' `missing` has Downloads off without the VPN; =trouble adds port forwarding off and, without the selector,
+a search site Radarr doesn't have from Prowlarr, until syncSites, which takes two seconds. Without the selector, `requests`
+says what became of each request as the helper does from Radarr and Sonarr (=trouble: Radarr has no download client).
+checkSite answers for one of Prowlarr's sites or a typed address after a second and a half: reachable, or under =trouble
+blocked by name, as the helper words it.
 """
 import base64
 import concurrent.futures
@@ -89,6 +95,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -209,7 +216,7 @@ def fresh():
 
 
 def services(state):
-    reply = json.loads(json.dumps(state['services']))
+    reply = {**json.loads(json.dumps(state['services'])), 'missing': whats_missing(state)}
     reply['services'] = [row for row in reply['services'] if (row['id'] not in SERVICE_PARTS or SERVICE_PARTS[row['id']] in PARTS)
                          and not (WIREGUARD and row['id'] in ('gluetun', 'port-sync'))]
     for row in reply['services']:
@@ -482,6 +489,12 @@ def made(name):
         if not Path(ffmpeg).exists():
             refuse('The stand-in needs ffmpeg to make its test media.')
         path.parent.mkdir(exist_ok=True)
+        if name.startswith('still-'):     # A frame of the test pattern, "still-<seconds>.jpg", as Jellyfin makes a video's picture.
+            part = path.with_suffix(f'.part-{os.getpid()}.jpg')
+            subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-ss', name.removeprefix('still-').removesuffix('.jpg'),
+                            '-i', made('picture.mp4'), '-frames:v', '1', part], check=True, timeout=120)
+            part.rename(path)
+            return path
         if name == 'sheet.jpg':
             # As Jellyfin makes trickplay pictures: one every ten seconds, 320 wide, ten by ten to a sheet.
             part = path.with_suffix(f'.part-{os.getpid()}.jpg')
@@ -589,6 +602,77 @@ def viewing(state, id, default=None):
 def days_ago(state, days):
     """A time this long before the stand-in was started, the same at each call."""
     return round(state['started'] - days * 86400)
+
+
+def home_videos(state):
+    """As the helper's library `videos`: made-up videos of the person's own that Jellyfin plays and Radarr doesn't know,
+    newest first, each with a picture Jellyfin made from it (videoPicture). The first is part way through."""
+    rows = []
+    for number, title, year, days, position in ((1, 'Beach Day', 2025, 3, 240.0), (2, 'Garden in Spring', 2024, 40, 0)):
+        id = an_id('video', number)
+        rows.append({'id': id, 'title': title, 'year': year, 'runtime': 600, 'added': days_ago(state, days),
+                     'viewing': viewing(state, id, {'position': position, 'played': False}), 'picture': f'video:{id}'})
+    return rows
+
+
+def whats_missing(state):
+    """As the helper's `missing`: what stops requests from finding or downloading anything."""
+    rows = []
+    if MODE == 'trouble' and 'selector' not in PARTS and not state.get('synced'):
+        rows.append({'id': 'sync-radarr', 'fix': 'sync', 'name': 'Search Sites', 'state': 'Missing from Radarr',
+                     'names': ['Movie Tracker'],
+                     'words': 'Radarr doesn’t have Movie Tracker from Prowlarr, so it never searches there. Usually Radarr '
+                              'turned it down because it couldn’t reach it.'})
+    if 'vpn' not in PARTS:
+        rows.append({'id': 'vpn', 'fix': 'vpn', 'name': 'Downloads', 'state': 'Off',
+                     'words': 'Downloads are off: this server has no VPN. Choose your VPN’s WireGuard file to turn them on.'})
+    elif MODE == 'trouble':
+        rows.append({'id': 'forwarding', 'fix': 'vpn', 'name': 'Port Forwarding', 'state': 'Off',
+                     'words': 'The VPN doesn’t forward a port, so fewer people can send you a download and it can be slow. '
+                              'Choose a WireGuard file made with port forwarding (NAT-PMP) on.'})
+    return rows
+
+
+def check_site(state, address, indexer):
+    """As the helper's: one of Prowlarr's sites, by its name (made up as <name>.example), or a typed address."""
+    time.sleep(1.5)
+    names = [site['name'] for site in state['services']['indexers'] or []]
+    if indexer and indexer not in names:
+        refuse(f'Prowlarr has no site named {indexer}.')
+    host = (re.sub(r'^[a-z]+://', '', address.strip().lower()).split('/')[0].split(':')[0] if address.strip()
+            else re.sub(r'[^a-z0-9]', '', indexer.lower()) + '.example' if indexer else '')
+    if not re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+', host):
+        refuse('That isn’t a site’s address. Type one like example.org.')
+    steps = [{'name': 'Name lookup', 'ok': True, 'words': 'Found at 203.0.113.7.'}]
+    if MODE == 'trouble':
+        steps += [{'name': 'Secure connection', 'ok': False, 'words': 'Cut off as soon as the connection named the site.'},
+                  {'name': 'Same address, another name', 'ok': True, 'words': 'Answers when the connection names another site.'}]
+        return {'host': host, 'verdict': 'name', 'steps': steps,
+                'words': f'This network blocks {host} by name: the connection is cut off as soon as it names the site, while '
+                         'the same address answers under another name. That’s the router or internet provider, not Prowlarr, '
+                         'whatever Prowlarr’s error says. Choose another site.'}
+    steps += [{'name': 'Secure connection', 'ok': True, 'words': 'The site’s own certificate.'},
+              {'name': 'First page', 'ok': True, 'words': 'Answered: HTTP 200.'}]
+    return {'host': host, 'verdict': 'ok', 'steps': steps,
+            'words': f'This server reaches {host}. If Prowlarr still can’t, its own log says why.'}
+
+
+def happened(state, requests):
+    """As the helper's without a selector: what became of each request not in the library, as Radarr and Sonarr have it."""
+    rows = []
+    for request in requests:
+        if request['status'] not in ('Looking or downloading', 'Requested', 'Partly in your library'):
+            continue
+        movie = request['type'] == 'movie'
+        reason = ('Radarr has no download client, so it can’t download what it finds. Server Details says what’s missing.'
+                  if movie and MODE == 'trouble' else
+                  'Radarr searched 2 hours ago and found no copy it would take. It takes one if a site lists a new copy.' if movie
+                  else 'Season 37 hasn’t aired yet. Sonarr takes each episode when a copy turns up after it airs.')
+        brief = ('No download client' if movie and MODE == 'trouble' else 'No copy found yet' if movie else 'Not aired yet')
+        rows.append({'id': f"request:{request['id']}", 'title': request['title'], 'reason': reason, 'brief': brief, 'why': '',
+                     'picture': request.get('picture'), 'season': None if movie else 37, 'episodes': [], 'state': None,
+                     'next': 0, 'upgrade': False, 'allowed': [], 'tmdbId': request.get('tmdbId'), 'tvdbId': request.get('tvdbId')})
+    return rows
 
 
 def is_left(state, key, last):
@@ -718,6 +802,10 @@ def play(state, what, id, fromStart, audio=-1):
         reply['next'] = after and {'id': after['id'], 'title': after['title'], 'subtitle': f"S{after['season']} E{after['number']}"}
         # As Intro Skipper marks an episode: its intro, and its credits over the last 40 seconds.
         reply['segments'] = [{'kind': 'intro', 'start': 10, 'end': 40}, {'kind': 'credits', 'start': 560, 'end': 600}]
+    elif what == 'video':     # A home video: no chapters, as Jellyfin has none for one.
+        video = next(v for v in home_videos(state) if v['id'] == id)
+        reply.update(id=id, title=video['title'], subtitle=str(video['year']), url=media('picture.mp4'), chapters=[])
+        start = video['viewing']
     else:
         book = next(b for b in captured('bookLibrary')['books'] if (b.get('audiobook') or {}).get('item') == id)
         reply.update(id=id, title=book['title'], subtitle=', '.join(book['authors']), url=media('tone.m4a'),
@@ -1225,6 +1313,8 @@ def answer(state, action, fields):
             job['why'] = 'Only copies below 720p are shared' if job['state'] == 'cooldown' else ''
             # Rules let go once from Choose a Copy (allowOnce).
             job['allowed'] = state.get('allowed', {}).get(f"{'movie' if job['id'].startswith('movie:') else 'tv'}:{job.get('tmdbId')}:{job['season']}", [])
+        if 'selector' not in PARTS:
+            found['looking'] = happened(state, found['requests'])
         return found
     elif action == 'copies':     # Choose a Copy: made-up copies of a title, with what turned each down, as the helper words it.
         time.sleep(1.5)
@@ -1382,7 +1472,17 @@ def answer(state, action, fields):
             library['shows'] = library['shows'][:1]
             for show in library['shows']:
                 del show['title']
+        library['videos'] = home_videos(state)
         return library
+    elif action == 'videoPicture':     # A different frame of the test pattern for each.
+        at = next((i for i, v in enumerate(home_videos(state)) if v['id'] == fields['id']), None)
+        return {'image': None if at is None else base64.b64encode(made(f'still-{40 + 160 * at}.jpg').read_bytes()).decode()}
+    elif action == 'syncSites':     # Prowlarr sends its sites again, and Radarr takes them this time.
+        time.sleep(2)
+        state['synced'] = True
+        return services(state)
+    elif action == 'checkSite':
+        return check_site(state, fields.get('address') or '', fields.get('indexer') or '')
     elif action == 'markWatched':
         time.sleep(0.4)
         id, kept = an_id(fields['id']) if fields['what'] == 'movie' else fields['id'], state.setdefault('viewing', {})

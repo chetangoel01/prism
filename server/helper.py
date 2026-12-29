@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 12     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 13     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -1124,10 +1124,23 @@ def finish_rule(sharing, ratio, hours):
             'max_inactive_seeding_time_enabled': False, 'share_limits_mode': 'MatchAny', 'max_ratio_act': 0}
 
 
+def turn_off_cleanup():
+    """Radarr and Sonarr take a download out of qBittorrent once it's imported and stopped, whatever the rule here says,
+    files and all. They add qBittorrent with that on, so a new server has it: a finish choice turns it off first.
+    forceSave, as Radarr and Sonarr otherwise test qBittorrent before keeping the change."""
+    for app in APPS:
+        for client in arr(app, 'downloadclient'):
+            if client.get('removeCompletedDownloads') is not False:
+                arr_send(app, 'PUT', f"downloadclient/{client['id']}?forceSave=true",
+                         {**client, 'removeCompletedDownloads': False})
+
+
 def set_finish(sharing, ratio, hours):
     rule = finish_rule(sharing, ratio, hours)
     if not cleanup_is_off():
-        raise Refused('Radarr or Sonarr is set to remove finished downloads. Turn that off there first. Nothing was changed.')
+        turn_off_cleanup()
+        if not cleanup_is_off():
+            raise Refused('Radarr or Sonarr still removes finished downloads. Nothing else was changed.')
     preferences(rule)
     saved = settings()
     if not saved['finishRuleIsSafe']:
@@ -9434,7 +9447,7 @@ def acted_by():
     ssh key, which isn't listed."""
     if caller():
         id = asked_over_ssh()[1] or os.environ.get('MEDIA_MANAGER_DEVICE', '')
-        return next((d.get('name') for d in known_devices() if id and d.get('id') == id), None)
+        return next((called(d.get('name', '')) for d in known_devices() if id and d.get('id') == id), None)
     return None if os.environ.get('SSH_CONNECTION') else server_name()
 
 
@@ -9533,6 +9546,16 @@ def kind_of(device):
     return device.get('kind') or ('ipad' if 'ipad' in device.get('name', '').lower() else 'iphone')
 
 
+def called(name):
+    """A device's name as people say it. An LG TV that nobody named calls itself "[LG] webOS TV OLED55B3PUA": that is
+    "LG 55″ TV", by the size its model starts with (OLED55..., 43UR...), else "LG TV". A name someone gave stays."""
+    found = re.fullmatch(r'\[LG\]\s*webOS TV\s*(\S*)', name.strip())
+    if not found:
+        return name
+    size = re.match(r'(?:OLED|QNED|NANO)?(\d{2})(?=[A-Z])', found[1])
+    return f'LG {size[1]}″ TV' if size else 'LG TV'
+
+
 def asking(requests):
     """The requests still waiting for an answer, as the devices that can answer list them."""
     return [{k: r[k] for k in ('id', 'number', 'name', 'model', 'kind', 'asked')} for r in requests if r['state'] == 'waiting']
@@ -9564,7 +9587,7 @@ def join(name, model, kind, address):
             raise Refused('Too many devices are asking to connect. Try again in a few minutes.')
         taken = {r['id'] for r in state['requests']} | {d.get('id') for d in known} | {'server'}
         id = next(i for i in iter(lambda: secrets.token_hex(4), None) if i not in taken)
-        request = {'id': id, 'number': f'{secrets.randbelow(10_000):04d}', 'name': name.strip(), 'model': model.strip(),
+        request = {'id': id, 'number': f'{secrets.randbelow(10_000):04d}', 'name': called(name.strip()), 'model': model.strip(),
                    'kind': kind, 'address': address, 'asked': now, 'expires': now + JOIN_SECONDS, 'state': 'waiting'}
         state['requests'].append(request)
     # Who can answer, for the asking device's "Sent to your Macs and your iPad". Macs with their own ssh keys aren't known.
@@ -9638,7 +9661,7 @@ def devices():
     seen = seen if isinstance(seen, dict) else {}
     rows = [{'id': 'server', 'name': server_name(), 'model': str(front_door().get('model') or ''), 'kind': 'server',
              'added': None, 'seen': None}]
-    rows += [{'id': d['id'], 'name': d['name'], 'model': d.get('model', ''), 'kind': kind_of(d), 'added': d['added'],
+    rows += [{'id': d['id'], 'name': called(d['name']), 'model': d.get('model', ''), 'kind': kind_of(d), 'added': d['added'],
               'seen': seen.get(d['id'])} for d in known_devices()]
     return {'devices': rows}
 

@@ -873,6 +873,10 @@ main and each pull request that touches the server or the tests (`.github/workfl
   Next in Your Series, the top lists' winners (joint winners, pen names, another author's book of the same title),
   genres, each card's subtitle (null when it has none), why a download failed, trying it again and taking it off the
   list, and that no token or password shows. It takes about four minutes, as Wikidata is asked a minute apart.
+- `tests/new-server.py` checks what a new server's owner meets in Settings, against a made-up Radarr, Sonarr and
+  qBittorrent: a finish choice turning off Radarr's and Sonarr's Remove Completed first (or refused when it stays on),
+  setup adding qBittorrent with it off and turning it off in one already there, and an LG TV nobody named listed as
+  "LG 55″ TV". It takes a second.
 - `tests/explore.py` checks Explore's lists against a made-up Seerr: how many votes Top Rated asks for, and for fewer
   where a genre or a language has few titles with as many.
 - `tests/play-start.py` checks how a play starts against a made-up Jellyfin: the piece at the resume point asked for

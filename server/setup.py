@@ -1497,17 +1497,25 @@ def qbittorrent(password, media):
 
 
 def download_client(app, key, password):
-    """qBittorrent in Radarr or Sonarr, with the category the helper knows its downloads by."""
+    """qBittorrent in Radarr or Sonarr, with the category the helper knows its downloads by, and without Remove
+    Completed, which they turn on themselves: it takes a finished download out of qBittorrent and the app's list, and
+    with it any choice of what happens when one finishes. A run again turns it off in one already there."""
     port, version = SERVARR[app][1:3]
     base, headers = f'http://127.0.0.1:{port}/api/{version}', {'X-Api-Key': key}
-    if any(client['implementation'] == 'QBittorrent' for client in api(f'{base}/downloadclient', headers=headers)):
+    there = [client for client in api(f'{base}/downloadclient', headers=headers) if client['implementation'] == 'QBittorrent']
+    for client in there:
+        if client.get('removeCompletedDownloads') is not False:
+            api(f"{base}/downloadclient/{client['id']}?forceSave=true", {**client, 'removeCompletedDownloads': False},
+                method='PUT', headers=headers)
+    if there:
         return
     template = next(t for t in api(f'{base}/downloadclient/schema', headers=headers) if t['implementation'] == 'QBittorrent')
     given = {'host': '127.0.0.1', 'port': 8080, 'username': 'admin', 'password': password, 'movieCategory': 'radarr',
              'tvCategory': 'tv-sonarr'}
     for field in template['fields']:
         field['value'] = given.get(field['name'], field.get('value'))
-    api(f'{base}/downloadclient', {**template, 'name': 'qBittorrent', 'enable': True}, headers=headers)
+    api(f'{base}/downloadclient', {**template, 'name': 'qBittorrent', 'enable': True, 'removeCompletedDownloads': False},
+        headers=headers)
 
 
 def newer_installed():

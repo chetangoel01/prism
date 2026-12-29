@@ -636,8 +636,11 @@ nonisolated struct VPN: Codable {
     var isChanging: Bool { change?.state == .running }
     /// What is wrong with it. Nothing while it changes.
     var trouble: String? { isChanging ? nil : !healthy ? "Not connected" : !protected ? "Needs checking" : nil }
-    /// On one line, once nothing is wrong: "Changing to Netherlands" while it does, else where it comes out.
-    var place: String { isChanging ? change?.message ?? "" : location.isEmpty ? country : location }
+    /// On one line, once nothing is wrong: "Changing to Netherlands" while it does, else where it comes out, or
+    /// "Connected" from a VPN that doesn't say where (a server Mac's own WireGuard tunnel).
+    var place: String {
+        isChanging ? change?.message ?? "" : !location.isEmpty ? location : !country.isEmpty ? country : "Connected"
+    }
 }
 
 nonisolated struct SearchResults: Codable {

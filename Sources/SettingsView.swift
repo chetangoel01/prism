@@ -402,7 +402,7 @@ struct FinishSettings: View {
                 Outcome("qBittorrent is set to remove finished downloads. Applying a choice here changes that to stopping them.")
             }
             if !settings.cleanupIsOff {
-                Outcome("Radarr or Sonarr may remove finished downloads. Turn that off there before changing this.")
+                Outcome("Radarr and Sonarr remove a download, files and all, once it’s in your library and stopped. Applying a choice here turns that off.")
             }
             applyRow(isSaving: isSaving) {
                 isSaving = true
@@ -414,8 +414,8 @@ struct FinishSettings: View {
                     isSaving = false
                 }
             }
-            .disabled(isSaving || !settings.cleanupIsOff || (sharing && !usesRatio && !usesHours)
-                      || (!isChanged && settings.finishRuleIsSafe))
+            .disabled(isSaving || (sharing && !usesRatio && !usesHours)
+                      || (!isChanged && settings.finishRuleIsSafe && settings.cleanupIsOff))
         }
         .onChange(of: settings, initial: true) { old, new in
             if old == new || (old.sharing, old.ratio, old.hours) != (new.sharing, new.ratio, new.hours) {

@@ -14,8 +14,8 @@ connection does, then the next call of the second, and so on;
 =trouble adds the settings warnings and a failed VPN change, a stopped and an unhealthy service, a failing
 and a switched-off indexer and a blocked selector, and only a failed and a cancelled book download, and Seerr takes no
 request; =empty has no books in the library; =new is a server just set up, with nothing in its library (no movies, shows,
-videos or books) and nothing downloading, requested or being looked for, and =first the same with its first request being
-looked for (City Lights); =down has Docker not answering, so every container's calls fail as the
+videos or books), nothing downloading, requested or being looked for, Radarr and Sonarr removing finished downloads, as
+they come set up, and a server Mac's own VPN, which says nothing of where it comes out; =first the same with its first request being looked for (City Lights); =down has Docker not answering, so every container's calls fail as the
 helper's do (downloads, requests and books), while Discover's rows still come from the kept copies and the library is as
 last read; =changing has a VPN change running; =adding has Jellyfin still adding the newest movie, which can't play yet;
 =odd sends the newest movie without its certification, as a server of another age could, and =apart every movie; =alone has one
@@ -187,8 +187,10 @@ def fresh():
                 download['completed'] = 0
     settings, vpn = captured('settings'), captured('vpn')
     settings.setdefault('clearFinishedDays', int(os.environ.get('MEDIA_MANAGER_FIXTURE_CLEAR') or 0))
-    if WIREGUARD:
+    if WIREGUARD or MODE in ('new', 'first'):     # A server Mac's own tunnel says nothing of where it comes out.
         vpn.update(country='', location='', countries=[])
+    if MODE in ('new', 'first'):     # Radarr and Sonarr add qBittorrent with Remove Completed on.
+        settings.update(cleanupIsOff=False)
     if MODE == 'trouble':
         settings.update(sharing=True, ratio=2, hours=48, finishRuleIsSafe=False, cleanupIsOff=False)
         vpn.update(protected=False, portMatches=False, change={
@@ -1266,7 +1268,9 @@ def answer(state, action, fields):
         state['settings']['activeDownloads'] = fields['count']
         return state['settings']
     elif action == 'setFinish':
-        state['settings'].update(sharing=fields['sharing'], ratio=fields['ratio'], hours=fields['hours'])
+        # As the helper does: Radarr's and Sonarr's Remove Completed off first, then the rule, which stops.
+        state['settings'].update(sharing=fields['sharing'], ratio=fields['ratio'], hours=fields['hours'],
+                                 finishRuleIsSafe=True, cleanupIsOff=True)
         return state['settings']
     elif action == 'setClearFinished':     # As the helper's next read of the list would: stopped ones, finished long enough ago, no books.
         state['settings']['clearFinishedDays'] = fields['days']

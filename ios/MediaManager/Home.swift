@@ -133,10 +133,17 @@ struct HomeScreen: View {
                                 message: silent.count == 1 ? "\(silent[0]) isn’t answering." : "Radarr and Sonarr aren’t answering.",
                                 action: ("Open Settings", { settings = SettingsPage.services.path }))
                 } else {
-                    EmptyScreen(title: "No Movies or Shows Yet", symbol: "film.stack",
-                                message: coming.isEmpty ? "Find something to watch in Discover. It shows here once it has downloaded."
-                                                        : "What’s downloading shows here once it’s done.",
-                                action: ("Go to Discover", openDiscover))
+                    let screen = EmptyScreen(title: "No Movies or Shows Yet", symbol: "film.stack",
+                                             message: coming.isEmpty ? "Find something to watch in Discover. It shows here once it has downloaded."
+                                                                     : "What’s downloading shows here once it’s done.",
+                                             action: ("Go to Discover", openDiscover))
+                    if coming.isEmpty, (library.videos ?? []).isEmpty {
+                        // Most of the screen, so it sits in the middle, as on the iPad and the Mac. With something
+                        // coming or videos to show, at the top, above them.
+                        screen.containerRelativeFrame(.vertical) { length, _ in length * 0.8 }
+                    } else {
+                        screen
+                    }
                 }
             }
         } else if let failure = store.libraryFailure, store.downloads != nil {

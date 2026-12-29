@@ -552,7 +552,11 @@ struct BooksView: View {
                 ContentUnavailableView {
                     Label("No Requests", systemImage: "books.vertical")
                 } description: {
-                    Text("Search by title or author to get a book.")
+                    if NeedsShelfmark.applies {
+                        NeedsShelfmark().frame(maxWidth: 420)
+                    } else {
+                        Text("Search by title or author to get a book.")
+                    }
                     if NeedsHardcover.applies { NeedsHardcover().padding(.top, 8).frame(maxWidth: 420) }
                 }
             }
@@ -565,10 +569,23 @@ struct BooksView: View {
         } else if foundNothing {
             ContentUnavailableView.search(text: searched)
         } else if !query.isEmpty, library != nil {
-            ContentUnavailableView("Not in Your Library", systemImage: "magnifyingglass",
-                                   description: Text("Press Return to look for “\(query)”."))
+            // Without Shelfmark, Return looks nowhere else.
+            if NeedsShelfmark.applies {
+                ContentUnavailableView.search(text: query)
+            } else {
+                ContentUnavailableView("Not in Your Library", systemImage: "magnifyingglass",
+                                       description: Text("Press Return to look for “\(query)”."))
+            }
         } else if library?.isEmpty == true {
-            ContentUnavailableView("No Books", systemImage: "books.vertical", description: Text("Search by title or author."))
+            ContentUnavailableView {
+                Label("No Books Yet", systemImage: "books.vertical")
+            } description: {
+                if NeedsShelfmark.applies {
+                    NeedsShelfmark().frame(maxWidth: 420)
+                } else {
+                    Text("Search by title or author to get one.")
+                }
+            }
         }
     }
 

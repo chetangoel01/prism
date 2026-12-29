@@ -1323,7 +1323,7 @@ func seasonsName(_ ticked: Set<Int>, of all: Set<Int>) -> String {
 /// In Books' Discover on a server without a Hardcover token, which nearly all of the page comes from: what would fill it.
 struct NeedsHardcover: View {
     // README's own address, which local/scan.sh allows.
-    private static let how = URL(string: "https://github.com/chetangoel01/prism/blob/main/README.md#optional-parts")!
+    static let how = URL(string: "https://github.com/chetangoel01/prism/blob/main/README.md#optional-parts")!
 
     /// Whether the server has none.
     static var applies: Bool { !ServerParts.shared.has("hardcover") }
@@ -1333,6 +1333,25 @@ struct NeedsHardcover: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         Link("How to Add One", destination: Self.how)
+    }
+}
+
+/// What Books says on a server that can't get books: where they come from meanwhile, and what getting them from Prism
+/// takes. The Mac's under its "No Books Yet"; the phone's and iPad's say it in their own words, with the link as a
+/// button.
+struct NeedsShelfmark: View {
+    /// Whether the server has no way to get books.
+    static var applies: Bool { !ServerParts.shared.has("bookDownloads") }
+    static var words: String {
+        "Books and audiobooks show here once they’re in the books folder on \(Helper.serverName). To get them from Prism, "
+            + "\(Helper.serverName) needs Shelfmark."
+    }
+
+    var body: some View {
+        Text(Self.words)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        Link("How to Add Shelfmark", destination: NeedsHardcover.how)
     }
 }
 

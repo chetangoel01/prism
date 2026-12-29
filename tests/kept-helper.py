@@ -12,7 +12,7 @@ of them are saved in results/kept-helper.json; it exits 1 if any fails.
 What is checked:
 - The kept helper says "+" for each call it takes and answers it as the helper run anew would, as the device the front
   door names (a phone or a Mac) and from its address; calls at once are answered at once; it ends at the next call
-  once helper.py or settings.json changed, without taking that call.
+  once helper.py or settings.json changed, or a Hardcover token was added from the apps, without taking that call.
 - It ends the same way once the Python it runs on is deleted, as a Homebrew upgrade does to the old version.
 - The front door's /call goes to it once it is ready, runs the helper as before when it never took the call, and
   starts it again once it ended. The front door ends itself once its Python is deleted, for launchd to start again.
@@ -130,6 +130,17 @@ def main():
         serving.wait(10)
         check('once settings.json changes it ends at the next call, without taking it', not taken and reply is None
               and serving.poll() is not None and not path.exists())
+
+        # A Hardcover token added from the apps (setHardcover), in a file of its own: the same.
+        serving = subprocess.Popen([sys.executable, str(HELPER), '--serve', str(path)], stdout=subprocess.PIPE, env=environment)
+        serving.stdout.readline()
+        taken, reply = ask(path, {'action': 'serverInfo'}, {'caller': 'mac'})
+        (home / 'hardcover-token.json').write_text(json.dumps({'token': 'made-up', 'added': 0}))
+        taken2, reply2 = ask(path, {'action': 'serverInfo'}, {'caller': 'mac'})
+        serving.wait(10)
+        check('once a Hardcover token is added it ends at the next call, without taking it',
+              taken and not taken2 and reply2 is None and serving.poll() is not None, f'{taken} {taken2}')
+        (home / 'hardcover-token.json').unlink()
 
         # Python upgraded under it: Homebrew deletes the old version's files. Here its json is a copy, then deleted.
         python = home / 'python'

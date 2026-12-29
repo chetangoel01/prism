@@ -1218,6 +1218,9 @@ nonisolated struct BookBrowse: Decodable {
     let trending, next: [BookCard]
     let lists: [BookListSummary]
     let genres: [String]
+
+    /// Nothing to show: no requests, and nothing from Hardcover.
+    var isEmpty: Bool { requests.isEmpty && featured.isEmpty && trending.isEmpty && next.isEmpty && lists.isEmpty }
 }
 
 /// A top list on Books' Discover: Most Read This Year and the award winners, with the years it spans.
@@ -1454,6 +1457,13 @@ nonisolated func numberThemselves(_ chapters: [String]) -> Bool {
 
     func read() async {
         if let info: Info = try? await Helper.call("serverInfo") { (parts, release) = (info.parts.map(Set.init), info.release ?? 0) }
+    }
+
+    /// A Hardcover token for the server (setHardcover), which answers with its parts once Hardcover took it: Books'
+    /// Discover then reads again. Throws the server's words when Hardcover turns it down.
+    func addHardcover(_ token: String) async throws {
+        let info: Info = try await Helper.call("setHardcover", ["token": token], timeout: 30)
+        (parts, release) = (info.parts.map(Set.init), info.release ?? 0)
     }
 }
 

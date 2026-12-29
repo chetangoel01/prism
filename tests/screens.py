@@ -68,6 +68,12 @@ SHOTS = {
     'downloads-new': ('new', 'Downloads', '', 'Both'),
     'popover-new': ('new', 'Home', 'popover:1', 'Both'),
     'settings-new': ('new', 'Home', 'window:settings settings:downloads', 'Both'),
+    # Books' Discover with no Hardcover token: what fills it and Add Hardcover Token…, its sheet, one Hardcover turned
+    # down, and Settings › Books, where it can be added or replaced.
+    'books-discover-new': ('new', 'Books', 'books:discover parts:books,vpn,smallerCopies', 'Both'),
+    'books-token-new': ('new', 'Books', 'books:discover hardcover:add parts:books,vpn,smallerCopies', 'Both'),
+    'books-token-wrong': ('new', 'Books', 'books:discover hardcover:wrong parts:books,vpn,smallerCopies', 'Light'),
+    'settings-books-new': ('new', 'Home', 'window:settings settings:books parts:books,vpn,smallerCopies', 'Both'),
     'home-real': ('real', 'Home', '', 'Both'),
     'home-real-narrow': ('real', 'Home', 'size:940x600', 'Both'),
     'home-real-end': ('real', 'Home', 'scroll:end', 'Both'),

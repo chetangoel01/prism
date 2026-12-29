@@ -100,8 +100,8 @@ Server Details. The window follows the Mac's light or dark appearance.
   Books' Discover shows what Hardcover's readers are adding this month, Your Requests, Next in Your Series, top lists
   (most read this year, and the Hugo, Booker and Pulitzer winners) and genres; Get Ebook and Get Audiobook send the best
   English copy after 4 seconds, and Choose a Copy picks one by hand. A book whose download failed says why when it is
-  clicked, with Try Again and Remove. Discover needs a Hardcover token or book downloads (see
-  [Optional parts](#optional-parts)).
+  clicked, with Try Again and Remove. Without a Hardcover token, Discover says what would fill it, with Add Hardcover
+  Token… (see [Optional parts](#optional-parts)).
 - **Downloads** lists what is downloading on the server in queue order, what needs attention first. Each row has its
   picture, what it is, a bar and the time left; Pause and Remove show under the pointer, and the rest is in its
   right-click menu (Pause or Resume, Move to Top or Bottom of Queue, Show Details, Remove from Downloads…, Delete…).
@@ -237,7 +237,7 @@ has: the helper lists them as `parts`, and refuses an action for a part it hasn'
 | A VPN | Downloads, speed limits, the queue and the VPN's country | Setup, with a WireGuard config |
 | Jellyfin's ffmpeg | Smaller copies to download (1440p, 1080p, 720p), and away streams that keep HDR | Setup on a Mac (Jellyfin's own, with VideoToolbox) |
 | Shelfmark | Book downloads, Get Ebook and Get Audiobook | `shelfmark` in `settings.json`: its `url` and `login` |
-| A Hardcover token | Book ratings, reviews and Books' Discover | `hardcover.token` in `settings.json`, a Hardcover API token without `Bearer` |
+| A Hardcover token | Book ratings, reviews and Books' Discover | Add Hardcover Token… in Books' Discover or Settings › Books, or `hardcover.token` in `settings.json` (a Hardcover API token without `Bearer`) |
 | A KOReader sync login | Reading places shared with KOReader | `koreader` in `settings.json`: `url`, `user` and `key`, the MD5 of the password |
 | The read-along aligner | Read Along and Listen Along | `aligner` in `settings.json`: the path of Storyteller's `align` |
 | A media selector | Why a request has no copy yet, movies waiting for a 4K copy, and why a title came as a lesser copy (a small encode or 720p, when nothing better was shared) | `selector` in `settings.json`: its status file and LaunchAgent |
@@ -247,6 +247,11 @@ Hardcover is asked one call at a time, 1.1 seconds apart. Goodreads' score and r
 page in the background, a minute apart and never while a page waits, starting from the ten-minute read-ahead, and only
 for a book whose Goodreads id Hardcover knows; Goodreads' terms of use don't allow reading its pages this way, so leave
 out the Hardcover token if that matters to you. A block from Goodreads stops every read from it for a day.
+
+A token is free from [Hardcover's API page](https://hardcover.app/account/api) once signed in. Added from the apps, the
+server asks Hardcover whose it is first, so one copied wrong is turned down with nothing changed; it is kept in
+`hardcover-token.json` beside `settings.json`, which only the server's account can read, over any in `settings.json`,
+and never sent back to a device.
 
 With a KOReader sync login, a book's place is shared with KOReader through its sync server (koreader/kosync). The helper
 translates KOReader's places to a chapter and an offset in the apps' text, and back. With Keep Audiobooks in Step on
@@ -869,7 +874,8 @@ main and each pull request that touches the server or the tests (`.github/workfl
 - `tests/hardcover.py` checks book ratings and reviews against a fake Hardcover and a fake Goodreads: matching by ISBN
   and by title, a stub record losing to the real one, Hardcover hanging, a refused token, a 429, pacing across helpers
   at once, Goodreads blocks and failed reads, reviews from a book's page, and the sweep over Discover's books. It checks
-  the token shows in no reply or file. It takes about six minutes.
+  the token shows in no reply or file, and a token added from the apps: turned down when Hardcover refuses it, kept in
+  its own file when it doesn't. It takes about six minutes.
 - `tests/book-discover.py` checks Books' Discover against a fake Hardcover, Shelfmark and Wikidata: the copy Get sends
   (other volumes, packs, languages, formats and listed zeros must lose), a book already on its way, one card per series,
   Next in Your Series, the top lists' winners (joint winners, pen names, another author's book of the same title),

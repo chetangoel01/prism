@@ -27,6 +27,13 @@ What can go wrong, each checked below:
   allowed, kept a day, the kept copy answering while Hardcover doesn't, and a refusal with nothing kept.
 - The token never shows in a reply, a state file or the helper's output, and it is sent as Hardcover wants it.
 
+A token added from the apps (setHardcover), on a server set up without one:
+- Hardcover is asked who it belongs to first: one it refuses is turned down, saying so, with nothing kept; an empty one,
+  or one with a line break, is refused before Hardcover is asked.
+- One it accepts, pasted with `Bearer ` in front as Hardcover's page shows it: kept without it in a file of its own,
+  mode 600, never in the reply; the reply lists the hardcover part, the next call is sent with it, and a refusal noted
+  for an earlier token is forgotten.
+
 Goodreads' scores, with a fake Goodreads on another spare port beside the fake Hardcover (a fake Hardcover with no fake
 Goodreads beside it leaves Goodreads unread, so no test reads the real one):
 - A book's page never waits for Goodreads (hanging), and shows its score once read in the background: one decimal, its
@@ -69,6 +76,7 @@ import traceback
 ROOT = Path(__file__).resolve().parent.parent
 HELPER = ROOT / 'server/helper.py'
 TOKEN = 'fake-hardcover-token-for-tests-0123456789'
+ADDED = 'fake-token-added-from-the-apps-9876543210'
 RESULTS = []
 
 # The library: four made-up books. Signal Fires has an ISBN-10 Hardcover files only as ISBN-13; The Long Quiet and
@@ -141,6 +149,8 @@ class Fake:
     @classmethod
     def answer(cls, request):
         query, variables = request.get('query') or '', request.get('variables') or {}
+        if query.replace(' ', '') == '{me{id}}':     # Whose token it is, asked before an added one is kept.
+            return 'me', {'data': {'me': [{'id': 7}]}}
         kind = next(k for k in ('user_books', 'editions', 'search', 'books_trending', 'books', 'other') if k == 'other' or k + '(' in query)
         if kind == 'books_trending':     # Discover's month: two of Discover's books.
             return kind, {'data': {'books_trending': {'ids': [402, 401]}}}
@@ -303,7 +313,7 @@ def check(name, ok, detail=''):
 class Home:
     """The temporary state folder, with or without the hardcover part."""
 
-    def __init__(self, port, hardcover=True, goodreads=None):
+    def __init__(self, port, hardcover=True, goodreads=None, token=True):
         self.path = Path(tempfile.mkdtemp(prefix='hardcover-check-'))
         nowhere = {'url': 'http://127.0.0.1:9', 'key': 'made-up'}
         settings = {'media': str(self.path / 'media'), 'services': {}, 'jellyfin': nowhere, 'radarr': nowhere,
@@ -311,6 +321,8 @@ class Home:
                     'audiobookshelf': {'url': 'http://127.0.0.1:9', 'login': {'username': 'x', 'password': 'x'}, 'streamPort': 9}}
         if hardcover:
             settings['hardcover'] = {'token': TOKEN, 'url': f'http://127.0.0.1:{port}/v1/graphql'}
+            if not token:     # Set up without one: setHardcover adds it.
+                del settings['hardcover']['token']
         if goodreads:
             settings['goodreads'] = {'url': f'http://127.0.0.1:{goodreads}', 'sweepGap': 4}     # A minute, really.
         (self.path / 'settings.json').write_text(json.dumps(settings))
@@ -390,6 +402,7 @@ def main():
     threading.Thread(target=site.serve_forever, daemon=True).start()
     home = Home(port)
     try:
+        run_added(port)
         run(home, port)
         check('Goodreads unread where a fake Hardcover has no fake Goodreads beside it', not (home.path / 'goodreads.json').exists())
         goodreads_home = Home(port, goodreads=site.server_address[1])
@@ -420,6 +433,51 @@ def main():
         failed = [r for r in RESULTS if not r['ok']]
         print(f'\n{len(RESULTS) - len(failed)} passed, {len(failed)} failed. Saved in results/hardcover-checks.json')
         sys.exit(1 if failed else 0)
+
+
+def run_added(port):
+    """A token added from the apps, on a server set up without one."""
+    home = Home(port, token=False)
+    try:
+        reply, _ = home.ask('serverInfo')
+        check('Added token: a server without one lists no hardcover part',
+              'hardcover' not in (reply.get('data') or {}).get('parts', ['hardcover']), reply)
+        Fake.reset()
+        for wrong in ('', '   ', 'line\nbreak'):
+            reply, _ = home.ask('setHardcover', token=wrong)
+            check(f'Added token: {wrong!r} refused before Hardcover is asked', not reply.get('ok') and not Fake.calls(), reply)
+        Fake.reset('refuse')
+        reply, _ = home.ask('setHardcover', token='turned-down-token')
+        check('Added token: one Hardcover refuses is turned down, saying so',
+              not reply.get('ok') and 'didn’t accept that token' in (reply.get('message') or ''), reply)
+        check('Added token: nothing kept for one turned down', not (home.path / 'hardcover-token.json').exists())
+        reply, _ = home.ask('serverInfo')
+        check('Added token: still no hardcover part after one turned down',
+              'hardcover' not in (reply.get('data') or {}).get('parts', ['hardcover']), reply)
+        home.change('hardcover.json', lambda kept: kept.update(refused=time.time()))
+        Fake.reset()
+        reply, _ = home.ask('setHardcover', token='Bearer ' + ADDED)
+        check('Added token: one Hardcover accepts is kept, and the reply lists the hardcover part',
+              reply.get('ok') and 'hardcover' in (reply.get('data') or {}).get('parts', []), reply)
+        check('Added token: never in the reply', ADDED not in json.dumps(reply))
+        asked = Fake.calls('me')
+        check('Added token: Hardcover asked whose it is, sent without the pasted Bearer twice',
+              len(asked) == 1 and asked[0]['authorization'] == 'Bearer ' + ADDED, asked)
+        kept = home.path / 'hardcover-token.json'
+        check('Added token: kept in its own file, mode 600, as pasted less Bearer',
+              kept.exists() and kept.stat().st_mode & 0o777 == 0o600 and json.loads(kept.read_text()).get('token') == ADDED,
+              oct(kept.stat().st_mode & 0o777) if kept.exists() else 'no file')
+        check('Added token: a refusal noted for an earlier token forgotten', 'refused' not in home.kept(), home.kept())
+        Fake.reset()
+        reply, _ = home.ask('serverInfo')
+        check('Added token: the next call lists the hardcover part', 'hardcover' in (reply.get('data') or {}).get('parts', []), reply)
+        home.ask('bookAbout', id=SIGNAL)
+        wait_for_workers()
+        sent = {c['authorization'] for c in Fake.calls()}
+        check('Added token: Hardcover asked with it afterwards', sent == {'Bearer ' + ADDED}, sent)
+    finally:
+        wait_for_workers()
+        shutil.rmtree(home.path, ignore_errors=True)
 
 
 def run(home, port):

@@ -156,6 +156,7 @@ struct BookSettings: View {
             } footer: {
                 note("The reader’s Aa menu and the player’s speed button change these too.")
             }
+            hardcover
             if ServerParts.shared.has("koreaderSync") {
                 Section {
                     if let sync {
@@ -187,6 +188,23 @@ struct BookSettings: View {
         .settingsPage()
         .task(id: ServerParts.shared.has("koreaderSync") && Reach.shared.isOnline) { await loadSync() }
         .sheet(isPresented: $isListing) { BookPlaces(books: sync?.books ?? []) }
+    }
+
+    /// The server's Hardcover token: whether it has one, and Add or Replace, for one Hardcover stopped taking.
+    private var hardcover: some View {
+        let has = ServerParts.shared.has("hardcover")
+        return Section {
+            LabeledContent("Token") {
+                HStack(spacing: 10) {
+                    Text(has ? "Added" : "None").foregroundStyle(.secondary)
+                    AddHardcoverToken(title: has ? "Replace…" : "Add…")
+                }
+            }
+        } header: {
+            Text("Hardcover")
+        } footer: {
+            note("Ratings, reviews, and Discover’s trending books, top lists and genres. Kept on \(Helper.serverName).")
+        }
     }
 
     private func loadSync() async {

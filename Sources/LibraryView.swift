@@ -273,7 +273,9 @@ struct LibraryView: View {
     private func homeVideos(_ videos: [Library.Video]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Home Videos").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: WideCard<EmptyView, EmptyView>.width), spacing: Look.gap, alignment: .top)],
+            // Columns as wide as a card, from the page's edge: wider ones would set each card in the middle of its own.
+            let width = WideCard<EmptyView, EmptyView>.width
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: width, maximum: width), spacing: Look.gap, alignment: .top)],
                       alignment: .leading, spacing: Look.rowGap) {
                 ForEach(videos) { video in
                     Button { play(video, fromStart: false) } label: {

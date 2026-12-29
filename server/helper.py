@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 13     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 14     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -7190,7 +7190,20 @@ def book_library_cover(id):
 # its rating is read again after a week. Reviews are kept a day. Hardcover allows 60 calls a minute: one helper at a
 # time calls it, 1.1 seconds apart, one query per call.
 
-HARDCOVER = SETTINGS.get('hardcover') or {}
+HARDCOVER_TOKEN = STATE / 'hardcover-token.json'     # A token added from the apps (setHardcover), over settings.json's.
+
+
+def added_hardcover_token():
+    try:
+        token = json.loads(HARDCOVER_TOKEN.read_text()).get('token')
+    except (OSError, ValueError, AttributeError):
+        return None
+    return token if isinstance(token, str) and token else None
+
+
+HARDCOVER = dict(SETTINGS.get('hardcover') or {})
+if added_hardcover_token():
+    HARDCOVER['token'] = added_hardcover_token()
 HARDCOVER_API = HARDCOVER.get('url') or 'https://api.hardcover.app/v1/graphql'     # Another only for tests' fake one.
 HARDCOVER_STATE = STATE / 'hardcover.json'
 HARDCOVER_REVIEWS = STATE / 'hardcover-reviews.json'
@@ -7237,6 +7250,32 @@ def read_hardcover():
     for part in ('matched', 'books'):
         kept[part] = kept.get(part) if isinstance(kept.get(part), dict) else {}
     return kept
+
+
+def set_hardcover(token):
+    """A Hardcover token from the apps, for a server set up without one: Books' Discover, ratings and reviews then come
+    from Hardcover. Hardcover is asked who the token belongs to first, so one copied wrong is turned down with nothing
+    kept. Kept in a file of its own that only this account can read, over any in settings.json, and never sent back.
+    The kept helper reads it again at its next call."""
+    token = token.strip()
+    if token.lower().startswith('bearer '):     # As Hardcover's page shows it.
+        token = token[7:].strip()
+    request = urllib.request.Request(HARDCOVER_API, json.dumps({'query': '{ me { id } }'}).encode(), {
+        'authorization': 'Bearer ' + token, 'content-type': 'application/json', 'User-Agent': 'Prism/1'})
+    turned_down = 'Hardcover didn’t accept that token. Copy it again from hardcover.app/account/api, all of it.'
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            answer = json.loads(response.read(100_000))
+    except urllib.error.HTTPError as error:
+        raise Refused(turned_down if error.code in (401, 403) else 'Hardcover isn’t answering. Try again in a minute.') from None
+    except (OSError, ValueError):
+        raise Refused('Hardcover isn’t answering. Try again in a minute.') from None
+    if not (isinstance(answer, dict) and isinstance(answer.get('data'), dict) and answer['data'].get('me')):
+        raise Refused(turned_down)
+    save_private(HARDCOVER_TOKEN, {'token': token, 'added': int(time.time())})
+    HARDCOVER['token'] = token
+    update_hardcover(lambda kept: kept.pop('refused', None))
+    return server_info()
 
 
 def update_hardcover(change):
@@ -10369,6 +10408,7 @@ ACTIONS = {
     'bookRemove': (book_remove, {'id': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None}),
     'services': (services, {}),
     'syncSites': (sync_sites, {}),
+    'setHardcover': (set_hardcover, {'token': lambda v: isinstance(v, str) and 0 < len(v.strip()) <= 5000 and v.isprintable()}),
     'checkSite': (check_site, {'address': lambda v: isinstance(v, str) and len(v) <= 300,
                                'indexer': lambda v: isinstance(v, str) and len(v) <= 80}),
     'media': (media, {}),
@@ -10445,7 +10485,7 @@ ACTIONS = {
 NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'downloadInfo', 'limitDownload', 'files',
                           'chooseFiles', 'bookCover', 'settings', 'setLimits', 'setActive', 'setFinish', 'setClearFinished',
                           'vpn', 'setCountry', 'reconnect'), 'vpn'),
-         'books': 'bookDownloads', 'bookSearch': 'bookDownloads',
+         'books': 'bookDownloads', 'bookSearch': 'bookDownloads', 'setHardcover': 'books',
          'bookReleases': 'bookDownloads', 'bookDownload': 'bookDownloads', 'bookLibrary': 'books', 'bookLibraryCover': 'books',
          'bookPlace': 'books', 'bookAbout': 'books', 'ebook': 'books', 'readAlong': 'readAlong', 'bookReviews': 'hardcover', 'goodreadsReviews': 'hardcover',
          'bookChart': 'hardcover', 'bookGenre': 'hardcover', 'bookDetails': 'hardcover', 'bookDetailsAhead': 'hardcover', 'bookFind': 'bookDownloads',
@@ -10509,8 +10549,9 @@ SERVE_CALLERS = ('phone', 'mac')
 
 
 def serve(path):
-    watched = [Path(__file__).resolve(), STATE / 'settings.json', Path(json.__file__).resolve()]     # The last: its Python.
-    mtimes = [w.stat().st_mtime_ns for w in watched]
+    watched = [Path(__file__).resolve(), STATE / 'settings.json', HARDCOVER_TOKEN,
+               Path(json.__file__).resolve()]     # The last: its Python.
+    mtimes = [w.stat().st_mtime_ns if w.exists() else 0 for w in watched]
     with contextlib.suppress(FileNotFoundError):
         os.unlink(path)
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

@@ -115,13 +115,17 @@ AWAY = STATE.with_name(STATE.stem + '-unreachable')
 DROP = STATE.with_name(STATE.stem + '-drop')
 CALLS = STATE.with_name(STATE.stem + '-calls.txt')
 JOINING = STATE.with_name(STATE.stem + '-joining.json')
-RELEASE = 8     # The helper's (server/helper.py) that it answers as.
+RELEASE = 14     # The helper's (server/helper.py) that it answers as: 14 takes a Hardcover token from the apps.
 PREFERENCES = STATE.with_name(STATE.stem + '-preferences.json')
 ALLOW = os.environ.get('MEDIA_MANAGER_STAND_IN_ALLOW', '')
 NAME, OWNER = os.environ.get('MEDIA_MANAGER_STAND_IN_NAME', 'Media Server'), 'person@github'
 PARTS = [p for p in os.environ.get('MEDIA_MANAGER_STAND_IN_PARTS', '').removeprefix('+').split(',') if p]
 if os.environ.get('MEDIA_MANAGER_STAND_IN_PARTS', '+').startswith('+'):
     PARTS += ['books', 'bookDownloads', 'vpn', 'selector', 'readAlong', 'smallerCopies', 'hardcover']
+# A Hardcover token added from the apps (setHardcover) since the stand-in's state was made: its part from then on.
+HARDCOVER_ADDED = STATE.with_name(STATE.stem + '-hardcover')
+if HARDCOVER_ADDED.exists() and 'books' in PARTS and 'hardcover' not in PARTS:
+    PARTS.append('hardcover')
 # As the helper's: which part each action needs, and what the refusal calls it.
 NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'downloadInfo', 'limitDownload', 'files',
                           'chooseFiles', 'bookCover', 'settings', 'setLimits', 'setActive', 'setFinish', 'setClearFinished',
@@ -133,7 +137,7 @@ NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'do
          'bookChart': 'hardcover', 'bookGenre': 'hardcover', 'bookDetails': 'hardcover', 'bookDetailsAhead': 'hardcover',
          'bookFind': 'bookDownloads',
          'bookGet': 'bookDownloads', 'bookRetry': 'bookDownloads', 'bookRemove': 'bookDownloads', 'bookSyncPlace': 'koreaderSync', 'setBookSyncPlace': 'koreaderSync',
-         'bookSyncState': 'koreaderSync'}
+         'bookSyncState': 'koreaderSync', 'setHardcover': 'books'}
 SERVICE_PARTS = {'audiobookshelf': 'books', 'shelfmark': 'bookDownloads', 'gluetun': 'vpn', 'qbittorrent': 'vpn',
                  'port-sync': 'vpn', 'selector': 'selector'}
 WIREGUARD = os.environ.get('MEDIA_MANAGER_STAND_IN_VPN') == 'wireguard'
@@ -1828,6 +1832,13 @@ def main():
         return print(json.dumps({'ok': True, 'data': preferences(fields.pop('action'), fields)}))
     if fields['action'] in ('joining', 'allow', 'deny', 'devices', 'removeDevice', 'serverInfo', 'rename'):
         return print(json.dumps({'ok': True, 'data': joining_action(fields.pop('action'), fields)}))
+    if fields['action'] == 'setHardcover':     # As the helper's: Hardcover asked first; "made-up-token" it turns down.
+        token = fields['token'].strip().removeprefix('Bearer ').strip()
+        if not token or token == 'made-up-token':
+            refuse('Hardcover didn’t accept that token. Copy it again from hardcover.app/account/api, all of it.')
+        HARDCOVER_ADDED.write_text('added')
+        PARTS.append('hardcover')
+        return print(json.dumps({'ok': True, 'data': joining_action('serverInfo', {})}))
     if fields['action'] == 'screen':
         return print(json.dumps({'ok': True, 'data': screen(state, fields['names'])}))
     data = answer(state, fields.pop('action'), fields)

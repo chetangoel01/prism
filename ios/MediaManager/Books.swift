@@ -21,8 +21,8 @@ struct BooksScreen: View {
     @Environment(\.places) private var places
     @Environment(\.openURL) private var openURL
 
-    private var canDiscover: Bool { ServerParts.shared.has("hardcover") || ServerParts.shared.has("bookDownloads") }
-    private var showing: Shown { canDiscover ? previewShown ?? savedShown : .library }
+    /// Discover shows on every server with books: without Hardcover, it says what would fill it, with Add Hardcover Token….
+    private var showing: Shown { previewShown ?? savedShown }
     private var choice: Binding<Shown> {
         Binding(get: { showing }, set: { if previewShown != nil { previewShown = $0 } else { savedShown = $0 } })
     }
@@ -34,7 +34,7 @@ struct BooksScreen: View {
             }
             .searchesBooks(showing, library: $search, any: finding)
             .navigationTitle("Books")
-            .toolbar { if canDiscover { ToolbarItem(placement: .principal) { picker } } }
+            .toolbar { ToolbarItem(placement: .principal) { picker } }
             .serverItem()
             .task { if store.books == nil { await store.loadBooks() } }
             .task(id: store.books != nil) {

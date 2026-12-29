@@ -20,8 +20,8 @@ struct PadBooks: View {
     @State private var previewShown = Preview.word("books").flatMap { BooksScreen.Shown(rawValue: $0.capitalized) }
     @State private var position = ScrollPosition()
 
-    private var canDiscover: Bool { ServerParts.shared.has("hardcover") || ServerParts.shared.has("bookDownloads") }
-    private var isDiscover: Bool { canDiscover && (previewShown ?? savedShown) == .discover }
+    /// Discover shows on every server with books: without Hardcover, it says what would fill it, with Add Hardcover Token….
+    private var isDiscover: Bool { (previewShown ?? savedShown) == .discover }
     private var choice: Binding<BooksScreen.Shown> {
         Binding(get: { isDiscover ? .discover : .library }, set: { if previewShown != nil { previewShown = $0 } else { savedShown = $0 } })
     }
@@ -41,28 +41,24 @@ struct PadBooks: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: PadLook.section) {
-                    if !books.isEmpty || canDiscover || !search.isEmpty {
-                        HStack(alignment: .firstTextBaseline, spacing: 24) {
-                            Text("Books").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                            Spacer(minLength: 12)
-                            if !isDiscover, books.count > 1 {
-                                PadQuietMenu(title: sort.rawValue) {
-                                    Picker("Sort By", selection: $sort) {
-                                        ForEach(Sort.allCases, id: \.self) { Text($0.rawValue) }
-                                    }
-                                    .pickerStyle(.inline)
+                    HStack(alignment: .firstTextBaseline, spacing: 24) {
+                        Text("Books").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 12)
+                        if !isDiscover, books.count > 1 {
+                            PadQuietMenu(title: sort.rawValue) {
+                                Picker("Sort By", selection: $sort) {
+                                    ForEach(Sort.allCases, id: \.self) { Text($0.rawValue) }
                                 }
-                            }
-                            if canDiscover {
-                                Picker("Show", selection: choice) {
-                                    ForEach(BooksScreen.Shown.allCases, id: \.self) { Text($0.rawValue) }
-                                }
-                                .pickerStyle(.segmented)
-                                .fixedSize()
+                                .pickerStyle(.inline)
                             }
                         }
-                        .padding(.horizontal, PadLook.page)
+                        Picker("Show", selection: choice) {
+                            ForEach(BooksScreen.Shown.allCases, id: \.self) { Text($0.rawValue) }
+                        }
+                        .pickerStyle(.segmented)
+                        .fixedSize()
                     }
+                    .padding(.horizontal, PadLook.page)
                     if isDiscover {
                         BookDiscover(position: $position, search: finding)
                     } else if !listening.isEmpty, search.isEmpty {

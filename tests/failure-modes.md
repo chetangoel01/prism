@@ -2013,3 +2013,7 @@ The small ones of the same review (Dec 23, 2026)
      phone is told that it isn't signed in to Tailscale as the owner. (Tailscale's last answer for the address counts for
      an hour. Without one the phone gets a 503, which the apps take as a server that doesn't answer. It has no words: an
      iPhone's download that is refused with words waits for its Try Again.) `tests/frontdoor.py`
+734. A Hardcover token added from the apps is kept though Hardcover refuses it, or copied with "Bearer" in front, and
+     Discover stays empty; it shows in a reply or a file but its own; or the kept helper goes on without it. (The server
+     asks Hardcover whose it is first, keeps it in `hardcover-token.json`, and the kept helper starts again when that
+     file changes.) `tests/hardcover.py`

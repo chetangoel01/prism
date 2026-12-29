@@ -1390,9 +1390,24 @@ nonisolated struct SiteCheck: Codable {
         let ok: Bool
         var id: String { name }
     }
+    /// Whether the server can send Prowlarr's searches for a site through its VPN (can), whether this site goes that
+    /// way (on), whether that's worth trying (offer), and the site's name in Prowlarr, if it's there.
+    struct VPN: Codable {
+        let can, on, offer: Bool
+        let site: String?
+    }
     let host, verdict, words: String
     let steps: [Step]
-    var isFine: Bool { verdict == "ok" }
+    /// Nil from a server before release 14.
+    var vpn: VPN?
+    /// Reached: from this network, or through the VPN.
+    var isFine: Bool { verdict == "ok" || verdict == "vpn" }
+}
+
+/// What Use the VPN for This Site, or Stop Using the VPN, did.
+nonisolated struct SiteVPN: Codable {
+    let on: Bool
+    let words: String
 }
 
 /// A home video's length from its seconds: "4 min", a minute at least. Empty for none.

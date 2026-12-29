@@ -474,20 +474,24 @@ private struct ServicesSection: View {
                    row.running == true, row.health != "starting", !row.restarting { restarting = nil }
             }
         }
-        let failing = store.services?.indexers?.filter(\.isFailing) ?? []
+        // Those Prowlarr has turned off, and those that go through the VPN.
+        let listed = store.services?.indexers?.filter { $0.isFailing || $0.vpn == true } ?? []
         Section {
-            ForEach(failing) { indexer in
+            ForEach(listed) { indexer in
                 NavigationLink {
                     SiteCheckPage(indexer: indexer.name)
                 } label: {
-                    LabeledContent(indexer.name, value: indexer.disabledUntil.map {
-                        "Off until " + Date(timeIntervalSince1970: $0).formatted(date: .omitted, time: .shortened)
-                    } ?? "")
+                    LabeledContent(indexer.name, value: [
+                        indexer.isFailing ? indexer.disabledUntil.map {
+                            "Off until " + Date(timeIntervalSince1970: $0).formatted(date: .omitted, time: .shortened)
+                        } : nil,
+                        indexer.vpn == true ? "Through the VPN" : nil,
+                    ].compactMap { $0 }.joined(separator: " · "))
                 }
             }
             NavigationLink("Check a Site") { SiteCheckPage(indexer: "") }
         } header: {
-            Text(failing.isEmpty ? "Indexers" : "Failing Indexers")
+            Text(listed.isEmpty || listed.contains { !$0.isFailing } ? "Indexers" : "Failing Indexers")
         } footer: {
             Text("When Prowlarr can’t reach a site, the server checks it from its own network and says why.")
         }
@@ -599,10 +603,15 @@ private struct ServicesSection: View {
 /// where Prowlarr's own test calls every failure a DNS or SSL problem. A Prowlarr site is checked at its own address, at once.
 struct SiteCheckPage: View {
     let indexer: String
+    @Environment(Store.self) private var store
     @State private var address = ""
     @State private var found: SiteCheck?
     @State private var failure: String?
     @State private var isChecking = false
+    /// On or off, while the server makes that change.
+    @State private var switching: Bool?
+    /// What the last change did.
+    @State private var switched: String?
 
     var body: some View {
         Form {
@@ -613,19 +622,41 @@ struct SiteCheckPage: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .submitLabel(.go)
-                        .onSubmit(check)
-                    Button("Check", action: check)
-                        .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || isChecking)
+                        .onSubmit { check() }
+                    Button("Check") { check() }
+                        .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || isChecking || switching != nil)
                 } footer: {
                     Text("The server reaches for the site from its own network, as Prowlarr does, and says what stops it.")
                 }
             }
-            if isChecking {
+            if let switching {
+                Section {
+                    HStack {
+                        ProgressView()
+                        Text(switching ? "Trying it through the VPN…" : "Putting it back on the server’s own connection…")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else if isChecking {
                 Section { HStack { ProgressView(); Text("Checking…").foregroundStyle(.secondary) } }
             }
+            if let switched { Section { Outcome(switched, isDone: true) } }
             if let failure { Section { Outcome(failure) } }
             if let found {
                 Section { Outcome(found.words, isDone: found.isFine) }
+                if let vpn = found.vpn, vpn.can, vpn.on || vpn.offer, vpn.site != nil || switched == nil {
+                    Section {
+                        Button(vpn.on ? "Stop Using the VPN" : vpn.site == nil ? "Add the VPN Tag to Prowlarr"
+                                                                               : "Use the VPN for This Site") {
+                            use(!vpn.on, for: vpn.site ?? "")
+                        }
+                        .disabled(switching != nil || isChecking)
+                    } footer: {
+                        if !vpn.on, vpn.site != nil {
+                            Text("Prowlarr tries the site through the VPN first, and nothing changes if that fails too.")
+                        }
+                    }
+                }
                 Section(found.host) {
                     ForEach(found.steps) { step in
                         Label {
@@ -646,17 +677,39 @@ struct SiteCheckPage: View {
         .task { if !indexer.isEmpty { check() } }
     }
 
-    private func check() {
+    /// After a change, what it did stays up until the check says the same.
+    private func check(afterChange: Bool = false) {
         guard !isChecking else { return }
         (isChecking, failure, found) = (true, nil, nil)
+        if !afterChange { switched = nil }
         Task {
             do {
                 found = try await Helper.call("checkSite", ["address": indexer.isEmpty ? address : "", "indexer": indexer],
                                               timeout: 60)
+                if afterChange { switched = nil }
             } catch {
                 failure = error.localizedDescription
             }
             isChecking = false
+        }
+    }
+
+    /// The site through the VPN, kept only once Prowlarr's test passes that way, or back off it; then checked again.
+    /// With no site, Prowlarr is given the VPN's tag, to add one with.
+    private func use(_ on: Bool, for site: String) {
+        guard switching == nil else { return }
+        (switching, switched, failure) = (on, nil, nil)
+        Task {
+            do {
+                let done: SiteVPN = try await Helper.call("siteVPN", ["indexer": site, "on": on], timeout: 120)
+                switched = done.words
+                switching = nil
+                await store.loadServices()
+                if !site.isEmpty { check(afterChange: true) }
+            } catch {
+                failure = error.localizedDescription
+                switching = nil
+            }
         }
     }
 }

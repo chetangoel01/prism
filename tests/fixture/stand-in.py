@@ -22,6 +22,7 @@ last read; =changing has a VPN change running; =adding has Jellyfin still adding
 show, which comes without its title.
 Restart takes a service down and brings it back over about ten seconds.
 MEDIA_MANAGER_FIXTURE_CLEAR=<days> starts with finished downloads cleared that many days after they finish (0, never, by default).
+MEDIA_MANAGER_FIXTURE_VPN_SITES=<name>[,<name>...] starts with those of Prowlarr's sites going through the VPN.
 Play waits a second, as the server does, then streams a test pattern or a tone it makes with ffmpeg, the first time, into the temporary folder; where
 playback stops is kept in the state file and read back by the library and the episode list, as is what was marked as
 watched (markWatched) or taken off Continue Watching (leaveWatching). =trouble refuses to play.
@@ -86,7 +87,9 @@ each. Services' `missing` has Downloads off without the VPN; =trouble adds port 
 a search site Radarr doesn't have from Prowlarr, until syncSites, which takes two seconds. Without the selector, `requests`
 says what became of each request as the helper does from Radarr and Sonarr (=trouble: Radarr has no download client).
 checkSite answers for one of Prowlarr's sites or a typed address after a second and a half: reachable, or under =trouble
-blocked by name, as the helper words it.
+blocked by name, as the helper words it, with Prowlarr's own test of the site failing and Use the VPN for This Site
+offered. siteVPN takes three seconds; a site set to use the VPN then shows so in Server Details, and checkSite says
+Prowlarr reaches it through the VPN.
 """
 import base64
 import concurrent.futures
@@ -121,7 +124,7 @@ ALLOW = os.environ.get('MEDIA_MANAGER_STAND_IN_ALLOW', '')
 NAME, OWNER = os.environ.get('MEDIA_MANAGER_STAND_IN_NAME', 'Media Server'), 'person@github'
 PARTS = [p for p in os.environ.get('MEDIA_MANAGER_STAND_IN_PARTS', '').removeprefix('+').split(',') if p]
 if os.environ.get('MEDIA_MANAGER_STAND_IN_PARTS', '+').startswith('+'):
-    PARTS += ['books', 'bookDownloads', 'vpn', 'selector', 'readAlong', 'smallerCopies', 'hardcover']
+    PARTS += ['books', 'bookDownloads', 'vpn', 'siteVPN', 'selector', 'readAlong', 'smallerCopies', 'hardcover']
 # As the helper's: which part each action needs, and what the refusal calls it.
 NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'downloadInfo', 'limitDownload', 'files',
                           'chooseFiles', 'bookCover', 'settings', 'setLimits', 'setActive', 'setFinish', 'setClearFinished',
@@ -218,11 +221,14 @@ def fresh():
     if MODE in ('new', 'first'):
         downloads = []
     return {'downloads': downloads, 'started': time.time(), 'removed': [], 'settings': settings, 'vpn': vpn,
-            'services': services, 'restarts': {}}
+            'services': services, 'restarts': {},
+            'vpnSites': [name for name in os.environ.get('MEDIA_MANAGER_FIXTURE_VPN_SITES', '').split(',') if name]}
 
 
 def services(state):
     reply = {**json.loads(json.dumps(state['services'])), 'missing': whats_missing(state)}
+    for indexer in reply['indexers'] or []:
+        indexer['vpn'] = indexer['name'] in state.get('vpnSites', [])
     reply['services'] = [row for row in reply['services'] if (row['id'] not in SERVICE_PARTS or SERVICE_PARTS[row['id']] in PARTS)
                          and not (WIREGUARD and row['id'] in ('gluetun', 'port-sync'))]
     for row in reply['services']:
@@ -650,18 +656,57 @@ def check_site(state, address, indexer):
             else re.sub(r'[^a-z0-9]', '', indexer.lower()) + '.example' if indexer else '')
     if not re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+', host):
         refuse('That isn’t a site’s address. Type one like example.org.')
+    site = indexer or next((name for name in names if re.sub(r'[^a-z0-9]', '', name.lower()) + '.example' == host), None)
+    on, can = site in state.get('vpnSites', []), 'siteVPN' in PARTS
     steps = [{'name': 'Name lookup', 'ok': True, 'words': 'Found at 203.0.113.7.'}]
     if MODE == 'trouble':
         steps += [{'name': 'Secure connection', 'ok': False, 'words': 'Cut off as soon as the connection named the site.'},
                   {'name': 'Same address, another name', 'ok': True, 'words': 'Answers when the connection names another site.'}]
+        if on:
+            steps.append({'name': 'Prowlarr’s test, through the VPN', 'ok': True, 'words': 'Passed.'})
+            return {'host': host, 'verdict': 'vpn', 'steps': steps,
+                    'words': f'This network blocks {host}, so Prowlarr reaches it through the VPN, and its test passes.',
+                    'vpn': {'can': can, 'on': True, 'offer': False, 'site': site}}
+        if site:
+            steps.append({'name': 'Prowlarr’s test', 'ok': False, 'words': 'Unable to connect to indexer, check your DNS '
+                                                                         'settings and ensure IPv6 is working or disabled.'})
+        offer = (' Or use the VPN for this site: Prowlarr then reaches it from the VPN’s network, and every other site stays '
+                 'on this one.' if site else ' Or use the VPN for it: add it in Prowlarr with the tag prism-vpn, and Prowlarr '
+                 'reaches it through the VPN.') if can else ''
         return {'host': host, 'verdict': 'name', 'steps': steps,
                 'words': f'This network blocks {host} by name: the connection is cut off as soon as it names the site, while '
                          'the same address answers under another name. That’s the router or internet provider, not Prowlarr, '
-                         'whatever Prowlarr’s error says. Choose another site.'}
+                         'whatever Prowlarr’s error says. Choose another site.' + offer,
+                'vpn': {'can': can, 'on': False, 'offer': can, 'site': site}}
     steps += [{'name': 'Secure connection', 'ok': True, 'words': 'The site’s own certificate.'},
               {'name': 'First page', 'ok': True, 'words': 'Answered: HTTP 200.'}]
-    return {'host': host, 'verdict': 'ok', 'steps': steps,
-            'words': f'This server reaches {host}. If Prowlarr still can’t, its own log says why.'}
+    if site:
+        steps.append({'name': 'Prowlarr’s test, through the VPN' if on else 'Prowlarr’s test', 'ok': True, 'words': 'Passed.'})
+    return {'host': host, 'verdict': 'vpn' if on else 'ok', 'steps': steps,
+            'words': (f'Prowlarr reaches {host} through the VPN, and its test passes. This network reaches it too, so it '
+                      'could go back to the server’s own connection.' if on else
+                      f'This server reaches {host}, and Prowlarr’s own test of {site} passes.' if site else
+                      f'This server reaches {host}. If Prowlarr still can’t, its own log says why.'),
+            'vpn': {'can': can, 'on': on, 'offer': False, 'site': site}}
+
+
+def site_vpn(state, indexer, on):
+    """As the helper's: one of Prowlarr's sites through the VPN, or back on the server's own connection."""
+    time.sleep(3)
+    names = [site['name'] for site in state['services']['indexers'] or []]
+    if indexer and indexer not in names:
+        refuse(f'Prowlarr has no site named {indexer}.')
+    if not indexer:
+        return {'on': False, 'words': 'Add the site in Prowlarr with the tag prism-vpn: Prowlarr then tests it, and searches '
+                                      'it, through the VPN.'}
+    sites = state.setdefault('vpnSites', [])
+    if on and indexer not in sites:
+        sites.append(indexer)
+    if not on and indexer in sites:
+        sites.remove(indexer)
+    return {'on': on, 'words': f'Prowlarr now reaches {indexer} through the VPN, and its test passes. Every other site '
+                               'stays on this server’s own connection.' if on else
+                               f'Prowlarr reaches {indexer} on this server’s own connection again.'}
 
 
 def happened(state, requests):
@@ -1499,6 +1544,8 @@ def answer(state, action, fields):
         return services(state)
     elif action == 'checkSite':
         return check_site(state, fields.get('address') or '', fields.get('indexer') or '')
+    elif action == 'siteVPN':
+        return site_vpn(state, fields.get('indexer') or '', fields.get('on') is True)
     elif action == 'markWatched':
         time.sleep(0.4)
         id, kept = an_id(fields['id']) if fields['what'] == 'movie' else fields['id'], state.setdefault('viewing', {})

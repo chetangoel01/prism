@@ -128,8 +128,10 @@ Server Details. The window follows the Mac's light or dark appearance.
 - **Settings** (⌘,) has General, Playback, Downloads, Books, Discover and Devices. What a page marks All devices is
   kept on the server, so every Mac, iPhone and iPad uses the same: audio and subtitle languages, the shows whose picks
   are remembered, the reader's look, the audiobook speed, your streaming services and which ratings show. The rest is
-  this Mac's own: notifications, appearance, streaming quality, and how downloads to this Mac are kept. Devices lists
-  every device with a key, a device asking to connect, and Add with a Code… (see [Connecting](#connecting)).
+  this Mac's own: notifications, appearance, streaming quality, and how downloads to this Mac are kept. Downloads also
+  has the quality the server downloads movies and TV shows at, 4K, 1080p or 720p, the same on every device (see
+  [Download quality](#download-quality)). Devices lists every device with a key, a device asking to connect, and Add
+  with a Code… (see [Connecting](#connecting)).
 
 ### The menu bar item
 
@@ -193,10 +195,12 @@ on the server: a reply never carries one, and a stream's address carries only th
 - Remove from Downloads asks first and keeps the files. Delete asks first and lists what would go (the library copy, the
   downloads and the request, with sizes); the helper works that list out and deletes only if it finds the same list when
   you confirm. If a service doesn't answer part way, the app says how far it got, and Delete again finishes it.
-- Restart restarts one listed service, and nothing else. No action changes a service's own settings, so indexers,
-  quality profiles and Jellyfin's own settings stay in their own web pages. The one exception is a finish choice in
-  Settings → Downloads: it first turns off Remove Completed in Radarr's and Sonarr's qBittorrent, which they turn on
-  themselves and which would take a finished download out of qBittorrent, files and all, whatever the choice says.
+- Restart restarts one listed service, and nothing else. No action changes a service's own settings, so indexers
+  and Jellyfin's own settings stay in their own web pages. There are two exceptions. A finish choice in Settings →
+  Downloads first turns off Remove Completed in Radarr's and Sonarr's qBittorrent, which they turn on themselves and
+  which would take a finished download out of qBittorrent, files and all, whatever the choice says. Download Quality
+  changes the qualities allowed in one quality profile of Radarr's or Sonarr's, and its cutoff (see
+  [Download quality](#download-quality)).
 - Resume and Resume All leave finished downloads alone, so nothing starts sharing again by accident. Clearing finished
   downloads from the list (Settings → Downloads) is off until you choose it, and keeps their files.
 - Changing the VPN's country or reconnecting stops downloads for a few minutes. If a new country doesn't connect, the
@@ -270,6 +274,24 @@ For Jellyfin, setup makes the API key named Media Manager and turns on Quick Con
 device in. Three Jellyfin extras are worth adding by hand: trickplay images (the pictures above the timeline), the
 Subtitle Extract plugin (so text subtitles show at once instead of after Jellyfin reads the whole file), and the Intro
 Skipper plugin (Skip Intro, and Up Next as the credits start).
+
+### Download quality
+
+Settings → Downloads on a Mac (at its top), and the server's page of Settings on an iPhone or iPad, has Download Quality: Movies and
+TV Shows, each 4K, 1080p or 720p, the same on every device. 4K takes a 1080p copy while no 4K one is shared, and swaps
+it for 4K once one is. A lower choice never replaces a copy you have.
+
+The helper (`quality` and `setQuality`) changes the quality profile of Radarr's or Sonarr's that Seerr requests with,
+its default server's, so new requests take it, and so do the titles on that profile still being looked for. A title
+given another profile in Radarr or Sonarr keeps that one. Only the qualities the profile allows (HDTV, WEBRip, WEB-DL
+and Bluray at the chosen resolutions) and its cutoff change, and, where no media selector does the upgrading, that it
+upgrades. Its custom formats, their scores and the rest stay as they were. No choice allows a remux or a disc image
+(30 to 100 GB a movie) or anything under 720p. A profile that allows those, as Radarr's own Any does, shows as Custom
+until a choice is made. The profile as it was before Prism first changed it is kept in `quality-before.json`, beside
+`settings.json`, to put back by hand.
+
+A new server starts at 1080p: setup makes a profile named Prism in Radarr and in Sonarr, from their own Any with only
+1080p allowed, and links Seerr to it. A server set up before keeps the profile it has.
 
 ### The front door
 
@@ -899,6 +921,9 @@ main and each pull request that touches the server or the tests (`.github/workfl
   qBittorrent: a finish choice turning off Radarr's and Sonarr's Remove Completed first (or refused when it stays on),
   setup adding qBittorrent with it off and turning it off in one already there, setup's end asking for an indexer only
   while Prowlarr has none, and an LG TV nobody named listed as "LG 55″ TV". It takes a second.
+- `tests/quality.py` checks Download Quality against a made-up Radarr, Sonarr and Seerr: which profile is read and as
+  which choice, what a change sends (only that profile, its other settings kept, a mixed group split), refusals, a
+  server without Sonarr, and the Prism profile setup makes for a new server. It takes a second.
 - `tests/explore.py` checks Explore's lists against a made-up Seerr: how many votes Top Rated asks for, and for fewer
   where a genre or a language has few titles with as many.
 - `tests/play-start.py` checks how a play starts against a made-up Jellyfin: the piece at the resume point asked for

@@ -618,6 +618,36 @@ nonisolated struct Settings: Codable, Equatable {
     var clearFinishedDays: Int?
 }
 
+/// The quality the server downloads movies and shows at (helper calls quality and setQuality, release 17): the
+/// quality profile Radarr and Sonarr use for what Seerr requests. 2160 takes 1080p until a 4K copy turns up.
+nonisolated struct DownloadQuality: Codable, Equatable {
+    struct Kind: Codable, Equatable {
+        /// 2160, 1080 or 720; 0 when the profile takes other qualities too (set up by hand); none when it can't be read.
+        let choice: Int?
+        /// The profile's name and the app it is in, to say where to look when the choice is 0.
+        var profile: String?
+        var app: String?
+        /// Why it can't be read now.
+        var problem: String?
+    }
+    /// Nil for a kind the server doesn't download, with no Radarr or no Sonarr.
+    let movies, shows: Kind?
+
+    static let choices = [2160, 1080, 720]
+    static func name(_ choice: Int) -> String { choice == 0 ? "Custom" : choice == 2160 ? "4K" : "\(choice)p" }
+
+    var hasAny: Bool { movies != nil || shows != nil }
+
+    /// Under the choices, on every device.
+    var explanation: String {
+        let custom = [movies, shows].compactMap { $0 }.filter { $0.choice == 0 }.map { "“\($0.profile ?? "")” in \($0.app ?? "")" }
+        return "For new requests and titles still being looked for. 4K takes 1080p until a 4K copy turns up, then swaps it. "
+            + "A lower choice never replaces a copy you have."
+            + (custom.isEmpty ? "" : " Custom is " + custom.joined(separator: " and ")
+               + (custom.count == 1 ? ", which also allows other qualities." : ", which also allow other qualities."))
+    }
+}
+
 nonisolated struct VPN: Codable {
     struct Change: Codable, Equatable {
         enum State: String, Codable { case running, done, failed }

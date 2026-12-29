@@ -122,8 +122,9 @@ AWAY = STATE.with_name(STATE.stem + '-unreachable')
 DROP = STATE.with_name(STATE.stem + '-drop')
 CALLS = STATE.with_name(STATE.stem + '-calls.txt')
 JOINING = STATE.with_name(STATE.stem + '-joining.json')
-RELEASE = 16     # The helper's (server/helper.py) that it answers as: 14 takes a Hardcover token from the apps, 15
-# sends sites through the VPN, 16 says what kinds of media it's for (serverInfo's media).
+RELEASE = 18     # The helper's (server/helper.py) that it answers as: 14 takes a Hardcover token from the apps, 15
+# sends sites through the VPN, 17 sets the quality the server downloads at, 18 says what kinds of media it's for
+# (serverInfo's media).
 PREFERENCES = STATE.with_name(STATE.stem + '-preferences.json')
 ALLOW = os.environ.get('MEDIA_MANAGER_STAND_IN_ALLOW', '')
 NAME, OWNER = os.environ.get('MEDIA_MANAGER_STAND_IN_NAME', 'Media Server'), 'person@github'
@@ -241,8 +242,13 @@ def fresh():
             row.update(running=None, health=None, started=None, problem=None, canRestart=False)
     if MODE in ('new', 'first'):
         downloads = []
+    # The quality it downloads at: a new server's are Radarr's and Sonarr's own Any, which no choice is.
+    quality = {'movies': {'choice': 0 if MODE in ('new', 'first') else 2160, 'profile': 'Any' if MODE in ('new', 'first') else 'Movies', 'app': 'Radarr'},
+               'shows': {'choice': 0 if MODE in ('new', 'first') else 1080, 'profile': 'Any' if MODE in ('new', 'first') else 'Shows', 'app': 'Sonarr'}}
+    if MODE == 'trouble':
+        quality['shows'] = {'choice': None, 'problem': 'Sonarr isn’t answering, so the quality can’t be read now.'}
     return {'downloads': downloads, 'started': time.time(), 'removed': [], 'settings': settings, 'vpn': vpn,
-            'services': services, 'restarts': {}, 'vpnSites': vpn_sites}
+            'services': services, 'restarts': {}, 'vpnSites': vpn_sites, 'quality': quality}
 
 
 def services(state):
@@ -1379,6 +1385,14 @@ def answer(state, action, fields):
                 d['group'] == 'finished' and d['paused'] and d['kind'] not in ('book', 'audiobook')
                 and 0 < (d.get('completed') or d['added']) < cutoff)]
         return state['settings']
+    elif action == 'quality':
+        return state.setdefault('quality', fresh()['quality'])     # Also in a state kept from before it had one.
+    elif action == 'setQuality':     # As Radarr or Sonarr keeps it: the profile's name stays.
+        quality = state.setdefault('quality', fresh()['quality'])
+        if quality[fields['kind']].get('choice') is None:
+            refuse('Sonarr isn’t answering, so nothing was changed.')
+        quality[fields['kind']]['choice'] = fields['choice']
+        return quality
     elif action == 'vpn':
         change = state['vpn'].get('change')
         if change and change['state'] == 'running' and time.time() - change['time'] > 12:

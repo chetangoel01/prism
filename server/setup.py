@@ -1228,8 +1228,8 @@ def seerr_setup(jellyfin_password, keys, folders):
     def link(app, **how):
         port = SERVARR[app][1]
         given = {'hostname': '127.0.0.1', 'port': port, 'apiKey': keys[app], 'useSsl': False, 'baseUrl': ''}
-        found = api(f'{base}/settings/{app}/test', given, **how)
-        profile = found['profiles'][0]
+        api(f'{base}/settings/{app}/test', given, **how)
+        profile = download_profile(app, keys[app])
         # Every field Seerr's own form sends: it reads them later without defaults.
         api(f'{base}/settings/{app}', {**given, 'name': SERVARR[app][0], 'activeProfileId': profile['id'],
                                        'activeProfileName': profile['name'], 'activeDirectory': str(folders[app]),
@@ -1255,6 +1255,39 @@ def seerr_setup(jellyfin_password, keys, folders):
         for app in later:
             link(app, **signed)
     return {'url': 'http://127.0.0.1:5055', 'key': key}
+
+
+# The quality a new server downloads at: 1080p, for movies and for shows, in a quality profile of Radarr's and Sonarr's
+# own named Prism, which Seerr requests with. Made from the app's Any profile, with its other settings, and only HDTV,
+# WEBRip, WEB-DL and Bluray at 1080p allowed (no remux, disc image or anything lower); the apps' Settings change it later
+# (helper.py set_quality(), whose quality_items() this follows). A server set up before keeps the profile it has.
+PROFILE_NAME = 'Prism'
+PROFILE_1080P = {3, 7, 9, 15}     # The same ids in Radarr and Sonarr.
+
+
+def download_profile(app, key):
+    """Radarr's or Sonarr's Prism profile, made the first time."""
+    port, version = SERVARR[app][1:3]
+    base, headers = f'http://127.0.0.1:{port}/api/{version}', {'X-Api-Key': key}
+    profiles = api(f'{base}/qualityprofile', headers=headers)
+    made = next((p for p in profiles if p.get('name') == PROFILE_NAME), None)
+    if made:
+        return made
+    every = next((p for p in profiles if p.get('name') == 'Any'), profiles[0])
+    items = []
+    for item in every['items']:
+        inner = item.get('items') or []
+        ids = {i['quality']['id'] for i in inner} if inner else {item['quality']['id']}
+        if inner and ids & PROFILE_1080P and ids - PROFILE_1080P:     # A group of some of them and others: split.
+            items += [{'quality': i['quality'], 'items': [], 'allowed': i['quality']['id'] in PROFILE_1080P} for i in inner]
+        else:
+            on = bool(ids & PROFILE_1080P)
+            items.append({**item, 'allowed': on, 'items': [{**i, 'allowed': on} for i in inner]})
+    # The lowest of them: a 1080p copy is upgraded no further.
+    cutoff = next((e['id'] if e['items'] else e['quality']['id']) for e in items if e['allowed'])
+    made = {key: value for key, value in every.items() if key != 'id'}
+    made.update(name=PROFILE_NAME, items=items, cutoff=cutoff, upgradeAllowed=True)
+    return api(f'{base}/qualityprofile', made, headers=headers)
 
 
 def audiobookshelf(password):

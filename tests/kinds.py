@@ -257,6 +257,8 @@ class Api:
 
 
 def setup_services(setup, home):
+    # Radarr's and Sonarr's Prism profile, which tests/quality.py checks: here only which app Seerr is linked to.
+    setup.download_profile = lambda app, key: {'id': 1, 'name': 'Prism'}
     links = lambda radarr, sonarr: [{'id': n, 'implementation': name, 'syncLevel': level, 'fields': []}
                                     for n, (name, level) in enumerate((('Radarr', radarr), ('Sonarr', sonarr)), 1) if level]
     api = setup.api = Api({'/api/v1/applications': links('fullSync', 'fullSync')})

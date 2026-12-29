@@ -33,7 +33,7 @@ import Foundation
 /// "pick:1" then picks the most seeded copy and presses Download),
 /// "list:hugo" (a top list), "genre:Fantasy" (a genre's books, "_" for a space) and "scroll:next" (Discover from Next
 /// in Your Series down; "scroll:lists" and "scroll:browse" from Top Lists and Browse; "scroll:koreader" Settings → Books
-/// from KOReader Sync down). "notice:movie:<TMDB number>", "notice:show:<TVDB number>", "notice:book:<Audiobookshelf ID>",
+/// from KOReader Sync down; "scroll:quality" Settings' server page from Download Quality down). "notice:movie:<TMDB number>", "notice:show:<TVDB number>", "notice:book:<Audiobookshelf ID>",
 /// "notice:download" (the first in trouble) or "notice:server" follows a notification about that as a tap on it does, four
 /// seconds in, or "after:N" seconds. "limit:5" types that in Download Limit on Settings' server page. "narrow:6" shows the
 /// iPad's window as narrow as a phone after 6 seconds, and "wide:6" as it was 6 seconds after that. "sidebar:1" opens its

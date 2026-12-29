@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 16     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 18     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -1167,6 +1167,145 @@ def set_finish(sharing, ratio, hours):
     if not saved['finishRuleIsSafe']:
         raise Refused('qBittorrent did not keep Stop as its finish rule. Check it now.')
     return saved
+
+
+# The quality the server downloads at, for movies and for shows, chosen in the apps' Settings. Radarr and Sonarr download
+# what a title's quality profile allows, and a choice changes the profile Seerr requests with (its default server's): new
+# requests take it, and so do the titles already on that profile, those still being looked for and, with 4K, a 1080p
+# copy that a 4K one may replace later. A title given another profile in Radarr or Sonarr keeps that one. Only the
+# qualities the profile allows and its cutoff change (and, where no media selector does the upgrading, that it upgrades):
+# its custom formats, their scores and the rest stay as they were. No choice allows a remux or a disc image, 30 to 100 GB
+# a movie, nor anything under 720p. The profile as it was before Prism first changed it is kept in quality-before.json,
+# to put back by hand.
+
+QUALITY_APPS = {'movies': 'radarr', 'shows': 'sonarr'}
+QUALITY_IDS = {2160: {16, 17, 18, 19}, 1080: {3, 7, 9, 15}, 720: {4, 5, 6, 14}}     # HDTV, WEBRip, WEB-DL, Bluray: the
+                                                                                   # same ids in Radarr and Sonarr.
+QUALITY_CHOICES = {2160: (2160, 1080), 1080: (1080,), 720: (720,)}     # 4K takes a 1080p copy while no 4K one is shared.
+QUALITY_BEFORE = STATE / 'quality-before.json'
+
+
+def profile_qualities(profile):
+    """The quality ids a profile allows: each item it allows, and every one in a group it allows."""
+    allowed = set()
+    for item in profile.get('items') or []:
+        if item.get('allowed'):
+            inner = item.get('items') or []
+            allowed |= {i['quality']['id'] for i in inner} if inner else {item['quality']['id']}
+    return allowed
+
+
+def quality_choice(profile):
+    """The choice a profile is: the highest of the resolutions it allows, when it allows those a choice takes and nothing
+    a choice never takes (a source left out, such as HDTV, doesn't matter). 0 for any other."""
+    allowed = profile_qualities(profile)
+    if not allowed or allowed - set().union(*QUALITY_IDS.values()):
+        return 0
+    tiers = tuple(sorted((t for t, ids in QUALITY_IDS.items() if allowed & ids), reverse=True))
+    return next((c for c, wanted in QUALITY_CHOICES.items() if wanted == tiers), 0)
+
+
+def quality_profile(app):
+    """The quality profile Seerr requests with from Radarr or Sonarr: its default server's, not a 4K one's. Where Seerr
+    has none, or names a profile that has gone, the one most of the titles have."""
+    profiles = arr(app, 'qualityprofile', timeout=20)
+    try:
+        status, servers = Api().exchange(f'/settings/{app}')
+    except ApiError:
+        raise Refused('Seerr isn’t answering, so the quality can’t be read or changed now.') from None
+    server = next((s for s in servers if isinstance(s, dict) and s.get('isDefault') and not s.get('is4k')), None) \
+        if status == 200 and isinstance(servers, list) else None
+    found = next((p for p in profiles if server and p.get('id') == server.get('activeProfileId')), None)
+    if found is None:
+        found = next(p for p in profiles if p['id'] == usual_profile(app, arr(app, 'movie' if app == 'radarr' else 'series', timeout=30)))
+    return found
+
+
+def quality():
+    """Each kind's choice (2160, 1080 or 720; 0 for a profile set some other way in Radarr or Sonarr) and the profile's
+    name, or why it can't be read. None for a kind the server doesn't get, with no Radarr or no Sonarr."""
+    def one(kind):
+        app = QUALITY_APPS[kind]
+        name = 'Radarr' if app == 'radarr' else 'Sonarr'
+        if app not in SETTINGS:
+            return None
+        try:
+            profile = quality_profile(app)
+        except Refused as said:
+            return {'choice': None, 'problem': str(said)}
+        except (OSError, ValueError, KeyError, StopIteration):
+            return {'choice': None, 'problem': f'{name} isn’t answering, so the quality can’t be read now.'}
+        return {'choice': quality_choice(profile), 'profile': safe(profile.get('name') or '')[:80], 'app': name}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        movies, shows = pool.submit(one, 'movies'), pool.submit(one, 'shows')
+        return {'movies': movies.result(), 'shows': shows.result()}
+
+
+def quality_items(items, choice):
+    """A profile's items allowing the choice's qualities alone, in the same order, and its cutoff: the first of them (the
+    lowest, as Radarr and Sonarr rank them) at the choice's resolution, so a copy at that resolution is upgraded no
+    further. A group holding some of those qualities and some others is split into its qualities."""
+    wanted = set().union(*(QUALITY_IDS[t] for t in QUALITY_CHOICES[choice]))
+    made = []
+    for item in items:
+        inner = item.get('items') or []
+        ids = {i['quality']['id'] for i in inner} if inner else {item['quality']['id']}
+        if inner and ids & wanted and ids - wanted:
+            made += [{'quality': i['quality'], 'items': [], 'allowed': i['quality']['id'] in wanted} for i in inner]
+        else:
+            on = bool(ids & wanted)
+            made.append({**item, 'allowed': on, 'items': [{**i, 'allowed': on} for i in inner]})
+    top = QUALITY_IDS[choice]
+    cutoff = next(((e['id'] if e['items'] else e['quality']['id']) for e in made if e['allowed']
+                   and ({i['quality']['id'] for i in e['items']} if e['items'] else {e['quality']['id']}) & top), None)
+    return made, cutoff
+
+
+def keep_before(app, profile):
+    """The profile as it was, the first time Prism changes it."""
+    try:
+        kept = json.loads(QUALITY_BEFORE.read_text())
+    except (OSError, ValueError):
+        kept = {}
+    if str(profile['id']) not in kept.get(app, {}):
+        kept.setdefault(app, {})[str(profile['id'])] = {'at': round(time.time()), 'profile': profile}
+        save_private(QUALITY_BEFORE, kept)
+
+
+def set_quality(kind, choice):
+    app = QUALITY_APPS[kind]
+    name = 'Radarr' if app == 'radarr' else 'Sonarr'
+    if app not in SETTINGS:
+        raise Refused(f'This server has no {name}, so it doesn’t download {"movies" if kind == "movies" else "TV shows"}.')
+    try:
+        profile = quality_profile(app)
+    except (OSError, ValueError, KeyError, StopIteration):
+        raise Refused(f'{name} isn’t answering, so nothing was changed.') from None
+    if quality_choice(profile) == choice:
+        return quality()
+    items, cutoff = quality_items(profile.get('items') or [], choice)
+    if cutoff is None:
+        raise Refused(f'{name}’s quality profile “{safe(profile.get("name"))}” has none of those qualities, so nothing was changed.')
+    changed = {**profile, 'items': items, 'cutoff': cutoff}
+    if not SELECTOR:     # Radarr and Sonarr do the upgrading themselves: a 1080p copy, to 4K once one is shared.
+        changed['upgradeAllowed'] = True
+    keep_before(app, profile)
+    try:
+        arr_send(app, 'PUT', f"qualityprofile/{int(profile['id'])}", changed)
+    except urllib.error.HTTPError as error:
+        try:
+            said = json.loads(error.read() or b'[]')
+            said = next((safe(e.get('errorMessage')) for e in said if isinstance(e, dict) and e.get('errorMessage')), '') \
+                if isinstance(said, list) else safe(said.get('message') or '') if isinstance(said, dict) else ''
+        except (ValueError, OSError):
+            said = ''
+        raise Refused(f'{name} didn’t take the change{": " + said[:200] if said else ""}. Nothing was changed.') from None
+    except OSError:
+        raise Refused(f'{name} didn’t answer, so the quality may not have changed. Look again in a moment.') from None
+    now = quality()
+    if now[kind].get('choice') != choice:
+        raise Refused(f'{name} didn’t keep the change. Look at its quality profile “{safe(profile.get("name"))}”.')
+    return now
 
 
 # VPN. The firewall, post-rules and qBittorrent's tunnel binding are never changed here.
@@ -6031,7 +6170,10 @@ def copy_blocks(release, title, policy):
             blocks.append({'rule': rule, 'words': text})
     if not policy:
         return blocks
-    if quality_id not in policy.get('qualities', []) and not said_quality:
+    # A selector that follows the title's quality profile ('profile', Dec 29) takes a lower quality the profile allows,
+    # where Radarr or Sonarr said nothing of its quality.
+    takes = set(policy.get('qualities', [])) | (set(policy.get('lower', [])) if policy.get('profile') else set())
+    if quality_id not in takes and not said_quality:
         blocks.append({'rule': 'quality', 'words': f'{quality}, which the selector leaves out'} if quality_id in LOWER
                       else {'rule': 'other', 'words': f'{quality}, which the selector never takes'})
     if seeders < int(policy.get('seeders') or 0) and not said_seeders:
@@ -10672,6 +10814,8 @@ ACTIONS = {
     'setFinish': (set_finish, {'sharing': lambda v: type(v) is bool, 'ratio': optional(number(0.1, 10)),
                                'hours': optional(number(1, 720))}),
     'setClearFinished': (set_clear_finished, {'days': lambda v: type(v) is int and v in CLEAR_DAYS}),
+    'quality': (quality, {}),
+    'setQuality': (set_quality, {'kind': one_of(*QUALITY_APPS), 'choice': lambda v: type(v) is int and v in QUALITY_CHOICES}),
     'vpn': (vpn, {}),
     'setCountry': (set_country, {'country': text(60)}),
     'reconnect': (reconnect, {}),

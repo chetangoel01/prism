@@ -1,18 +1,33 @@
 import SwiftUI
 
 /// The server's own settings, the same on every device: its VPN, how it downloads and when finished downloads leave the
-/// list, its services and its name. Parts the server lacks leave theirs out: no VPN, no downloads.
+/// list, the quality it downloads at, its services and its name. Parts the server lacks leave theirs out: no VPN, no
+/// downloads.
 struct ServerSettings: View {
     @Environment(Store.self) private var store
     @State private var settings: Settings?
+    @State private var quality: DownloadQuality?
 
     var body: some View {
+        ScrollViewReader { proxy in
+            page
+                .task(id: quality != nil) {
+                    // "scroll:quality" shows Download Quality, for tests/phone-screens.py.
+                    guard quality != nil, Preview.word("scroll") == "quality" else { return }
+                    try? await Task.sleep(for: .seconds(1))
+                    proxy.scrollTo("quality", anchor: .top)
+                }
+        }
+    }
+
+    private var page: some View {
         List {
             if Reach.shared.isOnline {
                 if ServerParts.shared.has("vpn") {     // qBittorrent runs only behind the VPN.
                     VPNSection()
                     if let settings = Binding($settings) { DownloadingSection(settings: settings) }
                 }
+                if let quality = Binding($quality), quality.wrappedValue.hasAny { QualitySection(quality: quality).id("quality") }
                 Section {
                     NavigationLink(value: SettingsPage.services) {
                         LabeledContent("Services") { ServicesSummary() }
@@ -44,8 +59,57 @@ struct ServerSettings: View {
 
     private func load() async {
         async let services: Void = store.loadServices()
+        async let qualities: DownloadQuality? = readQuality()
         if ServerParts.shared.has("vpn"), let read: Settings = try? await Helper.call("settings") { settings = read }
+        if let read = await qualities { quality = read }
         await services
+    }
+
+    /// Nil from a helper older than release 17, which has no quality to read.
+    private func readQuality() async -> DownloadQuality? {
+        guard ServerParts.shared.release >= 17 else { return nil }
+        return try? await Helper.call("quality", timeout: 20)
+    }
+}
+
+/// The quality the server downloads movies and shows at, which Radarr and Sonarr take from the profile Seerr requests
+/// with: the same on every device. "Custom" stands for a profile set up some other way, until a choice is made.
+private struct QualitySection: View {
+    @Binding var quality: DownloadQuality
+    @Environment(Store.self) private var store
+    /// The change on its way, shown at once.
+    @State private var asked: (kind: String, choice: Int)?
+
+    var body: some View {
+        Section {
+            if let movies = quality.movies { row("Movies", kind: "movies", movies) }
+            if let shows = quality.shows { row("TV Shows", kind: "shows", shows) }
+        } header: {
+            Text("Download Quality")
+        } footer: {
+            Text(quality.explanation)
+        }
+    }
+
+    @ViewBuilder private func row(_ title: String, kind: String, _ now: DownloadQuality.Kind) -> some View {
+        if let choice = now.choice {
+            Picker(title, selection: Binding(get: { asked.flatMap { $0.kind == kind ? $0.choice : nil } ?? choice }, set: { save(kind, $0) })) {
+                if choice == 0 { Text(DownloadQuality.name(0)).tag(0) }
+                ForEach(DownloadQuality.choices, id: \.self) { Text(DownloadQuality.name($0)).tag($0) }
+            }
+            .disabled(asked != nil)
+        } else {
+            LabeledContent(title, value: "Unknown")
+            if let problem = now.problem { Outcome(problem).font(.subheadline) }
+        }
+    }
+
+    private func save(_ kind: String, _ choice: Int) {
+        asked = (kind, choice)
+        Task {
+            do { quality = try await Helper.call("setQuality", ["kind": kind, "choice": choice], timeout: 30) } catch { store.alert = changeProblem(error) }
+            asked = nil
+        }
     }
 }
 

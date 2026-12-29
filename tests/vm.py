@@ -2114,24 +2114,36 @@ AC_SLEEP = "pmset -g custom | awk '/^[^ \\t]/ {ac = /^AC Power/} ac && $1 == \"s
 # What the uninstall must leave as it found it, a line each, a kind and a value: the files where Prism and its setup
 # write, but what macOS itself keeps changing; the packages macOS has receipts for; launchd's jobs and daemons; the login
 # Keychain's items and the keychains searched; the power settings on AC; the command line tools' path; and the apps'
-# settings domains.
+# settings domains. The home folder's walk leaves out the folders macOS guards, where Prism writes nothing: reading
+# Desktop, Documents, Downloads or other apps' data puts a privacy question on the VM's screen that nobody answers, and
+# the walk would wait on it for good. Should it wait on another, it stops after 10 minutes and says so.
 SNAPSHOT = r"""
 sudo find /Applications /Library /opt /usr/local /private/etc /private/var/root /private/var/db/receipts -xdev \
   \( -path /Library/Caches -o -path /Library/Logs/DiagnosticReports -o -path /Library/Updates -o -path /Library/Trial \
      -o -path '/Library/Application Support/CrashReporter' -o -path /private/var/root/Library/Caches \) -prune \
   -o -print 2>/dev/null | sed 's/^/file /'
-find "$HOME" -xdev \( -path "$HOME/Library/Containers" -o -path "$HOME/Library/Group Containers" -o -path "$HOME/.Trash" \
-     -o -path "$HOME/Library/Caches/com.apple.*" -o -path "$HOME/Library/Biome" -o -path "$HOME/Library/Metadata" \
-     -o -path "$HOME/Library/Logs/DiagnosticReports" -o -path "$HOME/Library/Daemon Containers" \) -prune \
-  -o -print 2>/dev/null | sed 's/^/file /'
+cd "$HOME" && perl -e 'alarm 600; exec @ARGV' find . -xdev \( -path ./Desktop -o -path ./Documents -o -path ./Downloads \
+     -o -path ./Movies -o -path ./Music -o -path ./Pictures -o -path ./.Trash -o -path ./Library/Containers \
+     -o -path './Library/Group Containers' -o -path './Library/Daemon Containers' -o -path './Library/Mobile Documents' \
+     -o -path ./Library/CloudStorage -o -path ./Library/Mail -o -path ./Library/Messages -o -path ./Library/Safari \
+     -o -path ./Library/Calendars -o -path ./Library/Reminders -o -path ./Library/HomeKit -o -path ./Library/Cookies \
+     -o -path ./Library/Accounts -o -path ./Library/IdentityServices -o -path ./Library/Suggestions \
+     -o -path ./Library/Sharing -o -path ./Library/Shortcuts -o -path ./Library/Biome -o -path ./Library/Metadata \
+     -o -path ./Library/Trial -o -path ./Library/PersonalizationPortrait -o -path ./Library/Photos \
+     -o -path './Library/Autosave Information' -o -path './Library/Application Support/AddressBook' \
+     -o -path './Library/Application Support/CallHistoryDB' -o -path './Library/Application Support/com.apple.TCC' \
+     -o -path './Library/Application Support/Knowledge' -o -path './Library/Application Support/FaceTime' \
+     -o -path './Library/Application Support/MobileSync' -o -path './Library/Caches/com.apple.*' \
+     -o -path ./Library/Logs/DiagnosticReports \) -prune -o -print 2>/dev/null | sed "s|^\\.|file $HOME|"
+[ "${PIPESTATUS[0]}" != 142 ] || echo 'cut-short the home folder took more than 10 minutes'
 pkgutil --pkgs | sed 's/^/package /'
 launchctl list | awk 'NR > 1 && $3 !~ /^(com\.apple|application)\./ {print "job " $3}'
 sudo launchctl list | awk 'NR > 1 && $3 !~ /^(com\.apple|com\.openssh\.sshd)\./ {print "daemon " $3}'
-security dump-keychain 2>/dev/null | sed -n 's/^ *"svce"<blob>="\(.*\)"$/keychain \1/p'
+perl -e 'alarm 120; exec @ARGV' security dump-keychain 2>/dev/null | sed -n 's/^ *"svce"<blob>="\(.*\)"$/keychain \1/p'
 security list-keychains -d user | sed 's/^ *"*\([^"]*\)"*$/keychains \1/'
 pmset -g custom | awk '/^[^ \t]/ {ac = /^AC Power/} ac && ($1 == "sleep" || $1 == "autorestart") {print "power " $1 " " $2}'
 echo "xcode-select $(xcode-select -p 2>&1)"
-defaults domains | tr ',' '\n' | sed 's/^ */defaults /'
+perl -e 'alarm 120; exec @ARGV' defaults domains | tr ',' '\n' | sed 's/^ */defaults /'
 """
 # Anything of Prism's or its setup's, by name: the app, the server and its services, what setup installs.
 LEFTOVER = re.compile(r'media.?manager|media-server|prism|jellyfin|radarr|sonarr|prowlarr|bazarr|seerr|audiobookshelf'
@@ -2139,12 +2151,18 @@ LEFTOVER = re.compile(r'media.?manager|media-server|prism|jellyfin|radarr|sonarr
                       r'|nextjs|tailscale|xcode-select /library/developer', re.I)
 
 
-def snapshot():
-    return set(vm(SNAPSHOT, check=False, timeout=1800).splitlines())
+def snapshot(label):
+    lines = vm(SNAPSHOT, check=False, timeout=1800).splitlines()
+    cut = [line for line in lines if line.startswith('cut-short ')]
+    check(f'{label}: the Mac’s files are listed, to compare', not cut)
+    if cut:     # Where the walk stood when it stopped.
+        walked = [line for line in lines if line.startswith(f'file {HOME}/')]
+        print(f'      {cut[0][len("cut-short "):]}, after {walked[-1][len("file "):] if walked else "nothing"}')
+    return set(line for line in lines if not line.startswith('cut-short '))
 
 
 def uninstall_checks(label, before, media):
-    """After an uninstall: what setup added is gone, what was there before Prism stays (before, from snapshot()), and
+    """After an uninstall: what setup added is gone, what was there before Prism stays (before, from snapshot(label)), and
     the media stays or goes, as media says. What was added or went since before goes to results/, as it's read when
     something is left."""
     check(f'{label}: Prism, ~/media-server and the server’s logs are gone', vm(
@@ -2171,7 +2189,7 @@ def uninstall_checks(label, before, media):
     else:
         check(f'{label}: the media is deleted, its folder too', not folders and vm(
             f'test -e {HOME}/Media && echo there', check=False).strip() == '')
-    after = snapshot()
+    after = snapshot(label)
     # The test's own: the download as a browser saves it, the VPN file, the stand-in Tailscale's serve file, and /tmp.
     own = (f'file {HOME}/Prism.dmg', f'file {HOME}/wg.conf', f'file {Path(TAILSCALE_APP).parent}/', 'file /private/tmp',
            f'file {HOME}/Media')
@@ -2309,7 +2327,7 @@ def fresh(config_path=None):
         vm(f"mkdir -p '{Path(TAILSCALE_APP).parent}' && cat > '{TAILSCALE_APP}' && chmod 755 '{TAILSCALE_APP}'",
            input=(ROOT / 'tests/fixture/tailscale').read_text())
         no_password_dialog(current)
-        before = snapshot()     # The Mac before Prism, for the uninstalls at the end.
+        before = snapshot(label)     # The Mac before Prism, for the uninstalls at the end.
         release = {'Prism.dmg': DMG.read_bytes(), 'Prism.dmg.sha256': sums.read_bytes()}
         releases = Releases({'release': release, 'tampered': {**release, 'Prism.dmg.sha256': b'0' * 64 + b'  Prism.dmg\n'},
                              'install': {'install.sh': (ROOT / 'install.sh').read_bytes()},
@@ -2393,10 +2411,10 @@ def fresh(config_path=None):
         gone = until(lambda: vm('ls -d /Applications/Prism.app ~/media-server 2>/dev/null; pgrep -x MediaManager; true',
                                 check=False).strip() == '', 1800)
         check(f'{label}: Uninstall Prism…, in Prism’s settings, runs to the end and Prism quits', gone)
-        if not gone:
-            vm('screencapture -x /tmp/screen.png', check=False)
-            (ROOT / 'results/uninstall-from-the-app-screen.png').write_bytes(subprocess.run(
-                ['tart', 'exec', current, 'cat', '/tmp/screen.png'], capture_output=True).stdout)
+        if not gone:     # Its steps, as the app wrote them: the folder goes only at the end.
+            (ROOT / 'results/uninstall-from-the-app-progress.txt').write_text(vm(
+                'for f in "$(getconf DARWIN_USER_TEMP_DIR)"prism-uninstall-*/progress /tmp/prism-uninstall.*/*; do '
+                'echo "== $f"; cat "$f"; done 2>&1; pgrep -lf uninstall', check=False))
         uninstall_checks(f'{label}, uninstalled from the app', before, media=True)
 
         # Prism and its server again, from nothing: its password step asks for the same as the first time, as the

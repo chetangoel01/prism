@@ -91,25 +91,15 @@ enum Appearance {
     }
 }
 
-/// The server's queue, what happens when a download finishes and when finished ones leave the list, as before; then
-/// this Mac's own downloads.
+/// The quality the server downloads at, its queue, what happens when a download finishes and when finished ones leave
+/// the list; then this Mac's own downloads.
 private struct DownloadSettings: View {
     @Environment(Store.self) private var store
     @State private var failure: String?
 
     var body: some View {
-        ScrollViewReader { proxy in
-            form.task {
-                // tests/screens.py: "scroll:quality" shows Download Quality.
-                guard Preview.word("scroll") == "quality" else { return }
-                try? await Task.sleep(for: .seconds(3))
-                proxy.scrollTo("quality", anchor: .top)
-            }
-        }
-    }
-
-    private var form: some View {
         Form {
+            if ServerParts.shared.release >= 17 { QualitySettings() }
             if ServerParts.shared.has("vpn") {     // qBittorrent runs only behind the VPN: without one, nothing downloads.
                 if let away = store.away {     // Nothing here can change now, and what it last was would look as if it could.
                     Section("Downloads") { Outcome(away) }
@@ -126,7 +116,6 @@ private struct DownloadSettings: View {
                     }
                 }
             }
-            if ServerParts.shared.release >= 17 { QualitySettings().id("quality") }
             OnThisMacSettings()
         }
         .settingsPage()
@@ -160,7 +149,7 @@ private struct QualitySettings: View {
                 if quality.hasAny {
                     Section("Download Quality") {
                         if let movies = quality.movies { row("Movies", kind: "movies", movies) }
-                        if let shows = quality.shows { row("TV shows", kind: "shows", shows) }
+                        if let shows = quality.shows { row("TV Shows", kind: "shows", shows) }
                         Text(quality.explanation).font(.callout).foregroundStyle(.secondary)
                     }
                 }

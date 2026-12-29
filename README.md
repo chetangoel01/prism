@@ -275,7 +275,7 @@ Skipper plugin (Skip Intro, and Up Next as the credits start).
 
 ### Download quality
 
-Settings → Downloads on a Mac, and the server's page of Settings on an iPhone or iPad, has Download Quality: Movies and
+Settings → Downloads on a Mac (at its top), and the server's page of Settings on an iPhone or iPad, has Download Quality: Movies and
 TV Shows, each 4K, 1080p or 720p, the same on every device. 4K takes a 1080p copy while no 4K one is shared, and swaps
 it for 4K once one is. A lower choice never replaces a copy you have.
 

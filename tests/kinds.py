@@ -393,6 +393,11 @@ def helper_kinds(home):
           list(shows.SERVICES) == ['sonarr', 'prowlarr', 'bazarr', 'seerr'], str(list(shows.SERVICES)))
     shown = shows.as_offered('requests', {'requests': [{'type': 'movie', 'id': 1}, {'type': 'tv', 'id': 2}]})
     check('shows alone: requests leave out the movies', shown == {'requests': [{'type': 'tv', 'id': 2}]}, str(shown))
+    status = Path(tempfile.mkdtemp(dir=home), 'status.json')
+    status.write_text(json.dumps({'jobs': [{'key': 'movie:1', 'state': 'probing'}, {'key': 'tv:2', 'state': 'probing'}]}))
+    shows.SELECTOR = {'status': str(status)}
+    jobs = [j['key'] for j in shows.selector_jobs()]
+    check('shows alone: the selector’s movie jobs from before are no one’s request', jobs == ['tv:2'], str(jobs))
 
     old = helper_for(home, 'old', every)
     info = old.server_info()

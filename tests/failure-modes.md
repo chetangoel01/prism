@@ -2022,4 +2022,5 @@ The small ones of the same review (Dec 23, 2026)
      one set up before setup asked loses any. (Setup's answers name the kinds; none means all three. Setup stops the
      services the kinds left out and keeps their media, settings and programs. The helper's serverInfo says which kinds
      the server is for, refuses Discover's calls on one for neither movies nor shows, and leaves out of its lists the
-     titles of a kind it isn't for.) `tests/kinds.py`; the apps by hand, with `MEDIA_MANAGER_STAND_IN_MEDIA`.
+     titles of a kind it isn't for, and the media selector's jobs for one.) `tests/kinds.py`; the apps by hand, with
+     `MEDIA_MANAGER_STAND_IN_MEDIA`.

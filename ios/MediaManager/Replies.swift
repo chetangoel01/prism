@@ -387,6 +387,8 @@ nonisolated struct ServiceStatus: Codable {
         let enabled: Bool
         /// Set while Prowlarr has it off after failures.
         let disabledUntil: Double?
+        /// Prowlarr reaches it through the server's VPN. Nil from a server before release 15.
+        let vpn: Bool?
         var id: String { name }
         var isFailing: Bool { enabled && disabledUntil != nil }
     }
@@ -398,7 +400,7 @@ nonisolated struct ServiceStatus: Codable {
             switch fix {
             case "prowlarr", "sync": "magnifyingglass"
             case "vpn": id == "forwarding" ? "arrow.left.arrow.right" : "lock.shield"
-            default: id.hasPrefix("link") ? "link" : "arrow.down.circle"
+            default: id == "site-vpn" ? "lock.shield" : id.hasPrefix("link") ? "link" : "arrow.down.circle"
             }
         }
     }
@@ -436,6 +438,7 @@ nonisolated struct Part {
                                     whileRestarting: "Anyone listening or reading is cut off while Audiobookshelf restarts.")
         case "jellyfin": Part(name: "Streaming", product: "Jellyfin", symbol: "play.tv")
         case "selector": Part(name: "Source Selection", product: "Media selector", symbol: "sparkle.magnifyingglass")
+        case "vpn-proxy": Part(name: "VPN for Search Sites", product: "Prism", symbol: "lock.shield")
         default: Part(name: id, product: "", symbol: "shippingbox")
         }
     }

@@ -27,13 +27,14 @@ STATE. Written for Python 3.9, Apple's.
 status.json, written in one step and only read by the helper:
 
     {"updated": 1765180800, "up": true, "handshake": 1765180790, "address": "10.2.0.2", "interface": "utun4",
-     "port": 51234, "problem": null}
+     "port": 51234, "dns": "10.2.0.1", "problem": null}
 
 - updated, handshake: seconds since 1970. The helper reads a file older than two minutes as down: the daemon stopped.
 - up: the utun exists, the handshake is under three minutes old and the scoped route is there.
 - address: the tunnel's IPv4 address, for the sentence when another interface holds it.
 - interface: the tunnel's utun while it is up, null otherwise. Whether qBittorrent is inside the tunnel is read from
   qBittorrent itself: bound to this interface by name, with no bind address, which would win over the name.
+- dns: the first IPv4 DNS server the config names, or null. vpn-proxy.py looks names up there, through the tunnel.
 - port: the port NAT-PMP forwards, 0 for none. Proton forwards it on the public address NAT-PMP names (opcode 0),
   which can differ from the one connections leave from.
 - problem: a sentence the downloads list shows instead of "The VPN needs attention.", or null. The collision one:
@@ -118,23 +119,26 @@ def run(*command, input=None):
 
 
 def read_config():
-    """The config's IPv4 address, and its lines for wg: without wg-quick's own keys, and with a keepalive, since a new
-    tunnel sends nothing otherwise and so never handshakes. The key stays in memory and goes to wg on stdin."""
+    """The config's IPv4 address, its lines for wg: without wg-quick's own keys, and with a keepalive, since a new
+    tunnel sends nothing otherwise and so never handshakes, and its first IPv4 DNS server. The key stays in memory and
+    goes to wg on stdin."""
     try:
         text = CONFIG.read_text()
     except OSError:
-        return None, ''
-    address, lines, keepalive = None, [], 'persistentkeepalive' in text.lower()
+        return None, '', None
+    address, lines, dns, keepalive = None, [], None, 'persistentkeepalive' in text.lower()
     for line in text.splitlines():
         key, _, value = line.partition('=')
         key = key.strip().lower()
         if key == 'address':
             address = next((a.strip().split('/')[0] for a in value.split(',') if '.' in a), address)
+        elif key == 'dns':
+            dns = dns or next((a.strip() for a in value.split(',') if a.strip().count('.') == 3), None)
         elif key not in WG_QUICK_KEYS:
             lines.append(line)
             if key == '[peer]' and not keepalive:
                 lines.append(f'PersistentKeepalive = {KEEPALIVE}')
-    return address, '\n'.join(lines) + '\n'
+    return address, '\n'.join(lines) + '\n', dns
 
 
 class Tunnel:
@@ -143,7 +147,7 @@ class Tunnel:
         self.qbittorrent = qbittorrent.rstrip('/')
         self.ini, self.owner = ini, os.stat(state)
         self.reset = False     # Whether the saved bind was reset since qbittorrent-nox last ran.
-        self.address, self.lines = read_config()
+        self.address, self.lines, self.dns = read_config()
         self.process = self.utun = None
         self.started = self.last_start = 0
         self.port = self.mapped_until = self.next_mapping = 0
@@ -213,7 +217,7 @@ class Tunnel:
         if not self.reset_saved_bind():     # wireguard-go makes the folder qBittorrent's LaunchAgent waits for.
             log('qBittorrent’s saved bind couldn’t be set to nowhere: the tunnel waits.')
             return
-        self.address, self.lines = read_config()
+        self.address, self.lines, self.dns = read_config()
         if not self.address:
             return
         NAME_FILE.unlink(missing_ok=True)
@@ -325,7 +329,7 @@ class Tunnel:
         self.reset_saved_bind()
         if not self.address:
             self.down()
-            self.address, self.lines = read_config()     # Setup may put one there.
+            self.address, self.lines, self.dns = read_config()     # Setup may put one there.
             problem = None if self.address else NO_CONFIG
         elif self.collision():
             self.down()
@@ -356,7 +360,8 @@ class Tunnel:
     def write(self, up, handshake, problem):
         """status.json in one step, readable by everyone: the helper runs as the person."""
         status = {'updated': int(time.time()), 'up': up, 'handshake': handshake, 'address': self.address,
-                  'interface': self.utun if up else None, 'port': self.port if up else 0, 'problem': problem}
+                  'interface': self.utun if up else None, 'port': self.port if up else 0, 'dns': self.dns,
+                  'problem': problem}
         temporary = STATUS.with_name('.status.json')
         temporary.write_text(json.dumps(status))
         os.chmod(temporary, 0o644)

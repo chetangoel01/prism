@@ -151,9 +151,11 @@ services:
     secrets:
       - wireguard_private_key
     # qBittorrent's Web UI, for Radarr, Sonarr and the person, on this computer only. Calls from here come from the
-    # bridge, so they need its login; only its own loopback, inside this network, goes without.
+    # bridge, so they need its login; only its own loopback, inside this network, goes without. And Gluetun's HTTP
+    # proxy (setup.py's GLUETUN_PROXY), for Prowlarr's sites set to use the VPN, on this computer only too.
     ports:
       - 127.0.0.1:8080:8080
+      - 127.0.0.1:8888:8888
     healthcheck:
       test: ["CMD-SHELL", "/gluetun-entrypoint healthcheck && test -s /tmp/gluetun/forwarded_port"]
       interval: 10s

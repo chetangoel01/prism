@@ -137,8 +137,13 @@ SHOTS = {
     'settings-server': 'tab:home settings:server',
     # After 30 Days picked for finished downloads: it asks first, with how many it clears now.
     'settings-server-clear': 'tab:home settings:server clear:30',
-    # Download Quality: 4K for movies and 1080p for shows; =new both Custom (a server's own "Any"), =trouble shows unread.
+    # Download Quality: 4K for movies and 1080p for shows; =new both 1080p (setup's own), =trouble movies Custom (a
+    # server's own "Any") and shows unread. Then each kind's page: movies 4K, Balanced, Prefer Dolby Vision; shows 1080p,
+    # Smaller, Either; =new 1080p, Balanced, Either, no Remux; =trouble movies Custom, without a Remux row.
     'settings-server-quality': 'tab:home settings:server scroll:quality',
+    'settings-movie-quality': 'tab:home settings:movieQuality',
+    'settings-movie-quality-end': 'tab:home settings:movieQuality scroll:end',
+    'settings-show-quality': 'tab:home settings:showQuality',
     'settings-services': 'tab:home settings:services',
     'settings-services-end': 'tab:home settings:services scroll:end',     # The indexers: failing, or through the VPN.
     # Check a Site, on a site Prowlarr has and on one to type (=trouble finds the first blocked by name).

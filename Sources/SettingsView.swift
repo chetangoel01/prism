@@ -140,8 +140,10 @@ private struct QualitySettings: View {
     @Environment(Store.self) private var store
     @State private var quality: DownloadQuality?
     @State private var failure: String?
-    /// The change on its way, shown at once.
-    @State private var asked: (kind: String, choice: Int)?
+    /// The kind shown, where the server has both ("kind:shows" for tests/screens.py).
+    @State private var shown = Preview.word("kind") == "shows" ? "shows" : "movies"
+    /// The change on its way, shown at once: the kind, "choice", "size", "hdr" or "remux", and its value.
+    @State private var asked: (kind: String, option: String, value: String)?
 
     var body: some View {
         Group {
@@ -150,9 +152,16 @@ private struct QualitySettings: View {
             } else if let quality {
                 if quality.hasAny {
                     Section("Download Quality") {
-                        if let movies = quality.movies { row("Movies", kind: "movies", movies) }
-                        if let shows = quality.shows { row("TV Shows", kind: "shows", shows) }
-                        Text(quality.explanation).font(.callout).foregroundStyle(.secondary)
+                        if quality.movies != nil, quality.shows != nil {
+                            Picker("Kind", selection: $shown) {
+                                Text("Movies").tag("movies")
+                                Text("TV Shows").tag("shows")
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                        }
+                        let kind = quality.movies == nil ? "shows" : quality.shows == nil ? "movies" : shown
+                        if let now = quality.kind(kind) { rows(kind, now) }
                     }
                 }
             } else if let failure {
@@ -171,23 +180,74 @@ private struct QualitySettings: View {
         }
     }
 
-    @ViewBuilder private func row(_ title: String, kind: String, _ now: DownloadQuality.Kind) -> some View {
+    /// The quality, then File Size, HDR and Remux within it (from a helper of release 19 on), each saying what it does
+    /// under its name.
+    @ViewBuilder private func rows(_ kind: String, _ now: DownloadQuality.Kind) -> some View {
         if let choice = now.choice {
-            Picker(title, selection: Binding(get: { asked.flatMap { $0.kind == kind ? $0.choice : nil } ?? choice }, set: { save(kind, $0) })) {
-                if choice == 0 { Text(DownloadQuality.name(0)).tag(0) }
-                ForEach(DownloadQuality.choices, id: \.self) { Text(DownloadQuality.name($0)).tag($0) }
+            Picker(selection: binding(kind, "choice", String(choice))) {
+                if choice == 0 { Text(DownloadQuality.name(0)).tag("0") }
+                ForEach(DownloadQuality.choices, id: \.self) { Text(DownloadQuality.name($0)).tag(String($0)) }
+            } label: {
+                Text("Quality")
+                Text(now.explanation)
             }
             .disabled(asked != nil)
+            if let size = now.size {
+                Picker(selection: binding(kind, "size", size)) {
+                    if !DownloadQuality.sizes.contains(size) { Text(DownloadQuality.name(size: size)).tag(size) }
+                    ForEach(DownloadQuality.sizes, id: \.self) { Text(DownloadQuality.name(size: $0)).tag($0) }
+                } label: {
+                    Text("File Size")
+                    Text((now.sizeHint(asked.flatMap { $0.kind == kind && $0.option == "size" ? $0.value : nil } ?? size)
+                        .map { $0 + ". " } ?? "") + now.sizeExplanation)
+                }
+                .disabled(asked != nil)
+            }
+            if let hdr = now.hdr {
+                Picker(selection: binding(kind, "hdr", hdr)) {
+                    if !DownloadQuality.hdrs.contains(hdr) { Text(DownloadQuality.name(hdr: hdr)).tag(hdr) }
+                    ForEach(DownloadQuality.hdrs, id: \.self) { Text(DownloadQuality.name(hdr: $0)).tag($0) }
+                } label: {
+                    Text("HDR")
+                    Text(now.hdrExplanation)
+                }
+                .disabled(asked != nil)
+            }
+            if let remux = now.remux, choice != 0 {     // A profile set up by hand has its own remuxes, if any.
+                Toggle(isOn: Binding(get: { remuxAsked(kind) ?? remux }, set: { save(kind, "remux", $0 ? "true" : "false") })) {
+                    Text("Remux")
+                    Text(now.remuxExplanation)
+                }
+                .disabled(asked != nil || ![2160, 1080].contains(choice))
+            }
         } else {
-            LabeledContent(title, value: "Unknown")
+            LabeledContent("Quality", value: "Unknown")
             if let problem = now.problem { Outcome(problem) }
         }
     }
 
-    private func save(_ kind: String, _ choice: Int) {
-        asked = (kind, choice)
+    private func remuxAsked(_ kind: String) -> Bool? {
+        asked.flatMap { $0.kind == kind && $0.option == "remux" ? $0.value == "true" : nil }
+    }
+
+    /// An option's value, or the change on its way.
+    private func binding(_ kind: String, _ option: String, _ value: String) -> Binding<String> {
+        Binding(get: { asked.flatMap { $0.kind == kind && $0.option == option ? $0.value : nil } ?? value },
+                set: { save(kind, option, $0) })
+    }
+
+    private func save(_ kind: String, _ option: String, _ value: String) {
+        guard asked == nil else { return }
+        asked = (kind, option, value)
+        let sent = option == "remux" ? (value == "true") as Any : value as Any
         Task {
-            do { quality = try await Helper.call("setQuality", ["kind": kind, "choice": choice], timeout: 30) } catch { store.alert = changeProblem(error) }
+            do {
+                quality = option == "choice"
+                    ? try await Helper.call("setQuality", ["kind": kind, "choice": Int(value) ?? 0], timeout: 30)
+                    : try await Helper.call("setQualityOption", ["kind": kind, "option": option, "value": sent], timeout: 30)
+            } catch {
+                store.alert = changeProblem(error)
+            }
             asked = nil
         }
     }

@@ -3,11 +3,12 @@ import SwiftUI
 /// The pages Settings opens, one view each, so another page or group can be added beside them.
 enum SettingsPage: String, Hashable {
     case server, services, devices, playback, remembered, downloads, books, typeface, bookPlaces, discover, notifications
+    case movieQuality, showQuality
 
     /// The pages under this one, from Settings' own: Services is in the server's page, and so on.
     var path: [SettingsPage] {
         switch self {
-        case .services: [.server, .services]
+        case .services, .movieQuality, .showQuality: [.server, self]
         case .remembered: [.playback, .remembered]
         case .typeface: [.books, .typeface]
         case .bookPlaces: [.books, .bookPlaces]
@@ -24,6 +25,8 @@ struct SettingsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var path: [SettingsPage]
     @State private var devices: [Devices.Device]?
+    /// The server's download quality, read on its page and changed there or on each kind's own.
+    @State private var quality: DownloadQuality?
     @State private var isForgetting = false
     @AppStorage("appearance") private var appearance = Appearance.automatic
 
@@ -81,7 +84,9 @@ struct SettingsScreen: View {
             }
             .navigationDestination(for: SettingsPage.self) { page in
                 switch page {
-                case .server: ServerSettings()
+                case .server: ServerSettings(quality: $quality)
+                case .movieQuality: QualityPage(kind: "movies", quality: $quality)
+                case .showQuality: QualityPage(kind: "shows", quality: $quality)
                 case .services: ServicesSettings()
                 case .devices: DeviceSettings(devices: $devices)
                 case .playback: PlaybackSettings()

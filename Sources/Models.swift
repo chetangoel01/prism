@@ -619,7 +619,9 @@ nonisolated struct Settings: Codable, Equatable {
 }
 
 /// The quality the server downloads movies and shows at (helper calls quality and setQuality, release 17): the
-/// quality profile Radarr and Sonarr use for what Seerr requests. 2160 takes 1080p until a 4K copy turns up.
+/// quality profile Radarr and Sonarr use for what Seerr requests. 2160 takes 1080p until a 4K copy turns up. Within it
+/// (setQualityOption, release 19): File Size, the size Radarr or Sonarr goes for; HDR, which kind of HDR comes first;
+/// and Remux, whether the disc's own untouched copy is allowed.
 nonisolated struct DownloadQuality: Codable, Equatable {
     struct Kind: Codable, Equatable {
         /// 2160, 1080 or 720; 0 when the profile takes other qualities too (set up by hand); none when it can't be read.
@@ -629,23 +631,65 @@ nonisolated struct DownloadQuality: Codable, Equatable {
         var app: String?
         /// Why it can't be read now.
         var problem: String?
+        /// "smaller", "balanced", "largest" or "custom"; "dv", "hdr10", "either" or "custom"; whether remuxes are
+        /// allowed. None from a helper older than release 19 (and size or HDR when Radarr or Sonarr didn't say).
+        var size: String?
+        var hdr: String?
+        var remux: Bool?
+
+        /// Under the quality.
+        var explanation: String {
+            "For new requests and titles still being looked for. 4K takes 1080p until a 4K copy turns up, then swaps it. "
+                + "A lower choice never replaces a copy you have."
+                + (choice == 0 ? " Custom is “\(profile ?? "")” in \(app ?? ""), which also allows other qualities." : "")
+        }
+
+        /// Under File Size: it is Radarr's or Sonarr's own, for every title of the kind.
+        var sizeExplanation: String {
+            "The size \(app ?? "the server") goes for when there’s a choice. It’s for every "
+                + (app == "Sonarr" ? "show" : "movie") + ", whatever its quality."
+        }
+
+        var hdrExplanation: String {
+            "A copy in HDR comes before one without, either way. Dolby Vision looks best where it plays; HDR10 plays on "
+                + "more TVs." + (hdr == "custom" ? " Custom is format scores set by hand in \(app ?? "Radarr")." : "")
+        }
+
+        var remuxExplanation: String {
+            switch choice {
+            case 2160, 1080: "The disc’s own picture and sound, untouched: " + (app == "Sonarr" ? "5 to 25 GB an episode" : "30 to 100 GB a movie")
+                + ". Taken first when one is shared."
+            case 720: "A remux comes at 1080p or 4K."
+            default: "Choose a quality first."
+            }
+        }
+
+        /// "About 16 GB a movie", for a File Size at this quality; nil for Custom, or under a quality set up by hand.
+        func sizeHint(_ size: String) -> String? {
+            guard let choice, choice != 0 else { return nil }
+            let ofOne = app == "Sonarr" ? "an episode" : "a movie"
+            if size == "largest" { return "The biggest copy shared" }
+            // MB a minute, as helper.py QUALITY_SIZES, over a two-hour movie or an hour-long episode.
+            let perMinute = ["smaller": [2160: 50.0, 1080: 15, 720: 8], "balanced": [2160: 130.0, 1080: 45, 720: 20]]
+            guard let rate = perMinute[size]?[choice] else { return nil }
+            let gigabytes = rate * (app == "Sonarr" ? 60 : 120) / 1000
+            return "About " + (gigabytes < 3 ? gigabytes.formatted(.number.precision(.fractionLength(1))) : "\(Int(gigabytes.rounded()))")
+                + " GB " + ofOne
+        }
     }
     /// Nil for a kind the server doesn't download, with no Radarr or no Sonarr.
     let movies, shows: Kind?
 
     static let choices = [2160, 1080, 720]
     static func name(_ choice: Int) -> String { choice == 0 ? "Custom" : choice == 2160 ? "4K" : "\(choice)p" }
+    static let sizes = ["smaller", "balanced", "largest"]
+    static let hdrs = ["dv", "hdr10", "either"]
+    static func name(size: String) -> String { ["smaller": "Smaller", "balanced": "Balanced", "largest": "Largest"][size] ?? "Custom" }
+    static func name(hdr: String) -> String { ["dv": "Prefer Dolby Vision", "hdr10": "Prefer HDR10", "either": "Either"][hdr] ?? "Custom" }
 
     var hasAny: Bool { movies != nil || shows != nil }
 
-    /// Under the choices, on every device.
-    var explanation: String {
-        let custom = [movies, shows].compactMap { $0 }.filter { $0.choice == 0 }.map { "“\($0.profile ?? "")” in \($0.app ?? "")" }
-        return "For new requests and titles still being looked for. 4K takes 1080p until a 4K copy turns up, then swaps it. "
-            + "A lower choice never replaces a copy you have."
-            + (custom.isEmpty ? "" : " Custom is " + custom.joined(separator: " and ")
-               + (custom.count == 1 ? ", which also allows other qualities." : ", which also allow other qualities."))
-    }
+    func kind(_ kind: String) -> Kind? { kind == "movies" ? movies : shows }
 }
 
 nonisolated struct VPN: Codable {

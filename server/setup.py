@@ -1260,9 +1260,16 @@ def seerr_setup(jellyfin_password, keys, folders):
 # The quality a new server downloads at: 1080p, for movies and for shows, in a quality profile of Radarr's and Sonarr's
 # own named Prism, which Seerr requests with. Made from the app's Any profile, with its other settings, and only HDTV,
 # WEBRip, WEB-DL and Bluray at 1080p allowed (no remux, disc image or anything lower); the apps' Settings change it later
-# (helper.py set_quality(), whose quality_items() this follows). A server set up before keeps the profile it has.
+# (helper.py set_quality(), whose quality_items() this follows). Within it, File Size is Balanced (the size the app
+# prefers for each quality) and HDR is Either (Prism's two HDR formats scored alike), as helper.py set_quality_option()
+# sets them. A server set up before keeps the profile and sizes it has.
 PROFILE_NAME = 'Prism'
 PROFILE_1080P = {3, 7, 9, 15}     # The same ids in Radarr and Sonarr.
+PROFILE_SIZES = {16: 130, 17: 130, 18: 130, 19: 130, 3: 45, 7: 45, 9: 45, 15: 45, 4: 20, 5: 20, 6: 20, 14: 20}     # MB a minute.
+DV = r'\b(dv|dovi|dolby[ .]?vision)\b'
+HDR_FORMATS = [('Prism: Dolby Vision', [('Dolby Vision', DV, False)]),
+               ('Prism: HDR10', [('HDR', r'\bhdr(10(\+|p|plus)?)?(?![a-z0-9])', False), ('Not Dolby Vision', DV, True)])]
+HDR_SCORE = 40
 
 
 def download_profile(app, key):
@@ -1286,8 +1293,37 @@ def download_profile(app, key):
     # The lowest of them: a 1080p copy is upgraded no further.
     cutoff = next((e['id'] if e['items'] else e['quality']['id']) for e in items if e['allowed'])
     made = {key: value for key, value in every.items() if key != 'id'}
-    made.update(name=PROFILE_NAME, items=items, cutoff=cutoff, upgradeAllowed=True)
+    scores = hdr_formats(base, headers)
+    formats = [{**i, 'score': HDR_SCORE} if i.get('format') in scores else i for i in made.get('formatItems') or []]
+    formats += [{'format': id, 'name': name, 'score': HDR_SCORE} for id, name in scores.items()
+                if id not in {i.get('format') for i in formats}]
+    made.update(name=PROFILE_NAME, items=items, cutoff=cutoff, upgradeAllowed=True, formatItems=formats)
+    balanced_sizes(base, headers)
     return api(f'{base}/qualityprofile', made, headers=headers)
+
+
+def hdr_formats(base, headers):
+    """Prism's two HDR formats in Radarr or Sonarr, made where they aren't there: their ids and names."""
+    have = {f['name']: f['id'] for f in api(f'{base}/customformat', headers=headers)}
+    for name, rules in HDR_FORMATS:
+        if name not in have:
+            have[name] = api(f'{base}/customformat', {
+                'name': name, 'includeCustomFormatWhenRenaming': False,
+                'specifications': [{'name': rule, 'implementation': 'ReleaseTitleSpecification', 'negate': negate,
+                                    'required': True, 'fields': [{'name': 'value', 'value': pattern}]}
+                                   for rule, pattern, negate in rules]}, headers=headers)['id']
+    return {have[name]: name for name, _ in HDR_FORMATS}
+
+
+def balanced_sizes(base, headers):
+    """The size Radarr or Sonarr prefers for each quality from 720p up, kept within its least and most."""
+    changed = []
+    for d in api(f'{base}/qualitydefinition', headers=headers):
+        wanted = PROFILE_SIZES.get(d.get('quality', {}).get('id'))
+        if wanted is not None:
+            least, most = d.get('minSize') or 0, d.get('maxSize')
+            changed.append({**d, 'preferredSize': max(least, min(wanted, most)) if most else max(least, wanted)})
+    api(f'{base}/qualitydefinition/update', changed, method='PUT', headers=headers)
 
 
 def audiobookshelf(password):

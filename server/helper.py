@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 18     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 19     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -1174,15 +1174,31 @@ def set_finish(sharing, ratio, hours):
 # requests take it, and so do the titles already on that profile, those still being looked for and, with 4K, a 1080p
 # copy that a 4K one may replace later. A title given another profile in Radarr or Sonarr keeps that one. Only the
 # qualities the profile allows and its cutoff change (and, where no media selector does the upgrading, that it upgrades):
-# its custom formats, their scores and the rest stay as they were. No choice allows a remux or a disc image, 30 to 100 GB
-# a movie, nor anything under 720p. The profile as it was before Prism first changed it is kept in quality-before.json,
-# to put back by hand.
+# its custom formats, their scores and the rest stay as they were. Nothing under 720p is ever allowed, nor a disc image;
+# a remux (the disc's own picture and sound, 30 to 100 GB a movie) only with Remux on.
+# Within a quality (Dec 29, release 19):
+# - File Size sets the size Radarr and Sonarr prefer for each quality (its quality definition's preferred MB a minute,
+#   which they and the media selector take as the size to come closest to; none takes the largest). Quality definitions
+#   are the app's own, so this is for every profile of Radarr's or of Sonarr's. Their least and most sizes stay.
+# - HDR scores two custom formats of Prism's own in the profile, Dolby Vision and HDR10 without Dolby Vision: HDR comes
+#   before a plain copy either way, and the one preferred before the other.
+# - Remux allows the profile's remuxes at the chosen resolutions. Radarr and Sonarr rank a remux above an encode, so one
+#   shared is taken first; a copy already had isn't upgraded to one.
+# What Prism first changes is kept as it was in quality-before.json, to put back by hand.
 
 QUALITY_APPS = {'movies': 'radarr', 'shows': 'sonarr'}
 QUALITY_IDS = {2160: {16, 17, 18, 19}, 1080: {3, 7, 9, 15}, 720: {4, 5, 6, 14}}     # HDTV, WEBRip, WEB-DL, Bluray: the
                                                                                    # same ids in Radarr and Sonarr.
 QUALITY_CHOICES = {2160: (2160, 1080), 1080: (1080,), 720: (720,)}     # 4K takes a 1080p copy while no 4K one is shared.
 QUALITY_BEFORE = STATE / 'quality-before.json'
+# Preferred MB a minute for each resolution (about 1 GB for each 8.5 over a two-hour movie); None prefers the largest.
+QUALITY_SIZES = {'smaller': {2160: 50, 1080: 15, 720: 8}, 'balanced': {2160: 130, 1080: 45, 720: 20},
+                 'largest': {2160: None, 1080: None, 720: None}}
+# Prism's two HDR formats, by release name as Radarr and Sonarr read it (case ignored), and their scores for each choice.
+HDR_FORMATS = {'dv': ('Prism: Dolby Vision', [('Dolby Vision', r'\b(dv|dovi|dolby[ .]?vision)\b', False)]),
+               'hdr10': ('Prism: HDR10', [('HDR', r'\bhdr(10(\+|p|plus)?)?(?![a-z0-9])', False),
+                                          ('Not Dolby Vision', r'\b(dv|dovi|dolby[ .]?vision)\b', True)])}
+HDR_SCORES = {'dv': {'dv': 60, 'hdr10': 30}, 'hdr10': {'dv': 30, 'hdr10': 60}, 'either': {'dv': 40, 'hdr10': 40}}
 
 
 def profile_qualities(profile):
@@ -1195,14 +1211,33 @@ def profile_qualities(profile):
     return allowed
 
 
+def remuxes(items):
+    """The remux qualities among a profile's items, by id: their resolution. Radarr and Sonarr number them differently
+    (Remux-1080p, or Bluray-1080p Remux), and name them both so."""
+    found = {}
+    for item in items or []:
+        for one in item.get('items') or [item]:
+            q = one.get('quality') or {}
+            if 'remux' in str(q.get('name', '')).lower() and type(q.get('id')) is int:
+                found[q['id']] = q.get('resolution')
+    return found
+
+
 def quality_choice(profile):
     """The choice a profile is: the highest of the resolutions it allows, when it allows those a choice takes and nothing
-    a choice never takes (a source left out, such as HDTV, doesn't matter). 0 for any other."""
-    allowed = profile_qualities(profile)
-    if not allowed or allowed - set().union(*QUALITY_IDS.values()):
+    a choice never takes (a source left out, such as HDTV, doesn't matter; a remux at the choice's resolutions is Remux).
+    0 for any other."""
+    allowed, remux = profile_qualities(profile), remuxes(profile.get('items'))
+    plain = allowed - set(remux)
+    if not plain or plain - set().union(*QUALITY_IDS.values()):
         return 0
-    tiers = tuple(sorted((t for t, ids in QUALITY_IDS.items() if allowed & ids), reverse=True))
-    return next((c for c, wanted in QUALITY_CHOICES.items() if wanted == tiers), 0)
+    tiers = tuple(sorted((t for t, ids in QUALITY_IDS.items() if plain & ids), reverse=True))
+    choice = next((c for c, wanted in QUALITY_CHOICES.items() if wanted == tiers), 0)
+    return choice if all(remux[q] in QUALITY_CHOICES.get(choice, ()) for q in allowed & set(remux)) else 0
+
+
+def quality_remux(profile):
+    return bool(profile_qualities(profile) & set(remuxes(profile.get('items'))))
 
 
 def quality_profile(app):
@@ -1221,9 +1256,50 @@ def quality_profile(app):
     return found
 
 
+def size_choice(definitions):
+    """The File Size the app's quality definitions are: each ranked quality preferring its resolution's size, as far as
+    its least and most allow. 'custom' for any other."""
+    by_id = {d.get('quality', {}).get('id'): d for d in definitions if isinstance(d, dict)}
+    for name, sizes in QUALITY_SIZES.items():
+        if all(q in by_id and same_size(by_id[q].get('preferredSize'), preferred_size(by_id[q], sizes[t]))
+               for t, ids in QUALITY_IDS.items() for q in ids):
+            return name
+    return 'custom'
+
+
+def preferred_size(definition, wanted):
+    """A preferred size kept within the definition's least and most. None stays None: Radarr and Sonarr then take the
+    largest copy."""
+    least, most = definition.get('minSize') or 0, definition.get('maxSize')
+    if wanted is None:
+        return None
+    return max(least, min(wanted, most)) if most else max(least, wanted)
+
+
+def same_size(a, b):
+    return (a is None) == (b is None) and (a is None or abs(a - b) < 0.6)
+
+
+def hdr_formats(app):
+    """Prism's two HDR formats in Radarr or Sonarr, by choice key: their ids, where they are there."""
+    names = {name: key for key, (name, _) in HDR_FORMATS.items()}
+    return {names[f['name']]: f['id'] for f in arr(app, 'customformat', timeout=20) if isinstance(f, dict) and f.get('name') in names}
+
+
+def hdr_choice(profile, formats):
+    """'dv', 'hdr10' or 'either' by the profile's scores for Prism's formats; 'either' too while they aren't there (any
+    HDR scoring is the app's own then), 'custom' for scores set some other way."""
+    if len(formats) < len(HDR_FORMATS):
+        return 'either'
+    scores = {key: next((i.get('score', 0) for i in profile.get('formatItems') or [] if i.get('format') == id), 0)
+              for key, id in formats.items()}
+    return next((name for name, wanted in HDR_SCORES.items() if wanted == scores), 'custom')
+
+
 def quality():
-    """Each kind's choice (2160, 1080 or 720; 0 for a profile set some other way in Radarr or Sonarr) and the profile's
-    name, or why it can't be read. None for a kind the server doesn't get, with no Radarr or no Sonarr."""
+    """Each kind's choice (2160, 1080 or 720; 0 for a profile set some other way in Radarr or Sonarr), the profile's name,
+    and within it File Size, HDR and Remux; or why it can't be read. None for a kind the server doesn't get, with no
+    Radarr or no Sonarr."""
     def one(kind):
         app = QUALITY_APPS[kind]
         name = 'Radarr' if app == 'radarr' else 'Sonarr'
@@ -1235,17 +1311,27 @@ def quality():
             return {'choice': None, 'problem': str(said)}
         except (OSError, ValueError, KeyError, StopIteration):
             return {'choice': None, 'problem': f'{name} isn’t answering, so the quality can’t be read now.'}
-        return {'choice': quality_choice(profile), 'profile': safe(profile.get('name') or '')[:80], 'app': name}
+        found = {'choice': quality_choice(profile), 'profile': safe(profile.get('name') or '')[:80], 'app': name,
+                 'remux': quality_remux(profile)}
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            found['size'] = size_choice(arr(app, 'qualitydefinition', timeout=20))
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            found['hdr'] = hdr_choice(profile, hdr_formats(app))
+        return found
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         movies, shows = pool.submit(one, 'movies'), pool.submit(one, 'shows')
         return {'movies': movies.result(), 'shows': shows.result()}
 
 
-def quality_items(items, choice):
-    """A profile's items allowing the choice's qualities alone, in the same order, and its cutoff: the first of them (the
-    lowest, as Radarr and Sonarr rank them) at the choice's resolution, so a copy at that resolution is upgraded no
-    further. A group holding some of those qualities and some others is split into its qualities."""
-    wanted = set().union(*(QUALITY_IDS[t] for t in QUALITY_CHOICES[choice]))
+def quality_items(items, choice, remux=False):
+    """A profile's items allowing the choice's qualities alone (and its remuxes at those resolutions, with remux), in the
+    same order, and its cutoff: the first of them (the lowest, as Radarr and Sonarr rank them) at the choice's
+    resolution, so a copy at that resolution is upgraded no further. A group holding some of those qualities and some
+    others is split into its qualities."""
+    tiers = QUALITY_CHOICES[choice]
+    wanted = set().union(*(QUALITY_IDS[t] for t in tiers))
+    if remux:
+        wanted |= {q for q, t in remuxes(items).items() if t in tiers}
     made = []
     for item in items:
         inner = item.get('items') or []
@@ -1261,37 +1347,21 @@ def quality_items(items, choice):
     return made, cutoff
 
 
-def keep_before(app, profile):
-    """The profile as it was, the first time Prism changes it."""
+def keep_before(app, key, value):
+    """What Prism changes (a profile, by its id, or 'definitions'), as it was the first time it changes it."""
     try:
         kept = json.loads(QUALITY_BEFORE.read_text())
     except (OSError, ValueError):
         kept = {}
-    if str(profile['id']) not in kept.get(app, {}):
-        kept.setdefault(app, {})[str(profile['id'])] = {'at': round(time.time()), 'profile': profile}
+    if str(key) not in kept.get(app, {}):
+        kept.setdefault(app, {})[str(key)] = {'at': round(time.time()), 'profile' if key != 'definitions' else key: value}
         save_private(QUALITY_BEFORE, kept)
 
 
-def set_quality(kind, choice):
-    app = QUALITY_APPS[kind]
-    name = 'Radarr' if app == 'radarr' else 'Sonarr'
-    if app not in SETTINGS:
-        raise Refused(f'This server has no {name}, so it doesn’t download {"movies" if kind == "movies" else "TV shows"}.')
+def quality_send(name, method, app, path, body):
+    """A change sent to Radarr or Sonarr, refused in their words where they turn it down."""
     try:
-        profile = quality_profile(app)
-    except (OSError, ValueError, KeyError, StopIteration):
-        raise Refused(f'{name} isn’t answering, so nothing was changed.') from None
-    if quality_choice(profile) == choice:
-        return quality()
-    items, cutoff = quality_items(profile.get('items') or [], choice)
-    if cutoff is None:
-        raise Refused(f'{name}’s quality profile “{safe(profile.get("name"))}” has none of those qualities, so nothing was changed.')
-    changed = {**profile, 'items': items, 'cutoff': cutoff}
-    if not SELECTOR:     # Radarr and Sonarr do the upgrading themselves: a 1080p copy, to 4K once one is shared.
-        changed['upgradeAllowed'] = True
-    keep_before(app, profile)
-    try:
-        arr_send(app, 'PUT', f"qualityprofile/{int(profile['id'])}", changed)
+        arr_send(app, method, path, body)
     except urllib.error.HTTPError as error:
         try:
             said = json.loads(error.read() or b'[]')
@@ -1302,10 +1372,91 @@ def set_quality(kind, choice):
         raise Refused(f'{name} didn’t take the change{": " + said[:200] if said else ""}. Nothing was changed.') from None
     except OSError:
         raise Refused(f'{name} didn’t answer, so the quality may not have changed. Look again in a moment.') from None
-    now = quality()
-    if now[kind].get('choice') != choice:
+
+
+def quality_parts(kind):
+    """The kind's app, its name and the profile Seerr requests with, or Refused."""
+    app = QUALITY_APPS[kind]
+    name = 'Radarr' if app == 'radarr' else 'Sonarr'
+    if app not in SETTINGS:
+        raise Refused(f'This server has no {name}, so it doesn’t download {"movies" if kind == "movies" else "TV shows"}.')
+    try:
+        return app, name, quality_profile(app)
+    except (OSError, ValueError, KeyError, StopIteration):
+        raise Refused(f'{name} isn’t answering, so nothing was changed.') from None
+
+
+def quality_kept(now, kind, key, value, name, profile):
+    if now[kind].get(key) != value:
         raise Refused(f'{name} didn’t keep the change. Look at its quality profile “{safe(profile.get("name"))}”.')
     return now
+
+
+def set_quality(kind, choice):
+    app, name, profile = quality_parts(kind)
+    was = quality_choice(profile)
+    if was == choice:
+        return quality()
+    # Remux stays as it was, but for 720p, which has none; a profile set up by hand starts without.
+    items, cutoff = quality_items(profile.get('items') or [], choice, remux=bool(was) and choice != 720 and quality_remux(profile))
+    if cutoff is None:
+        raise Refused(f'{name}’s quality profile “{safe(profile.get("name"))}” has none of those qualities, so nothing was changed.')
+    changed = {**profile, 'items': items, 'cutoff': cutoff}
+    if not SELECTOR:     # Radarr and Sonarr do the upgrading themselves: a 1080p copy, to 4K once one is shared.
+        changed['upgradeAllowed'] = True
+    keep_before(app, profile['id'], profile)
+    quality_send(name, 'PUT', app, f"qualityprofile/{int(profile['id'])}", changed)
+    return quality_kept(quality(), kind, 'choice', choice, name, profile)
+
+
+def set_quality_option(kind, option, value):
+    """File Size ('smaller', 'balanced', 'largest'), HDR ('dv', 'hdr10', 'either') or Remux (true or false) for a kind."""
+    if option == 'size' and value not in QUALITY_SIZES or option == 'hdr' and value not in HDR_SCORES \
+            or option == 'remux' and type(value) is not bool:
+        raise Refused('The request has a value that is not allowed. Nothing was changed.')
+    app, name, profile = quality_parts(kind)
+    try:
+        if option == 'size':
+            definitions = arr(app, 'qualitydefinition', timeout=20)
+            if size_choice(definitions) == value:
+                return quality()
+            ranked = {q: t for t, ids in QUALITY_IDS.items() for q in ids}
+            changed = [{**d, 'preferredSize': preferred_size(d, QUALITY_SIZES[value][ranked[d['quality']['id']]])}
+                       for d in definitions if d.get('quality', {}).get('id') in ranked]
+            keep_before(app, 'definitions', definitions)
+            quality_send(name, 'PUT', app, 'qualitydefinition/update', changed)
+        elif option == 'hdr':
+            formats = hdr_formats(app)
+            if len(formats) == len(HDR_FORMATS) and hdr_choice(profile, formats) == value:
+                return quality()
+            for key, (format_name, rules) in HDR_FORMATS.items():
+                if key not in formats:
+                    quality_send(name, 'POST', app, 'customformat', {
+                        'name': format_name, 'includeCustomFormatWhenRenaming': False,
+                        'specifications': [{'name': rule, 'implementation': 'ReleaseTitleSpecification', 'negate': negate,
+                                            'required': True, 'fields': [{'name': 'value', 'value': pattern}]}
+                                           for rule, pattern, negate in rules]})
+            formats = hdr_formats(app)
+            profile = next(p for p in arr(app, 'qualityprofile', timeout=20) if p['id'] == profile['id'])     # With them in.
+            scores = {formats[key]: score for key, score in HDR_SCORES[value].items() if key in formats}
+            items = [{**i, 'score': scores[i['format']]} if i.get('format') in scores else i for i in profile.get('formatItems') or []]
+            items += [{'format': id, 'name': HDR_FORMATS[key][0], 'score': HDR_SCORES[value][key]} for key, id in formats.items()
+                      if id not in {i.get('format') for i in items}]
+            keep_before(app, profile['id'], profile)
+            quality_send(name, 'PUT', app, f"qualityprofile/{int(profile['id'])}", {**profile, 'formatItems': items})
+        else:
+            choice = quality_choice(profile)
+            if choice in (0, 720):
+                raise Refused('A remux comes at 1080p or 4K: choose one of those first.' if choice
+                              else f'{name}’s quality profile “{safe(profile.get("name"))}” is set up by hand: choose a quality first.')
+            if quality_remux(profile) == value:
+                return quality()
+            items, cutoff = quality_items(profile.get('items') or [], choice, remux=value)
+            keep_before(app, profile['id'], profile)
+            quality_send(name, 'PUT', app, f"qualityprofile/{int(profile['id'])}", {**profile, 'items': items, 'cutoff': cutoff})
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        raise Refused(f'{name} isn’t answering, so nothing was changed.') from None
+    return quality_kept(quality(), kind, option, value, name, profile)
 
 
 # VPN. The firewall, post-rules and qBittorrent's tunnel binding are never changed here.
@@ -6171,8 +6322,10 @@ def copy_blocks(release, title, policy):
     if not policy:
         return blocks
     # A selector that follows the title's quality profile ('profile', Dec 29) takes a lower quality the profile allows,
-    # where Radarr or Sonarr said nothing of its quality.
+    # where Radarr or Sonarr said nothing of its quality, and a remux (its ids by kind, 'remux') where it allows one.
     takes = set(policy.get('qualities', [])) | (set(policy.get('lower', [])) if policy.get('profile') else set())
+    if policy.get('profile') and isinstance(policy.get('remux'), dict):
+        takes |= set(policy['remux'].get(title['kind']) or [])
     if quality_id not in takes and not said_quality:
         blocks.append({'rule': 'quality', 'words': f'{quality}, which the selector leaves out'} if quality_id in LOWER
                       else {'rule': 'other', 'words': f'{quality}, which the selector never takes'})
@@ -10816,6 +10969,8 @@ ACTIONS = {
     'setClearFinished': (set_clear_finished, {'days': lambda v: type(v) is int and v in CLEAR_DAYS}),
     'quality': (quality, {}),
     'setQuality': (set_quality, {'kind': one_of(*QUALITY_APPS), 'choice': lambda v: type(v) is int and v in QUALITY_CHOICES}),
+    'setQualityOption': (set_quality_option, {'kind': one_of(*QUALITY_APPS), 'option': one_of('size', 'hdr', 'remux'),
+                                              'value': lambda v: type(v) is bool or isinstance(v, str) and v in {*QUALITY_SIZES, *HDR_SCORES}}),
     'vpn': (vpn, {}),
     'setCountry': (set_country, {'country': text(60)}),
     'reconnect': (reconnect, {}),

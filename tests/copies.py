@@ -206,6 +206,12 @@ def run(h, selector):
           not any(b['rule'] == 'quality' or 'Bluray-720p' in b['words'] for b in h.copy_blocks(allowed, title, policy(profile=True))))
     check('DVD Radarr allows, with a selector that follows the profile: still never taken',
           {'rule': 'other', 'words': 'DVD, which the selector never takes'} in h.copy_blocks({**DE_DANA_DAN[-1], 'rejections': []}, title, policy(profile=True)))
+    remux = {**allowed, 'quality': {'quality': {'id': 30, 'name': 'Remux-1080p', 'resolution': 1080}}}
+    check('A remux Radarr allows, with a selector that takes remuxes: not turned down for its quality',
+          not any(b['rule'] == 'quality' or 'Remux' in b['words'] for b in h.copy_blocks(
+              remux, title, policy(profile=True, remux={'movie': [30, 31], 'tv': [20, 21]}))))
+    check('… a show’s remux numbers don’t count for a movie', {'rule': 'other', 'words': 'Remux-1080p, which the selector never takes'}
+          in h.copy_blocks(remux, title, policy(profile=True, remux={'movie': [], 'tv': [30]})))
     (selector / 'policy.json').write_text(json.dumps({**POLICY, 'audio': 'original'}))
     reply = ask(movie)
     check('Selector set to the original language: Hindi copies pass the audio rule',

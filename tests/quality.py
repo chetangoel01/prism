@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The quality the server downloads at (`quality`, `setQuality`), checked on server/helper.py with Radarr, Sonarr and
-Seerr made up, changing nothing real:
+"""The quality the server downloads at (`quality`, `setQuality`, `setQualityOption`), checked on server/helper.py with
+Radarr, Sonarr and Seerr made up, changing nothing real:
 
     tests/quality.py
 
@@ -12,16 +12,24 @@ is printed with PASS or FAIL, and all of them are saved in results/quality-check
 
 What is checked:
 - Reading: the profile Seerr requests with (its default server's, not a 4K one's), or the one most titles have where
-  Seerr names none or one that has gone; each profile as the choice it is (2160, 1080, 720), or 0 when it allows a remux,
-  a disc image or anything under 720p; Seerr or Radarr not answering said as a problem, the other kind still read; a
-  kind the server has no Radarr or Sonarr for left out, and a change to it refused.
+  Seerr names none or one that has gone; each profile as the choice it is (2160, 1080, 720), or 0 when it allows a disc
+  image, anything under 720p or a remux at another resolution; Radarr's and Sonarr's remuxes (named differently) as
+  Remux; File Size and HDR as the choices they are, or custom; Seerr or Radarr not answering said as a problem, the
+  other kind still read; a kind the server has no Radarr or Sonarr for left out, and a change to it refused.
 - Changing: only that profile, with the choice's qualities alone allowed, a group's qualities with it, a group holding
   some of them and others split into its qualities, the cutoff at the lowest allowed quality of the choice's
   resolution, its other settings (custom formats, scores, name, language) as they were, upgrades turned on only where
   no media selector does the upgrading; the profile as it was kept once, privately, before the first change; the same
   choice changing nothing; Radarr's refusal said in its words; a change Radarr didn't keep said.
+- File Size: the preferred size of every quality from 720p up, kept within its least and most, nothing else; Largest as
+  no preferred size; the sizes as they were kept once.
+- HDR: Prism's two formats made once (HDR10 without Dolby Vision), scored in the profile, other formats' scores kept;
+  scores set by hand read as custom.
+- Remux: the remuxes of the choice's resolutions allowed, the cutoff where it was; kept through a change to 4K, gone
+  with 720p; refused at 720p and for a profile set up by hand.
 - The checks on what the app sends.
-- A new server (setup.py): a profile named Prism, made once from the app's own Any, that reads as 1080p.
+- A new server (setup.py): a profile named Prism, made once from the app's own Any, that reads as 1080p, Balanced,
+  Either and Remux off.
 """
 import copy
 import importlib.util
@@ -117,6 +125,8 @@ class Fake:
         self.servers = {'radarr': [{'id': 0, 'isDefault': True, 'is4k': True, 'activeProfileId': 5},
                                    {'id': 1, 'isDefault': True, 'is4k': False, 'activeProfileId': 1}],
                         'sonarr': [{'id': 0, 'isDefault': True, 'is4k': False, 'activeProfileId': 1}]}
+        self.definitions = {'radarr': definitions(), 'sonarr': definitions()}
+        self.formats = {'radarr': [{'id': 4, 'name': 'Made-Up Format', 'specifications': []}], 'sonarr': []}
         self.down, self.seerr_down, self.refuse, self.ignore = set(), False, None, False
         self.putting = None     # Which app the next PUT is for: both have the same made-up address.
         h.arr = self.arr
@@ -138,18 +148,42 @@ class Fake:
             return copy.deepcopy(self.profiles[app])
         if path in ('movie', 'series'):
             return copy.deepcopy(self.titles[app])
+        if path == 'qualitydefinition':
+            return copy.deepcopy(self.definitions[app])
+        if path == 'customformat':
+            return copy.deepcopy(self.formats[app])
         raise AssertionError(f'unexpected read {app} {path}')
 
     def urlopen(self, request, timeout=None):
-        assert request.get_method() == 'PUT' and '/api/v3/qualityprofile/' in request.full_url, request.full_url
+        method, path = request.get_method(), request.full_url.split('/api/v3/', 1)[1]
+        assert (method, path.split('/')[0]) in (('PUT', 'qualityprofile'), ('PUT', 'qualitydefinition'), ('POST', 'customformat')), \
+            (method, path)
         body = json.loads(request.data)
         app = self.putting
-        self.puts.append((app, request.full_url.rsplit('/', 1)[1], body))
+        self.puts.append((app, path.split('/', 1)[1] if path.startswith('qualityprofile/') else path, body))
         if self.refuse:
             raise urllib.error.HTTPError(request.full_url, 400, 'Bad Request', {}, io.BytesIO(json.dumps(self.refuse).encode()))
-        if not self.ignore:
+        if self.ignore:
+            pass
+        elif path == 'qualitydefinition/update':
+            sent = {d['id']: d for d in body}
+            self.definitions[app] = [sent.get(d['id'], d) for d in self.definitions[app]]
+        elif path == 'customformat':
+            body = {**body, 'id': 10 + len(self.formats[app])}
+            self.formats[app].append(body)
+            for p in self.profiles[app]:     # As Radarr and Sonarr do: a new format is in every profile, scored 0.
+                p['formatItems'] = p.get('formatItems', []) + [{'format': body['id'], 'name': body['name'], 'score': 0}]
+        else:
             self.profiles[app] = [body if p['id'] == body['id'] else p for p in self.profiles[app]]
         return io.BytesIO(json.dumps(body).encode())
+
+
+def definitions():
+    """Quality definitions as a server with its own least sizes has them: the same preferred size for each."""
+    least = {2160: 60, 1080: 4, 720: 2}
+    return [{'quality': quality(qid, qname, resolution), 'title': qname, 'weight': n + 1, 'minSize': least.get(resolution, 0),
+             'maxSize': 400 if resolution else None, 'preferredSize': 95, 'id': n + 1}
+            for n, (qid, qname, resolution, _) in enumerate(QUALITIES)]
 
 
 def allowed_ids(p):
@@ -160,6 +194,11 @@ def main():
     home = tempfile.mkdtemp(prefix='quality-checks-')
     try:
         run(load(home), home)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    home = tempfile.mkdtemp(prefix='quality-checks-')
+    try:
+        options(load(home), home)
     finally:
         shutil.rmtree(home, ignore_errors=True)
     home = tempfile.mkdtemp(prefix='quality-checks-')
@@ -202,7 +241,9 @@ def run(h, home):
     # What each profile is.
     choice = lambda p: h.quality_choice(p)
     check('Radarr’s Any: not a choice (it takes remuxes, disc images and SD)', choice(RADARR[0]) == 0)
-    check('Radarr’s HD-1080p: not a choice (it takes a 1080p remux)', choice(RADARR[1]) == 0)
+    check('Radarr’s HD-1080p: 1080p with Remux', choice(RADARR[1]) == 1080 and h.quality_remux(RADARR[1]))
+    check('A 1080p remux with 720p: not a choice', choice(profile(9, 'x', P720 | {30}, 4)) == 0)
+    check('A disc image with 4K: not a choice', choice(profile(9, 'x', P1080 | P2160 | {22}, 16)) == 0)
     check('Radarr’s Ultra-HD: not a choice (it takes a 4K remux)', choice(RADARR[2]) == 0)
     check('1080p and 4K without HDTV: 4K', choice(RADARR[3]) == 2160)
     check('Sonarr’s HD-720p: 720p', choice(SONARR[1]) == 720)
@@ -211,9 +252,10 @@ def run(h, home):
 
     # Reading.
     read = ask({'action': 'quality'})
-    check('quality: Seerr’s default server’s profile, not its 4K server’s', read['movies'] == {'choice': 0, 'profile': 'Any', 'app': 'Radarr'},
-          json.dumps(read['movies']))
-    check('quality: shows from Sonarr', read['shows'] == {'choice': 0, 'profile': 'Any', 'app': 'Sonarr'}, json.dumps(read['shows']))
+    check('quality: Seerr’s default server’s profile, not its 4K server’s', read['movies'] == {
+        'choice': 0, 'profile': 'Any', 'app': 'Radarr', 'remux': True, 'size': 'custom', 'hdr': 'either'}, json.dumps(read['movies']))
+    check('quality: shows from Sonarr', read['shows'] == {'choice': 0, 'profile': 'Any', 'app': 'Sonarr', 'remux': True,
+                                                          'size': 'custom', 'hdr': 'either'}, json.dumps(read['shows']))
     fake.servers['radarr'][1]['activeProfileId'] = 99
     read = ask({'action': 'quality'})
     check('quality: a profile Seerr names that has gone: the one most movies have', read['movies']['profile'] == 'Made Up 1080p and 4K'
@@ -252,8 +294,10 @@ def run(h, home):
     check('Without a media selector: upgrades turned on', body['upgradeAllowed'] is True)
     check('Its other settings as they were', all(body[k] == RADARR[0][k] for k in ('name', 'formatItems', 'minFormatScore',
                                                                                    'cutoffFormatScore', 'minUpgradeFormatScore', 'language', 'id')))
-    check('setQuality: replies with both kinds as they are now', reply['movies'] == {'choice': 1080, 'profile': 'Any', 'app': 'Radarr'}
-          and reply['shows']['choice'] == 0, json.dumps(reply))
+    check('setQuality: replies with both kinds as they are now', reply['movies'] == {
+        'choice': 1080, 'profile': 'Any', 'app': 'Radarr', 'remux': False, 'size': 'custom', 'hdr': 'either'}
+        and reply['shows']['choice'] == 0, json.dumps(reply))
+    check('From a profile set up by hand that takes remuxes: Remux off', not h.quality_remux(body) and 30 not in allowed_ids(body))
     before = Path(home, 'quality-before.json')
     kept = json.loads(before.read_text())
     check('The profile as it was, kept privately', stat.S_IMODE(before.stat().st_mode) == 0o600
@@ -311,6 +355,136 @@ def run(h, home):
     check('Checks: bad values refused, nothing sent', all(refused(b, 'not allowed') for b in bad) and len(fake.puts) == count)
 
 
+SONARR_REMUX = [{'quality': quality(qid, qname, resolution), 'items': [], 'allowed': True} for qid, qname, resolution in (
+    (9, 'HDTV-1080p', 1080), (3, 'WEBDL-1080p', 1080), (15, 'WEBRip-1080p', 1080), (7, 'Bluray-1080p', 1080),
+    (20, 'Bluray-1080p Remux', 1080), (16, 'HDTV-2160p', 2160), (18, 'WEBDL-2160p', 2160), (17, 'WEBRip-2160p', 2160),
+    (19, 'Bluray-2160p', 2160), (21, 'Bluray-2160p Remux', 2160))]
+
+
+def options(h, home):
+    """File Size, HDR and Remux, within a choice."""
+    fake = Fake(h)
+    ask = lambda request: h.answer(json.dumps(request).encode())
+
+    def option(kind, name, value):
+        fake.putting = h.QUALITY_APPS[kind]
+        return ask({'action': 'setQualityOption', 'kind': kind, 'option': name, 'value': value})
+
+    def refused(request, words=None):
+        try:
+            ask(request)
+        except h.Refused as said:
+            return words is None or words in str(said)
+        return False
+
+    # Sonarr's remuxes, named and numbered otherwise.
+    sonarr = {'name': 'x', 'items': copy.deepcopy(SONARR_REMUX), 'id': 9}
+    check('Sonarr’s remuxes found by name', h.remuxes(sonarr['items']) == {20: 1080, 21: 2160})
+    check('Sonarr: 1080p and 4K with their remuxes: 4K with Remux', h.quality_choice(sonarr) == 2160 and h.quality_remux(sonarr))
+    items, cutoff = h.quality_items(sonarr['items'], 1080, remux=True)
+    check('Sonarr: 1080p with Remux: its 1080p remux, not its 4K one', {e['quality']['id'] for e in items if e['allowed']}
+          == P1080 | {20} and cutoff == 9)
+
+    # File Size.
+    reply = option('movies', 'size', 'balanced')
+    app, path, body = fake.puts[-1]
+    sent = {d['quality']['id']: d for d in body}
+    check('Balanced: Radarr’s quality definitions, in one change', (app, path) == ('radarr', 'qualitydefinition/update')
+          and len(fake.puts) == 1)
+    check('Balanced: every quality from 720p up and nothing else', set(sent) == P720 | P1080 | P2160, sorted(sent))
+    check('Balanced: 130, 45 and 20 MB a minute for 4K, 1080p and 720p',
+          all(sent[q]['preferredSize'] == {**dict.fromkeys(P2160, 130), **dict.fromkeys(P1080, 45), **dict.fromkeys(P720, 20)}[q]
+              for q in sent))
+    check('Balanced: least and most sizes as they were', all((d['minSize'], d['maxSize']) == (o['minSize'], o['maxSize'])
+                                                            for d in body for o in definitions() if o['id'] == d['id']))
+    check('Balanced: read back, TV shows still as they were', reply['movies']['size'] == 'balanced'
+          and reply['shows']['size'] == 'custom', json.dumps(reply))
+    kept = json.loads(Path(home, 'quality-before.json').read_text())
+    check('The sizes as they were, kept', kept['radarr']['definitions']['definitions'] == definitions())
+    option('movies', 'size', 'smaller')
+    sent = {d['quality']['id']: d['preferredSize'] for d in fake.puts[-1][2]}
+    check('Smaller: 4K kept at its least size (60, over 50)', all(sent[q] == 60 for q in P2160) and all(sent[q] == 15 for q in P1080),
+          json.dumps(sent))
+    check('Smaller: read back as Smaller', h.quality()['movies']['size'] == 'smaller')
+    reply = option('movies', 'size', 'largest')
+    check('Largest: no preferred size, so Radarr takes the largest', all(d['preferredSize'] is None for d in fake.puts[-1][2])
+          and reply['movies']['size'] == 'largest')
+    check('The sizes as they were first, kept: a later change doesn’t replace them',
+          json.loads(Path(home, 'quality-before.json').read_text())['radarr']['definitions']['definitions'] == definitions())
+    count = len(fake.puts)
+    option('movies', 'size', 'largest')
+    check('The same size again: nothing sent', len(fake.puts) == count)
+
+    # HDR.
+    reply = option('movies', 'hdr', 'dv')
+    made = [b for a, p, b in fake.puts[count:] if p == 'customformat']
+    check('HDR: Prism’s two formats made in Radarr', [b['name'] for b in made] == ['Prism: Dolby Vision', 'Prism: HDR10'])
+    hdr10 = {r['name']: r for r in made[1]['specifications']}
+    check('HDR10: a title with HDR and without Dolby Vision', hdr10['HDR']['negate'] is False and hdr10['Not Dolby Vision']['negate']
+          is True and all(r['required'] and r['implementation'] == 'ReleaseTitleSpecification' for r in hdr10.values()))
+    app, id, body = fake.puts[-1]
+    scores = {i['name']: i['score'] for i in body['formatItems']}
+    check('Prefer Dolby Vision: 60 and 30 in the profile, another format’s score kept', (app, id) == ('radarr', '1')
+          and scores == {'Made-Up Format': 25, 'Prism: Dolby Vision': 60, 'Prism: HDR10': 30}, json.dumps(scores))
+    check('Prefer Dolby Vision: read back, qualities as they were', reply['movies']['hdr'] == 'dv' and body['items'] == RADARR[0]['items'])
+    import re
+    dv, hdr = made[0]['specifications'][0]['fields'][0]['value'], hdr10['HDR']['fields'][0]['value']
+    names = {'Movie.2024.2160p.WEB-DL.DV.HDR10.H.265-GRP': (True, True), 'Movie.2024.2160p.UHD.BluRay.HDR10+.x265-GRP': (False, True),
+             'Movie 2024 2160p DoVi HDR HEVC': (True, True), 'Movie.2024.1080p.DVDRip.x264-GRP': (False, False),
+             'Movie.2024.2160p.WEB-DL.HDR10Plus.HEVC': (False, True), 'Movie.2024.2160p.HDRip.x265': (False, False),
+             'Movie.2024.2160p.Dolby.Vision.HEVC': (True, False)}
+    check('The formats’ patterns on release names', all((bool(re.search(dv, n, re.I)), bool(re.search(hdr, n, re.I))) == want
+                                                        for n, want in names.items()),
+          json.dumps({n: (bool(re.search(dv, n, re.I)), bool(re.search(hdr, n, re.I))) for n in names}))
+    count = len(fake.puts)
+    reply = option('movies', 'hdr', 'either')
+    scores = {i['name']: i['score'] for i in fake.puts[-1][2]['formatItems']}
+    check('Either: no format made again, 40 and 40', len(fake.puts) == count + 1 and scores['Prism: Dolby Vision'] == 40
+          and scores['Prism: HDR10'] == 40 and reply['movies']['hdr'] == 'either')
+    option('movies', 'hdr', 'hdr10')
+    check('Prefer HDR10: read back', h.quality()['movies']['hdr'] == 'hdr10')
+    fake.profiles['radarr'][0]['formatItems'][1]['score'] = 100
+    check('Scores changed in Radarr: read as custom', h.quality()['movies']['hdr'] == 'custom')
+    check('TV shows: no formats in Sonarr yet, read as Either', h.quality()['shows']['hdr'] == 'either')
+    fake.refuse = [{'errorMessage': 'Must be unique'}]
+    check('Sonarr refusing a format: said in its words', refused({'action': 'setQualityOption', 'kind': 'shows', 'option': 'hdr',
+                                                                 'value': 'dv'}, 'Sonarr didn’t take the change: Must be unique'))
+    fake.refuse = None
+
+    # Remux.
+    fake.putting = 'radarr'
+    ask({'action': 'setQuality', 'kind': 'movies', 'choice': 1080})
+    reply = option('movies', 'remux', True)
+    body = fake.puts[-1][2]
+    check('Remux at 1080p: its 1080p remux allowed, not the 4K one', allowed_ids(body) == P1080 | {30}, sorted(allowed_ids(body)))
+    check('Remux: the cutoff where it was (a copy had is not upgraded to a remux)', body['cutoff'] == 9)
+    check('Remux: read back, still 1080p', reply['movies']['remux'] is True and reply['movies']['choice'] == 1080, json.dumps(reply['movies']))
+    check('Remux: HDR scores kept', {i['name']: i['score'] for i in body['formatItems']}['Prism: HDR10'] == 60)
+    fake.putting = 'radarr'
+    reply = ask({'action': 'setQuality', 'kind': 'movies', 'choice': 2160})
+    body = fake.puts[-1][2]
+    check('Remux kept through a change to 4K: both remuxes', allowed_ids(body) == P1080 | P2160 | {30, 31}
+          and reply['movies'] | {} == {**reply['movies'], 'choice': 2160, 'remux': True} and body['cutoff'] == 16)
+    reply = ask({'action': 'setQuality', 'kind': 'movies', 'choice': 720})
+    check('720p: no remux', allowed_ids(fake.puts[-1][2]) == P720 and reply['movies']['remux'] is False)
+    count = len(fake.puts)
+    check('Remux at 720p: refused, nothing sent', refused({'action': 'setQualityOption', 'kind': 'movies', 'option': 'remux',
+                                                          'value': True}, 'A remux comes at 1080p or 4K') and len(fake.puts) == count)
+    check('Remux on a profile set up by hand: refused', refused({'action': 'setQualityOption', 'kind': 'shows', 'option': 'remux',
+                                                                'value': False}, 'set up by hand'))
+
+    # What the app sends.
+    bad = [{'action': 'setQualityOption', 'kind': 'movies', 'option': 'size', 'value': 'dv'},
+           {'action': 'setQualityOption', 'kind': 'movies', 'option': 'hdr', 'value': True},
+           {'action': 'setQualityOption', 'kind': 'movies', 'option': 'remux', 'value': 'balanced'},
+           {'action': 'setQualityOption', 'kind': 'movies', 'option': 'remux', 'value': 1},
+           {'action': 'setQualityOption', 'kind': 'movies', 'option': 'speed', 'value': 'balanced'},
+           {'action': 'setQualityOption', 'kind': 'books', 'option': 'size', 'value': 'balanced'},
+           {'action': 'setQualityOption', 'kind': 'movies', 'option': 'size'}]
+    count = len(fake.puts)
+    check('Checks: bad option values refused, nothing sent', all(refused(b, 'not allowed') for b in bad) and len(fake.puts) == count)
+
+
 def with_selector(h):
     fake = Fake(h)
     fake.putting = 'radarr'
@@ -337,7 +511,9 @@ def movies_only(h):
           json.dumps(read))
     count = len(fake.puts)
     check('A server without Sonarr: a change to TV shows refused, nothing sent',
-          refused({'action': 'setQuality', 'kind': 'shows', 'choice': 1080}, 'has no Sonarr') and len(fake.puts) == count)
+          refused({'action': 'setQuality', 'kind': 'shows', 'choice': 1080}, 'has no Sonarr')
+          and refused({'action': 'setQualityOption', 'kind': 'shows', 'option': 'size', 'value': 'balanced'}, 'has no Sonarr')
+          and len(fake.puts) == count)
 
 
 def new_server(h):
@@ -348,10 +524,27 @@ def new_server(h):
     setup = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(setup)
     for app, profiles in (('radarr', RADARR), ('sonarr', SONARR)):
-        held, sent = copy.deepcopy(profiles), []
+        held, sent, formats, sizes = copy.deepcopy(profiles), [], [], definitions()
 
         def api(url, body=None, method=None, headers=None, **_):
-            assert url.endswith('/qualityprofile') and headers == {'X-Api-Key': 'made-up'}, url
+            nonlocal sizes
+            assert headers == {'X-Api-Key': 'made-up'}, url
+            path = url.split('/api/v3/', 1)[1]
+            if path == 'customformat':
+                if body is None:
+                    return copy.deepcopy(formats)
+                formats.append({**body, 'id': 20 + len(formats)})
+                for p in held:
+                    p['formatItems'] = p['formatItems'] + [{'format': formats[-1]['id'], 'name': body['name'], 'score': 0}]
+                return formats[-1]
+            if path.startswith('qualitydefinition'):
+                if body is None:
+                    return copy.deepcopy(sizes)
+                assert method == 'PUT' and path == 'qualitydefinition/update', (method, path)
+                sizes = [next((d for d in body if d['id'] == o['id']), o) for o in sizes]
+                sent.append('sizes')
+                return body
+            assert path == 'qualityprofile', url
             if body is None:
                 return copy.deepcopy(held)
             sent.append(body)
@@ -361,16 +554,22 @@ def new_server(h):
         setup.api = api
         made = setup.download_profile(app, 'made-up')
         every = next(p for p in profiles if p['name'] == 'Any')
-        check(f'New server, {app}: a profile named Prism made from Any, read as 1080p',
-              len(sent) == 1 and 'id' not in sent[0] and made['id'] == 99 and made['name'] == 'Prism'
-              and h.quality_choice(made) == 1080 and allowed_ids(made) == P1080,
-              f"{sorted(allowed_ids(made))}, cutoff {made['cutoff']}")
+        check(f'New server, {app}: a profile named Prism made from Any, read as 1080p without Remux',
+              sent[-1] is not None and len([b for b in sent if b != 'sizes']) == 1 and 'id' not in sent[-1] and made['id'] == 99
+              and made['name'] == 'Prism' and h.quality_choice(made) == 1080 and allowed_ids(made) == P1080
+              and not h.quality_remux(made), f"{sorted(allowed_ids(made))}, cutoff {made['cutoff']}")
         check(f'New server, {app}: cutoff the lowest 1080p, upgrades on, Any’s other settings kept',
               made['cutoff'] == 9 and made['upgradeAllowed'] is True and [e.get('quality', e.get('name')) for e in made['items']]
               == [e.get('quality', e.get('name')) for e in every['items']]
-              and all(made[k] == every[k] for k in ('formatItems', 'language', 'minFormatScore', 'cutoffFormatScore')))
+              and all(made[k] == every[k] for k in ('language', 'minFormatScore', 'cutoffFormatScore')))
+        ids = {f['name']: f['id'] for f in formats}
+        check(f'New server, {app}: HDR Either (Prism’s two formats, 40 each; other formats kept), File Size Balanced',
+              h.hdr_choice(made, {'dv': ids['Prism: Dolby Vision'], 'hdr10': ids['Prism: HDR10']}) == 'either'
+              and [i for i in made['formatItems'] if i['format'] < 20] == every['formatItems']
+              and h.size_choice(sizes) == 'balanced', json.dumps(made['formatItems']))
         again = setup.download_profile(app, 'made-up')
-        check(f'New server, {app}: setup run again uses the Prism profile it made', again['id'] == 99 and len(sent) == 1)
+        check(f'New server, {app}: setup run again uses the Prism profile it made, and changes no size',
+              again['id'] == 99 and sent.count('sizes') == 1 and len(sent) == 2 and len(formats) == 2)
 
 
 if __name__ == '__main__':

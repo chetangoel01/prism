@@ -6,7 +6,8 @@ import SwiftUI
 /// MEDIA_MANAGER_SCREEN names a screen. MEDIA_MANAGER_STATE holds words such as "select:2",
 /// "search:dune", "open:1", "size:940x480", "look:dark" and "click:300,200"; each screen reads the ones
 /// it knows. "servermac:books" shows Server Details as on the server's own Mac, set up for those kinds, and
-/// "kinds:movies,books" its Kinds of Media sheet with those ticked. tests/setup-screens.py's: "setup:install" opens the Setup window on that page (chooser, questions,
+/// "kinds:movies,books" its Kinds of Media sheet with those ticked. "kind:shows" shows TV Shows in Settings → Downloads'
+/// Download Quality. tests/setup-screens.py's: "setup:install" opens the Setup window on that page (chooser, questions,
 /// commands or install), "going:0" has the run's job gone, "brew:missing" a Mac without Homebrew, "details:1" Show
 /// Details open, "setupheight:880" the window that tall and "pick:vpn:/path" the VPN row's Choose… given that file; the
 /// events come from MEDIA_MANAGER_SETUP_STATE (Setup).

@@ -122,9 +122,9 @@ AWAY = STATE.with_name(STATE.stem + '-unreachable')
 DROP = STATE.with_name(STATE.stem + '-drop')
 CALLS = STATE.with_name(STATE.stem + '-calls.txt')
 JOINING = STATE.with_name(STATE.stem + '-joining.json')
-RELEASE = 18     # The helper's (server/helper.py) that it answers as: 14 takes a Hardcover token from the apps, 15
+RELEASE = 19     # The helper's (server/helper.py) that it answers as: 14 takes a Hardcover token from the apps, 15
 # sends sites through the VPN, 17 sets the quality the server downloads at, 18 says what kinds of media it's for
-# (serverInfo's media).
+# (serverInfo's media), 19 sets File Size, HDR and Remux within that quality.
 PREFERENCES = STATE.with_name(STATE.stem + '-preferences.json')
 ALLOW = os.environ.get('MEDIA_MANAGER_STAND_IN_ALLOW', '')
 NAME, OWNER = os.environ.get('MEDIA_MANAGER_STAND_IN_NAME', 'Media Server'), 'person@github'
@@ -242,10 +242,16 @@ def fresh():
             row.update(running=None, health=None, started=None, problem=None, canRestart=False)
     if MODE in ('new', 'first'):
         downloads = []
-    # The quality it downloads at: a new server's are Radarr's and Sonarr's own Any, which no choice is.
-    quality = {'movies': {'choice': 0 if MODE in ('new', 'first') else 2160, 'profile': 'Any' if MODE in ('new', 'first') else 'Movies', 'app': 'Radarr'},
-               'shows': {'choice': 0 if MODE in ('new', 'first') else 1080, 'profile': 'Any' if MODE in ('new', 'first') else 'Shows', 'app': 'Sonarr'}}
+    # The quality it downloads at: a new server's is setup's own, 1080p in a profile named Prism. In trouble, movies have
+    # Radarr's own Any, which no choice is, and Sonarr doesn't answer.
+    if MODE in ('new', 'first'):
+        quality = {kind: {'choice': 1080, 'profile': 'Prism', 'app': app, 'size': 'balanced', 'hdr': 'either', 'remux': False}
+                   for kind, app in (('movies', 'Radarr'), ('shows', 'Sonarr'))}
+    else:
+        quality = {'movies': {'choice': 2160, 'profile': 'Movies', 'app': 'Radarr', 'size': 'balanced', 'hdr': 'dv', 'remux': False},
+                   'shows': {'choice': 1080, 'profile': 'Shows', 'app': 'Sonarr', 'size': 'smaller', 'hdr': 'either', 'remux': False}}
     if MODE == 'trouble':
+        quality['movies'] = {'choice': 0, 'profile': 'Any', 'app': 'Radarr', 'size': 'custom', 'hdr': 'custom', 'remux': True}
         quality['shows'] = {'choice': None, 'problem': 'Sonarr isn’t answering, so the quality can’t be read now.'}
     return {'downloads': downloads, 'started': time.time(), 'removed': [], 'settings': settings, 'vpn': vpn,
             'services': services, 'restarts': {}, 'vpnSites': vpn_sites, 'quality': quality}
@@ -1391,7 +1397,19 @@ def answer(state, action, fields):
         quality = state.setdefault('quality', fresh()['quality'])
         if quality[fields['kind']].get('choice') is None:
             refuse('Sonarr isn’t answering, so nothing was changed.')
+        if fields['choice'] == 720 or quality[fields['kind']]['choice'] == 0:     # Remux stays, but for these.
+            quality[fields['kind']]['remux'] = False
         quality[fields['kind']]['choice'] = fields['choice']
+        return quality
+    elif action == 'setQualityOption':
+        quality = state.setdefault('quality', fresh()['quality'])
+        kind = quality[fields['kind']]
+        if kind.get('choice') is None:
+            refuse('Sonarr isn’t answering, so nothing was changed.')
+        if fields['option'] == 'remux' and kind['choice'] in (0, 720):
+            refuse('A remux comes at 1080p or 4K: choose one of those first.' if kind['choice']
+                   else f'{kind["app"]}’s quality profile “{kind["profile"]}” is set up by hand: choose a quality first.')
+        kind[fields['option']] = fields['value']
         return quality
     elif action == 'vpn':
         change = state['vpn'].get('change')

@@ -203,11 +203,14 @@ SHOTS = {
     'settings-discover-down': ('down', 'Home', 'window:settings settings:discover', 'Both'),
     # After 30 Days picked: it asks first, with how many finished downloads it clears now.
     'settings-clear': ('busy', 'Home', 'window:settings settings:downloads clear:30', 'Both'),
-    # Download Quality, at the top of Downloads: 4K for movies, 1080p for shows; on a new server both Custom (Radarr's
-    # and Sonarr's own "Any"), and with Sonarr not answering, shows unread.
+    # Download Quality, at the top of Downloads, with Movies or TV Shows: movies 4K, Balanced, Prefer Dolby Vision; shows
+    # 1080p, Smaller, Either. On a new server both 1080p, Balanced, Either, without Remux (setup's own), and in trouble
+    # movies Custom (Radarr's own "Any", with remuxes) and shows unread, as Sonarr isn't answering.
     'settings-quality': ('busy', 'Home', 'window:settings settings:downloads', 'Both'),
+    'settings-quality-shows': ('busy', 'Home', 'window:settings settings:downloads kind:shows', 'Both'),
     'settings-quality-new': ('new', 'Home', 'window:settings settings:downloads', 'Both'),
     'settings-quality-trouble': ('trouble', 'Home', 'window:settings settings:downloads', 'Both'),
+    'settings-quality-trouble-shows': ('trouble', 'Home', 'window:settings settings:downloads kind:shows', 'Both'),
     # A movie downloaded and watched, then Remove watched set to Right away: it asks first, with how many go now.
     'settings-remove-watched': ('busy', 'Home', 'window:settings settings:downloads download:movie:19 remove:now', 'Both'),
     'settings-trouble': ('trouble', 'Home', 'window:settings settings:downloads edit:1', 'Both'),

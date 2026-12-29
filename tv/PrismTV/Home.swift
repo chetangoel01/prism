@@ -74,6 +74,8 @@ struct HomeScreen: View {
                 }
                 .padding(.bottom, 80)
             }
+            // A scroll view on the TV is as wide as what it holds: with nothing in it, what says why would have no room.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea(edges: [.top, .horizontal])
             .defaultFocus($isHeroFocused, true, priority: .userInitiated)
             .overlay {

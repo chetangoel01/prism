@@ -1325,7 +1325,8 @@ nonisolated struct ActiveRequest: Identifiable {
             }
         }
         for job in list.looking where job.upgrade != true {
-            let type = job.id.hasPrefix("tv:") ? "tv" : "movie"
+            // A show's row the helper keys by its request ("request:12", for one Sonarr wasn't given) still names its TVDB ID.
+            let type = job.id.hasPrefix("tv:") || job.tvdbId != nil ? "tv" : "movie"
             // Without Sonarr, an episode's job is named "Show S01E02".
             let title = job.tmdbId == nil ? job.title.replacing(/\ S\d+E\d+$/, with: "") : job.title
             if let i = find(type, job.tmdbId, job.tvdbId, title) {

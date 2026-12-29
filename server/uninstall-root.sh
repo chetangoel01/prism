@@ -97,6 +97,16 @@ left() {
   LEFT=1
   tell left "$1"
 }
+# All a program said when it failed, for whoever looks into what was left: here, or in PROGRESS, where Prism skips it.
+detail() {
+  if [ "$PROGRESS" = - ]; then
+    printf '%s\n' "$1" | sed 's/^/    /'
+  else
+    printf '%s\n' "$1" | sed 's/^/detail /' | as_person /bin/sh -c 'cat >> "$1"' sh "$PROGRESS"
+  fi
+}
+# Homebrew's own words for why: its last error, or its last line. It prints errors at once and the rest when it ends.
+why() { printf '%s\n' "$1" | awk 'NF {last = $0} /^Error: / {error = substr($0, 8)} END {print error != "" ? error : last}'; }
 
 birth() { stat -f %B "$1" 2>/dev/null; }
 
@@ -354,11 +364,16 @@ fi
 if [ -x "$BREW" ] && [ -n "$FORMULAE$CASKS" ]; then
   step "Removing what setup installed with Homebrew."
   # A cask with what its app keeps outside ~/media-server, which Homebrew moves to the Trash (--zap), or, where that
-  # can't be done, without.
+  # can't be done, without, past whatever the first try left half done (--force).
   for cask in $CASKS; do
-    if ! said=$(brew_ uninstall --zap --cask "$cask" 2>&1) && [ -d "$CASKROOM/$cask" ] &&
-       ! said=$(brew_ uninstall --cask "$cask" 2>&1); then
-      left "Homebrew couldn’t remove $cask: $(printf '%s\n' "$said" | grep . | tail -n 1)"
+    if ! first=$(brew_ uninstall --zap --cask "$cask" 2>&1) && [ -d "$CASKROOM/$cask" ]; then
+      if said=$(brew_ uninstall --force --cask "$cask" 2>&1); then
+        [ "$PROGRESS" = - ] || detail "$first"
+      else
+        detail "$first"
+        detail "$said"
+        left "Homebrew couldn’t remove $cask: $(why "$said")"
+      fi
     fi
   done
   # shellcheck disable=SC2086     # One word each.
@@ -396,7 +411,8 @@ if [ "$HOMEBREW" = goes ]; then
     grep -qx /opt/homebrew/bin /etc/paths.d/homebrew 2>/dev/null && rm -f /etc/paths.d/homebrew
     pkgutil --forget sh.brew.homebrew >/dev/null 2>&1 || true
     rm -rf /Library/Caches/Homebrew /var/root/Library/Caches/Homebrew /var/root/Library/Logs/Homebrew
-    as_person rm -rf "$HOMEDIR/Library/Caches/Homebrew" "$HOMEDIR/Library/Logs/Homebrew" "$HOMEDIR/.cache/Homebrew"
+    as_person rm -rf "$HOMEDIR/Library/Caches/Homebrew" "$HOMEDIR/Library/Logs/Homebrew" "$HOMEDIR/.cache/Homebrew" \
+      "$HOMEDIR/.homebrew"
   else
     HOMEBREW=stays
     left "Homebrew needs your Mac’s password to remove. Run the uninstall again in Terminal."

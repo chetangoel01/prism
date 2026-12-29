@@ -141,7 +141,8 @@ if [ -n "$media_folder" ]; then
   done
 fi
 
-# Setup's caches outside ~/media-server, made while it ran, before it kept them inside.
+# What setup and the server made outside ~/media-server: setup's caches, made while it ran, before it kept them inside,
+# and Jellyfin's keys.
 caches=''
 if [ -d "$SERVER" ]; then
   since=$(($(birth "$SERVER") - 300))
@@ -154,6 +155,11 @@ if [ -d "$SERVER" ]; then
       caches="$caches $cache"
     fi
   done
+  # The keys Jellyfin signs its sign-ins with, which .NET keeps in the home folder, where setup installed Jellyfin.
+  if plutil -extract installed.jellyfin raw -o - "$STATE/setup.json" >/dev/null 2>&1; then
+    made=$(birth "$HOME/.aspnet/DataProtection-Keys") || made=''
+    if [ -n "$made" ] && [ "$made" -ge "$since" ]; then caches="$caches .aspnet/DataProtection-Keys"; fi
+  fi
 fi
 
 keychain_items() {
@@ -206,7 +212,7 @@ fi
 front_door_key >/dev/null && part "The front door’s key in ~/.ssh/authorized_keys"
 if [ -n "$caches" ]; then
   # shellcheck disable=SC2088     # A tilde to read, not to expand.
-  part "Caches setup made while it built the server: $(for cache in $caches; do printf '~/%s\n' "$cache"; done | commas)"
+  part "What setup and the server made outside ~/media-server: $(for cache in $caches; do printf '~/%s\n' "$cache"; done | commas)"
 fi
 if has power-kept; then
   stay "This Mac staying awake on power, which setup may have set: System Settings › Energy changes it"
@@ -323,10 +329,11 @@ if front_door_key >/dev/null; then
 fi
 
 if [ -n "$caches" ]; then
-  step "Removing the caches setup made."
+  step "Removing what setup and the server made outside ~/media-server."
   for cache in $caches; do
     rm -rf "${HOME:?}/$cache"
   done
+  rmdir "$HOME/.aspnet" 2>/dev/null || true
 fi
 
 if [ -d "$SERVER" ] || [ -d "$LOGS" ]; then

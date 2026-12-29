@@ -188,10 +188,21 @@ current = None     # The VM vm() runs in.
 MADE = set()     # The clones this run made: the only VMs whose security settings it may change.
 
 
-def vm(script, input=None, check=True, timeout=900, name=None):
-    """A shell script run in the VM as its admin user, through tart's guest agent."""
-    done = subprocess.run(['tart', 'exec', '-i', name or current, '/bin/bash', '-lc', script], input=input,
-                          capture_output=True, text=True, timeout=timeout)
+def vm(script, input=None, check=True, timeout=900, name=None, retry=True):
+    """A shell script run in the VM as its admin user, through tart's guest agent. When tart can't reach the agent, the
+    script never ran: it's tried again for two minutes (but a restart, retry=False, which may have), and then it fails
+    whatever check says, since an answer of nothing would pass any check for nothing."""
+    for _ in range(40 if retry else 1):
+        done = subprocess.run(['tart', 'exec', '-i', name or current, '/bin/bash', '-lc', script], input=input,
+                              capture_output=True, text=True, timeout=timeout)
+        if not (done.returncode and 'Failed to connect to the VM' in done.stderr):
+            break
+        if retry:
+            time.sleep(3)
+    else:
+        if not retry:
+            return ''
+        raise SystemExit(f'tart couldn’t reach the VM’s guest agent for two minutes: {done.stderr.strip()[-300:]}')
     if check and done.returncode:
         raise SystemExit(f'In the VM, this failed ({done.returncode}): {script[:120]}\n{done.stderr[-800:]}')
     return done.stdout
@@ -645,7 +656,7 @@ def vpn(config_path):
         # From here to the restart: none of it may be outside the tunnel, and some on it shows the filter catches it.
         capture('qbittorrent')
         tunnel_checks(STATE, INI, lan, private_key(config))
-        vm('sudo shutdown -r now', check=False, timeout=30)
+        vm('sudo shutdown -r now', check=False, timeout=30, retry=False)
         time.sleep(30)
         check('after a restart the tunnel and qBittorrent’s bind come back by themselves', until(tunnel_up, 300))
         check('the VM’s default route is still its own after all of it', default_route() == lan)
@@ -1953,7 +1964,7 @@ def setup(config_path=None):
                 'Label': 'local.media-manager-test.capture', 'RunAtLoad': True,
                 'ProgramArguments': ['/usr/sbin/tcpdump', '-i', 'pktap,all', '-Q', 'proc=qbittorrent-nox', '-U', '-w',
                                      '/var/tmp/boot.pcap']}).decode())
-        vm('sudo shutdown -r now', check=False)
+        vm('sudo shutdown -r now', check=False, retry=False)
         time.sleep(30)
         if not until(lambda: vm('true', timeout=20) == '', 300):
             raise SystemExit('The VM did not come back after its restart.')
@@ -2041,7 +2052,8 @@ def from_the_app(label, config, results_name, root, tvs=False, order=APP_ORDER):
         vm(f"open -n /Applications/Prism.app --env 'MEDIA_MANAGER_STATE={SET_UP}'")
         if until(lambda: events() != [], 60):
             break
-        vm('screencapture -x /tmp/screen.png', check=False)
+        # screencapture, run by the guest agent, can wait on a privacy question for good.
+        vm("perl -e 'alarm 20; exec @ARGV' screencapture -x /tmp/screen.png", check=False)
         vm('pkill -x MediaManager', check=False)
     started = events() != []
     check(f'{label}: Set Up, pressed in the app, starts setup', started)
@@ -2120,7 +2132,9 @@ AC_SLEEP = "pmset -g custom | awk '/^[^ \\t]/ {ac = /^AC Power/} ac && $1 == \"s
 SNAPSHOT = r"""
 sudo find /Applications /Library /opt /usr/local /private/etc /private/var/root /private/var/db/receipts -xdev \
   \( -path /Library/Caches -o -path /Library/Logs/DiagnosticReports -o -path /Library/Updates -o -path /Library/Trial \
-     -o -path '/Library/Application Support/CrashReporter' -o -path /private/var/root/Library/Caches \) -prune \
+     -o -path '/Library/Application Support/CrashReporter' -o -path /Library/Apple/System/Library/CoreServices \
+     -o -path /private/var/root/Library/Caches -o -path /private/var/root/Library/Containers \
+     -o -path '/private/var/root/Library/Group Containers' -o -path '/private/var/root/Library/Daemon Containers' \) -prune \
   -o -print 2>/dev/null | sed 's/^/file /'
 cd "$HOME" && perl -e 'alarm 600; exec @ARGV' find . -xdev \( -path ./Desktop -o -path ./Documents -o -path ./Downloads \
      -o -path ./Movies -o -path ./Music -o -path ./Pictures -o -path ./.Trash -o -path ./Library/Containers \
@@ -2148,7 +2162,7 @@ perl -e 'alarm 120; exec @ARGV' defaults domains | tr ',' '\n' | sed 's/^ */defa
 # Anything of Prism's or its setup's, by name: the app, the server and its services, what setup installs.
 LEFTOVER = re.compile(r'media.?manager|media-server|prism|jellyfin|radarr|sonarr|prowlarr|bazarr|seerr|audiobookshelf'
                       r'|qbittorrent|wireguard|homebrew|commandlinetools|cltools|node-gyp|/\.npm\b|pnpm|caches/pip\b'
-                      r'|nextjs|tailscale|xcode-select /library/developer', re.I)
+                      r'|nextjs|tailscale|xcode-select /library/developer|/\.aspnet\b', re.I)
 
 
 def snapshot(label):
@@ -2203,6 +2217,11 @@ def uninstall_checks(label, before, media):
     check(f'{label}: nothing Prism or its setup added is left', not found)
     for line in found[:20]:
         print(f'      {line}')
+    if found:     # Why, where macOS's privacy settings or Homebrew kept it: what each said.
+        (ROOT / 'results' / f'uninstall-{name}-why.txt').write_text(vm(
+            "log show --last 60m --style compact --predicate 'subsystem == \"com.apple.TCC\"' 2>/dev/null"
+            " | grep -i -e AppBundles -e jellyfin -e homebrew | tail -n 80; echo; ls -la /opt/homebrew/Caskroom/*/* 2>&1;"
+            ' ls -la ~/Library/Logs/Homebrew 2>&1', check=False, timeout=300))
     # What was there before and must still be: the packages, the Keychain's items but macOS's own, which it renews,
     # the keychains searched, the power settings, the tools' path, and the files in the places setup installs to.
     lost = [line for line in gone if line.split(' ', 1)[0] in ('package', 'keychains', 'power', 'xcode-select')
@@ -2391,7 +2410,7 @@ def fresh(config_path=None):
               and 'Installing binaries' not in books)
         address = subprocess.run(['tart', 'ip', name], capture_output=True, text=True).stdout.strip()
         tv_checks(label, address)
-        vm('sudo shutdown -r now', check=False, timeout=30)
+        vm('sudo shutdown -r now', check=False, timeout=30, retry=False)
         time.sleep(30)
         if not until(lambda: vm('true', timeout=20) == '', 300):
             raise SystemExit('The VM did not come back after its restart.')
@@ -2408,14 +2427,20 @@ def fresh(config_path=None):
         # which no_password_dialog() lets through.
         vm('pkill -x MediaManager; sleep 2', check=False)
         vm("open -n /Applications/Prism.app --env 'MEDIA_MANAGER_STATE=window:settings uninstall:yes'")
-        gone = until(lambda: vm('ls -d /Applications/Prism.app ~/media-server 2>/dev/null; pgrep -x MediaManager; true',
-                                check=False).strip() == '', 1800)
+        # Its progress file, as the app and the uninstall write it, kept as it last was: it goes with Prism's folder.
+        progress = ['']
+
+        def uninstalled():
+            read = vm('cat "$(getconf DARWIN_USER_TEMP_DIR)"prism-uninstall-*/progress 2>/dev/null', check=False)
+            progress[0] = read or progress[0]
+            return vm('ls -d /Applications/Prism.app ~/media-server 2>/dev/null; pgrep -x MediaManager; true',
+                      check=False).strip() == ''
+        gone = until(uninstalled, 1800)
+        (ROOT / 'results/uninstall-from-the-app-progress.txt').write_text(progress[0])
         check(f'{label}: Uninstall Prism…, in Prism’s settings, runs to the end and Prism quits', gone)
-        if not gone:     # Its steps, as the app wrote them: the folder goes only at the end.
-            (ROOT / 'results/uninstall-from-the-app-progress.txt').write_text(vm(
-                'for f in "$(getconf DARWIN_USER_TEMP_DIR)"prism-uninstall-*/progress /tmp/prism-uninstall.*/*; do '
-                'echo "== $f"; cat "$f"; done 2>&1; pgrep -lf uninstall', check=False))
         uninstall_checks(f'{label}, uninstalled from the app', before, media=True)
+        # What it left, in an alert, closed as a person reads it and clicks OK.
+        vm('pkill -x osascript', check=False)
 
         # Prism and its server again, from nothing: its password step asks for the same as the first time, as the
         # uninstall put each back.
@@ -2497,7 +2522,7 @@ def ubuntu(name):
 
 def restart():
     """The VM restarted, its disk written first, and answering again."""
-    vm('sync && (sleep 1; sudo shutdown -r now) >/dev/null 2>&1 &', check=False, timeout=30)
+    vm('sync && (sleep 1; sudo shutdown -r now) >/dev/null 2>&1 &', check=False, timeout=30, retry=False)
     time.sleep(20)
     if not until(lambda: vm('systemctl is-system-running --wait >/dev/null; true', timeout=120) == '', 600):
         raise SystemExit(f'{current} did not come back within 10 minutes of a restart.')

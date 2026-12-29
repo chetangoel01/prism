@@ -658,7 +658,9 @@ On a server set up before that file, the uninstall finds the rest by when each w
 was made and before the file was, Homebrew and the command line tools by their package receipts and a formula by its
 `INSTALL_RECEIPT.json`, when it's one setup installs or came with one; and Jellyfin by `setup.json`, as setup never
 takes over a Jellyfin it didn't install. The caches its builds left in your home folder before they kept them in
-`~/media-server/apps` go the same way. `server/uninstall-root.sh` holds these rules and does the part that needs root;
+`~/media-server/apps` go the same way, and so do the keys Jellyfin's .NET keeps in `~/.aspnet/DataProtection-Keys`.
+When something can't go, the uninstall says what and why; Prism also writes what the program it ran said, as `detail`
+lines in its progress file. `server/uninstall-root.sh` holds these rules and does the part that needs root;
 Prism runs it as it runs setup's (see [How Prism's setup window runs setup](#how-prisms-setup-window-runs-setup)),
 checked against `UninstallRootSHA256` in its `Info.plist`, then starts `uninstall.sh` from a copy of its own and quits
 when only Prism's own files are left, which `uninstall.sh` removes once it has. The uninstall is for a Mac: a server on

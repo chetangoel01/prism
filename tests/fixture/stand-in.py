@@ -70,7 +70,10 @@ says it. As the helper, only the requests still waiting count toward the five th
 MEDIA_MANAGER_STAND_IN_PARTS lists the optional parts it has, as the helper's `parts`, comma-separated (empty for none;
 all but koreaderSync by default, and "+koreaderSync" is those and it). As the helper, it refuses a missing part's
 actions, naming it, leaves that part's services out, lists no downloads without the VPN, and offers only the original
-without smaller copies.
+without smaller copies. MEDIA_MANAGER_STAND_IN_MEDIA lists the kinds of media it is for, as serverInfo's `media`,
+comma-separated: movies, shows and books by default, books only with the books part. As the helper, a server for
+neither movies nor shows refuses their calls, and one for one of them leaves the other's titles out of the lists and
+its library; one not for books has no book parts.
 KOReader sync (bookSyncState) is "reader" on sync.example.com, checked two minutes ago, with a place for the first
 three library ebooks: A Study in Scarlet's from the Kindle two hours ago, The Sign of Four's from SoundLeaf, and The War
 of the Worlds' from the asking device. Each place (bookSyncPlace) is at the start of chapter 2's third paragraph, and a matched book's
@@ -115,7 +118,8 @@ AWAY = STATE.with_name(STATE.stem + '-unreachable')
 DROP = STATE.with_name(STATE.stem + '-drop')
 CALLS = STATE.with_name(STATE.stem + '-calls.txt')
 JOINING = STATE.with_name(STATE.stem + '-joining.json')
-RELEASE = 14     # The helper's (server/helper.py) that it answers as: 14 takes a Hardcover token from the apps.
+RELEASE = 16     # The helper's (server/helper.py) that it answers as: 14 takes a Hardcover token from the apps, 16
+# says what kinds of media it's for (serverInfo's media).
 PREFERENCES = STATE.with_name(STATE.stem + '-preferences.json')
 ALLOW = os.environ.get('MEDIA_MANAGER_STAND_IN_ALLOW', '')
 NAME, OWNER = os.environ.get('MEDIA_MANAGER_STAND_IN_NAME', 'Media Server'), 'person@github'
@@ -126,6 +130,15 @@ if os.environ.get('MEDIA_MANAGER_STAND_IN_PARTS', '+').startswith('+'):
 HARDCOVER_ADDED = STATE.with_name(STATE.stem + '-hardcover')
 if HARDCOVER_ADDED.exists() and 'books' in PARTS and 'hardcover' not in PARTS:
     PARTS.append('hardcover')
+MEDIA = [kind for kind in os.environ.get('MEDIA_MANAGER_STAND_IN_MEDIA', 'movies,shows,books').split(',')
+         if kind in ('movies', 'shows') or kind == 'books' and 'books' in PARTS]
+if 'books' not in MEDIA:     # As the helper: a server not for books has none of their parts.
+    PARTS = [p for p in PARTS if p not in ('books', 'bookDownloads', 'readAlong', 'hardcover', 'koreaderSync')]
+PARTS = [*(kind for kind in ('movies', 'shows') if kind in MEDIA), *PARTS]
+VIDEO_PART = ('movies', 'shows')     # Either, as the helper's.
+VIDEO_CALLS = ('search', 'title', 'request', 'requests', 'copies', 'allowOnce', 'takeCopy', 'person', 'genres',
+               'discover', 'browse', 'explore', 'about', 'chart', 'abouts', 'episodes', 'episode', 'markWatched',
+               'leaveWatching', 'movieLogo', 'episodeStill', 'videoPicture', 'searchAgain')
 # As the helper's: which part each action needs, and what the refusal calls it.
 NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'downloadInfo', 'limitDownload', 'files',
                           'chooseFiles', 'bookCover', 'settings', 'setLimits', 'setActive', 'setFinish', 'setClearFinished',
@@ -137,13 +150,14 @@ NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'do
          'bookChart': 'hardcover', 'bookGenre': 'hardcover', 'bookDetails': 'hardcover', 'bookDetailsAhead': 'hardcover',
          'bookFind': 'bookDownloads',
          'bookGet': 'bookDownloads', 'bookRetry': 'bookDownloads', 'bookRemove': 'bookDownloads', 'bookSyncPlace': 'koreaderSync', 'setBookSyncPlace': 'koreaderSync',
-         'bookSyncState': 'koreaderSync', 'setHardcover': 'books'}
+         'bookSyncState': 'koreaderSync', 'setHardcover': 'books', **dict.fromkeys(VIDEO_CALLS, VIDEO_PART)}
 SERVICE_PARTS = {'audiobookshelf': 'books', 'shelfmark': 'bookDownloads', 'gluetun': 'vpn', 'qbittorrent': 'vpn',
                  'port-sync': 'vpn', 'selector': 'selector'}
 WIREGUARD = os.environ.get('MEDIA_MANAGER_STAND_IN_VPN') == 'wireguard'
 SLOW = float(os.environ.get('MEDIA_MANAGER_STAND_IN_SLOW') or 0)
 PLAY_SLOW = float(os.environ.get('MEDIA_MANAGER_STAND_IN_PLAY_SLOW') or 0)
-PART_NAMES = {'books': 'Audiobookshelf', 'bookDownloads': 'Shelfmark', 'vpn': 'a VPN', 'readAlong': 'the read-along aligner',
+PART_NAMES = {VIDEO_PART: 'movies or TV shows',
+              'books': 'Audiobookshelf', 'bookDownloads': 'Shelfmark', 'vpn': 'a VPN', 'readAlong': 'the read-along aligner',
               'smallerCopies': 'Jellyfin’s ffmpeg', 'selector': 'a media selector', 'hardcover': 'a Hardcover token',
               'koreaderSync': 'a KOReader sync login'}
 
@@ -318,7 +332,7 @@ def joined(way, argument):
     if way == '--hello':     # The library's newest posters and backdrops, as TMDB paths.
         library = captured('library')
         titles = sorted(library['movies'] + library['shows'], key=lambda t: -(t.get('added') or 0))
-        return {'name': NAME, 'owner': OWNER, 'version': 1, 'parts': PARTS, 'kinds': ['iphone', 'ipad', 'mac', 'appletv', 'googletv', 'lgtv'],
+        return {'name': NAME, 'owner': OWNER, 'version': 1, 'parts': PARTS, 'media': MEDIA, 'kinds': ['iphone', 'ipad', 'mac', 'appletv', 'googletv', 'lgtv'],
                 'posters': [t['picture'][5:] for t in titles if (t.get('picture') or '').startswith('tmdb:')][:24],
                 'backdrops': [t['backdrop'][5:] for t in titles if (t.get('backdrop') or '').startswith('tmdb:')][:12]}
     if way == '--join-cancel':
@@ -389,7 +403,7 @@ def joining_action(action, fields):
             return server_devices(kept)
         if action in ('rename', 'serverInfo'):
             return {'name': fields.get('name', NAME), 'owner': OWNER, 'address': '127.0.0.1', 'version': 1, 'release': RELEASE,
-                    'parts': PARTS}
+                    'parts': PARTS, 'media': MEDIA}
         return {'joining': asking(kept)}
 
 
@@ -1211,6 +1225,31 @@ def copies(state, fields):
             'selector': True, 'canAllow': True, 'canChoose': True, 'note': ''}
 
 
+def lacks(part):
+    """Whether the stand-in lacks this part, as the helper's lacking(): a tuple of parts needs any one of them."""
+    return bool(part) and not (set(part) & set(PARTS) if isinstance(part, tuple) else part in PARTS)
+
+
+def offered_only(value):
+    """As the helper's: each movie or show in value's lists left out where the stand-in isn't for its kind."""
+    kinds = {'movie': 'movies', 'tv': 'shows'}
+    if isinstance(value, list):
+        return [offered_only(v) for v in value
+                if not (isinstance(v, dict) and v.get('type') in kinds and kinds[v['type']] not in MEDIA)]
+    if isinstance(value, dict):
+        return {key: offered_only(v) for key, v in value.items()}
+    return value
+
+
+def offered(action, data):
+    """A reply as the helper gives it for the kinds the stand-in is for: the library without the others' titles, and
+    a call for movies and shows without the other's titles in its lists."""
+    if action == 'library' and isinstance(data, dict):
+        data = {**data, **({} if 'movies' in MEDIA else {'movies': []}), **({} if 'shows' in MEDIA else {'shows': []}),
+                **({} if {'movies', 'shows'} & set(MEDIA) else {'videos': []})}
+    return offered_only(data) if action in VIDEO_CALLS and not {'movies', 'shows'} <= set(MEDIA) else data
+
+
 def answer(state, action, fields):
     chosen = [d for d in state['downloads'] if d['hash'] in fields.get('hashes', [fields.get('hash')])]
     if MODE == 'down':     # As the helper answers with Docker stopped: each container's calls fail.
@@ -1757,11 +1796,11 @@ def screen(state, names):
 
     def one(call):
         action, fields = call
-        part = NEEDS.get(action)
-        if part and part not in PARTS:
+        if lacks(NEEDS.get(action)):
             return None
         try:
-            data = joining_action(action, dict(fields)) if action == 'serverInfo' else answer(state, action, dict(fields))
+            data = (joining_action(action, dict(fields)) if action == 'serverInfo'
+                    else offered(action, answer(state, action, dict(fields))))
         except SystemExit:     # Refused: the screen's own call asks, and says so.
             return None
         return {'action': action, 'fields': fields, 'data': data}
@@ -1823,7 +1862,7 @@ def main():
     part = NEEDS.get(action) or ('books' if fields.get('what') == 'book' else
                                  'smallerCopies' if action == 'download' and fields.get('height') else
                                  SERVICE_PARTS.get(fields.get('service')) if action == 'restart' else None)
-    if part and part not in PARTS:
+    if lacks(part):
         refuse(f'{NAME} doesn’t have {PART_NAMES[part]}.')
     state = load()
     if fields['action'] in ('save', 'download'):
@@ -1841,7 +1880,7 @@ def main():
         return print(json.dumps({'ok': True, 'data': joining_action('serverInfo', {})}))
     if fields['action'] == 'screen':
         return print(json.dumps({'ok': True, 'data': screen(state, fields['names'])}))
-    data = answer(state, fields.pop('action'), fields)
+    data = offered(action, answer(state, fields.pop('action'), fields))
     STATE.write_text(json.dumps(state))
     print(json.dumps({'ok': True, 'data': data}))
 

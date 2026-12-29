@@ -43,12 +43,12 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 14     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 16     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
 # Every server has these. The rest are optional parts: a server without audiobookshelf has no books, and so on.
-REQUIRED = ('media', 'services', 'jellyfin', 'radarr', 'sonarr', 'prowlarr', 'seerr')
+REQUIRED = ('media', 'services', 'prowlarr')     # Every server's: the rest are there for the kinds of media it's for.
 
 
 def read_settings():
@@ -65,9 +65,25 @@ def read_settings():
 
 
 SETTINGS = read_settings()
+# The kinds of media this server is for, as setup was last told (settings' kinds), each only while the service it can't
+# be without is set up: Radarr for movies, Sonarr for shows, Audiobookshelf for books. A server set up before setup
+# asked names none, and is for each kind whose service it has. A kind setup was told to leave out
+# keeps its services' settings, as setup keeps them for when it's chosen again, and is left out here all the same.
+MEDIA_KINDS = {'movies': 'radarr', 'shows': 'sonarr', 'books': 'audiobookshelf'}
+OFFERED = tuple(kind for kind, service in MEDIA_KINDS.items() if service in SETTINGS
+                and (not isinstance(SETTINGS.get('kinds'), list) or kind in SETTINGS['kinds']))
+VIDEO = 'movies' in OFFERED or 'shows' in OFFERED     # Jellyfin, Seerr and Bazarr are for these.
+MANAGED = tuple(MEDIA_KINDS[kind] for kind in ('movies', 'shows') if kind in OFFERED)     # Radarr, Sonarr or both.
+TYPE_KINDS = {'movie': 'movies', 'tv': 'shows'}     # Seerr's and TMDB's names for them.
+# The services a kind brings, by the kinds that need them. One of a kind the server isn't for is left out, as setup
+# stopped it.
+SERVICE_KINDS = {'jellyfin': ('movies', 'shows'), 'radarr': ('movies',), 'sonarr': ('shows',),
+                 'seerr': ('movies', 'shows'), 'bazarr': ('movies', 'shows'), 'audiobookshelf': ('books',),
+                 'shelfmark': ('books',)}
 # Each service by the id the apps know, in the order Server Details lists them: "docker:<container>" or
 # "launchd:<label>".
-SERVICES = SETTINGS['services']
+SERVICES = {name: how for name, how in SETTINGS['services'].items()
+            if name not in SERVICE_KINDS or set(SERVICE_KINDS[name]) & set(OFFERED)}
 DOCKER_INSTALL = SETTINGS.get('docker')     # Only a Docker install has these.
 STACK = Path(DOCKER_INSTALL['stack']) if DOCKER_INSTALL else None     # The compose files' folder, where `docker compose` runs.
 COMPOSE = [DOCKER_INSTALL['cli'], 'compose', *DOCKER_INSTALL['compose']] if DOCKER_INSTALL else []
@@ -78,8 +94,8 @@ MAX_RATE = 1_000_000_000
 DATA = Path(SETTINGS['media'])     # /data in the containers
 # The book library. Audiobookshelf names its files /data/media/books/... in Docker, and as they are on a Mac.
 BOOK_LIBRARY = DATA / ('media/books' if DOCKER_INSTALL else 'books')
-AUDIOBOOKSHELF = (SETTINGS.get('audiobookshelf') or {}).get('url')
-BAZARR = SETTINGS.get('bazarr')     # Its address and key, where setup installed it.
+AUDIOBOOKSHELF = (SETTINGS.get('audiobookshelf') or {}).get('url') if 'books' in OFFERED else None
+BAZARR = SETTINGS.get('bazarr') if VIDEO else None     # Its address and key, where setup installed it.
 SELECTOR = SETTINGS.get('selector')     # A media selector's status file and LaunchAgent, where the server has one.
 
 
@@ -91,7 +107,7 @@ class Refused(Exception):
 # own copy; tests/server_checks.py compares the two where it is installed)
 
 DOCKER = [DOCKER_INSTALL['cli']] if DOCKER_INSTALL else []
-APPS = {'radarr': 'Movies', 'sonarr': 'TV'}
+APPS = {app: name for app, name in (('radarr', 'Movies'), ('sonarr', 'TV')) if app in MANAGED}
 BOOKS = {'books': 'book', 'audiobooks': 'headphones'}  # category -> icon
 HASH = re.compile(r'(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\Z')
 TORRENT_FIELDS = ('name', 'state', 'progress', 'dlspeed', 'upspeed', 'eta',
@@ -845,7 +861,7 @@ def listed_files(one):
              'wanted': f['priority'] > 0} for f in qbit('torrents/files?hash=' + one) or []]
 
 
-MANAGERS = {'radarr': 'Radarr', 'sonarr': 'Sonarr'}
+MANAGERS = {app: name for app, name in (('radarr', 'Radarr'), ('sonarr', 'Sonarr')) if app in MANAGED}
 
 
 def queue_record(one):
@@ -945,6 +961,8 @@ def pictures():
     """Each download's picture, by hash. Radarr and Sonarr record which title each download was for."""
     torrents, found = {t['hash']: t for t in torrent_list()}, {}
     for app, items, field in (('radarr', 'movie', 'movieId'), ('sonarr', 'series', 'seriesId')):
+        if app not in MANAGED:
+            continue
         try:
             posters = {item['id']: poster(item) for item in arr(app, items)}
             records = arr(app, 'queue?page=1&pageSize=500')['records'] + arr(app, 'history?page=1&pageSize=5000')['records']
@@ -1881,7 +1899,7 @@ def check_site(address, indexer):
 def services():
     """One failed read leaves only its own part unknown."""
     # Jellyfin is a Mac app, checked on its own, unless it's one of the Docker install's containers, as on Linux.
-    app = 'jellyfin' not in SERVICES
+    app = VIDEO and 'jellyfin' not in SERVICES
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         jobs = [pool.submit(f, *a) for f, a in ((states, (list(SERVICES),)), (jellyfin_service if app else lambda: None, ()),
                                                 (selector if SELECTOR else lambda: None, ()), (indexers, ()), (missing, ()))]
@@ -1950,9 +1968,10 @@ def media(wait=MEDIA_WAIT, only=None):
             return json.load(response)
     probes = {'helper': lambda: os.listdir(DATA),
               # Jellyfin sees it as the containers do where it's one of them, as on Linux, and as it is on a Mac.
-              'jellyfin': lambda: jellyfin('/Environment/DirectoryContents?includeDirectories=true&includeFiles=true&path='
-                                           + (inside if 'jellyfin' in SERVICES else urllib.parse.quote(str(DATA))),
-                                           token=jellyfin_key(), timeout=wait),
+              **({'jellyfin': lambda: jellyfin('/Environment/DirectoryContents?includeDirectories=true'
+                                               '&includeFiles=true&path='
+                                               + (inside if 'jellyfin' in SERVICES else urllib.parse.quote(str(DATA))),
+                                               token=jellyfin_key(), timeout=wait)} if VIDEO else {}),
               # The slash at the end makes them list the folder, not its parent.
               **{app: lambda app=app: arr(app, f'filesystem?includeFiles=true&path={inside}%2F', wait)['directories']
                  for app in APPS},
@@ -2178,9 +2197,12 @@ def library():
                 show['backdrop'] = backdrops.get(show['tmdbId']) or show['backdrop']
         return found
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        # Jellyfin briefly: one that hangs mustn't hold up the library.
-        jobs = {'radarr': pool.submit(movies), 'sonarr': pool.submit(shows), 'jellyfin': pool.submit(jellyfin_movies, 4),
-                'videos': pool.submit(jellyfin_videos, 4)}
+        # Jellyfin briefly: one that hangs mustn't hold up the library. A kind the server isn't for is empty.
+        nothing = lambda empty: pool.submit(lambda: empty)
+        jobs = {'radarr': pool.submit(movies) if 'movies' in OFFERED else nothing([]),
+                'sonarr': pool.submit(shows) if 'shows' in OFFERED else nothing([]),
+                'jellyfin': pool.submit(jellyfin_movies, 4) if VIDEO else nothing({}),
+                'videos': pool.submit(jellyfin_videos, 4) if VIDEO else nothing([])}
         found, errors = {}, []
         for service, job in jobs.items():
             try:
@@ -2230,11 +2252,15 @@ LOOK_ANSWER = 3     # Seconds it gets to answer: a read of the library waits for
 def tell_jellyfin():
     """For --warm: Jellyfin hears of a finished download within a minute while the apps are in use, or else within ten.
     Opening a screen with the library tells it at once."""
+    if not VIDEO:
+        return
     files = {}
-    with contextlib.suppress(Exception):
-        files['movies'] = movie_files(owned_movies())
-    with contextlib.suppress(Exception):
-        files['tvshows'] = show_files(owned_shows())
+    if 'movies' in OFFERED:
+        with contextlib.suppress(Exception):
+            files['movies'] = movie_files(owned_movies())
+    if 'shows' in OFFERED:
+        with contextlib.suppress(Exception):
+            files['tvshows'] = show_files(owned_shows())
     have_jellyfin_look(files, False)
 
 
@@ -2311,7 +2337,7 @@ def take_on():
     downloaded in its place. Removed from Radarr or Sonarr after that, with its files left on the drive, it stays out."""
     until = time.time() + TAKE_ON
     for app in HOLDS:
-        if time.time() < until:
+        if time.time() < until and app in MANAGED:
             with contextlib.suppress(Exception):     # The next run tries again.
                 take_on_for(app, until)
 
@@ -2535,7 +2561,7 @@ def came(app, title, taken):
 # it is given. The server's Jellyfin key stays here. Each Mac signs in to Jellyfin as its own device, and only
 # that sign-in reaches it, inside the stream address. Audiobookshelf's stream addresses need no sign-in.
 
-JELLYFIN = SETTINGS['jellyfin']['url']
+JELLYFIN = (SETTINGS.get('jellyfin') or {}).get('url') if VIDEO else None     # Only for movies and shows.
 JELLYFIN_DEVICES = STATE / 'jellyfin-devices.json'     # Each Mac's own Jellyfin sign-in, by device ID.
 JELLYFIN_MOVIE_IDS = STATE / 'jellyfin-movie-ids.json'     # Jellyfin's ID for each movie, by TMDB number (video).
 PLAY_TIMES = STATE / 'play-times.log'     # How long each play's steps took (play_video), the last few hundred.
@@ -2610,7 +2636,8 @@ def own_profile(plays):
                 *VIDEO_PROFILE['CodecProfiles'][1:]]}     # H.264 as for a stream: SDR.
 
 
-FFMPEG = SETTINGS['jellyfin'].get('ffmpeg')     # Jellyfin's own, with VideoToolbox, for smaller copies.
+# Jellyfin's own, with VideoToolbox, for smaller copies.
+FFMPEG = (SETTINGS.get('jellyfin') or {}).get('ffmpeg') if VIDEO else None
 # The smaller copies the server makes, by height: each picture fits within this width and height.
 SIZES = {1440: (2560, 1440), 1080: (1920, 1080), 720: (1280, 720)}
 RANGE_NAMES = {'DOVI': 'Dolby Vision', 'DOVIWithHDR10': 'Dolby Vision', 'DOVIWithHDR10Plus': 'Dolby Vision', 'DOVIWithHLG': 'Dolby Vision',
@@ -5047,7 +5074,7 @@ def played(what, id, session, source, position, listened, paused, done, device):
 
 # Movie and TV requests, using Media Search's own helper for searching and requesting
 
-SEERR = SETTINGS['seerr']['url'] + '/api/v1'
+SEERR = str((SETTINGS.get('seerr') or {}).get('url')) + '/api/v1'     # Only for movies and shows.
 SEERR_TIMEOUT = 20  # A request can perform one fresh GET followed by one POST.
 
 
@@ -5303,8 +5330,8 @@ def seerr_requests(api):
 
 def requests():
     app = seerr()
-    try:
-        found = seerr_requests(app.api)
+    try:     # Those of the kinds the server is for: what Radarr or Sonarr did with each is read below.
+        found = [r for r in seerr_requests(app.api) if TYPE_KINDS.get(r.get('type')) in OFFERED]
         key = lambda item: f"{item.get('type')}:{(item.get('media') or {}).get('tmdbId')}"
         names = title_names(app, {key(i) for i in found if i.get('type') in ('movie', 'tv')
                                   and media_id((i.get('media') or {}).get('tmdbId'))})
@@ -5416,7 +5443,7 @@ class Manager:
     """What Radarr or Sonarr can do for any title, read once for a reply and only when a title asks: whether it has a
     download client, which search sites it has and when the first of those failing is back, and what its queue holds."""
     def __init__(self, app):
-        self.app, self.name, self.read = app, MANAGERS[app], None
+        self.app, self.name, self.read = app, MANAGERS.get(app) or app.capitalize(), None
 
     def facts(self):
         if self.read is None:
@@ -9791,17 +9818,21 @@ def remove_device(id):
 def server_parts():
     """The optional parts this server has, so the apps show only what works here. A server without `parts` in its
     replies is older, and has them all."""
-    has = {'books': 'audiobookshelf' in SETTINGS, 'bookDownloads': 'shelfmark' in SETTINGS, 'vpn': bool(VPN),
-           'selector': bool(SELECTOR), 'readAlong': 'aligner' in SETTINGS and 'audiobookshelf' in SETTINGS,
-           'smallerCopies': bool(FFMPEG), 'hardcover': bool(HARDCOVER.get('token')),
-           'koreaderSync': 'audiobookshelf' in SETTINGS and all(KOREADER.get(k) for k in ('url', 'user', 'key'))}
+    books = 'books' in OFFERED
+    has = {'movies': 'movies' in OFFERED, 'shows': 'shows' in OFFERED, 'books': books,
+           'bookDownloads': books and 'shelfmark' in SETTINGS, 'vpn': bool(VPN), 'selector': bool(SELECTOR),
+           'readAlong': books and 'aligner' in SETTINGS, 'smallerCopies': bool(FFMPEG),
+           'hardcover': books and bool(HARDCOVER.get('token')),
+           'koreaderSync': books and all(KOREADER.get(k) for k in ('url', 'user', 'key'))}
     return [part for part, here in has.items() if here]
 
 
 def server_info():
     door = front_door()
+    # media: the kinds of media the server is for, which the apps show; an older server sends none, and is for movies
+    # and shows, and books when it has them (its parts say).
     return {'name': server_name(), 'owner': str(door.get('login') or ''), 'address': str(door.get('streamHost') or ''),
-            'version': VERSION, 'release': RELEASE, 'parts': server_parts()}
+            'version': VERSION, 'release': RELEASE, 'parts': server_parts(), 'media': list(OFFERED)}
 
 
 def rename(name):
@@ -9816,8 +9847,11 @@ def library_pictures():
     Sonarr's own posters come from TVDB, which the walls don't load."""
     titles, taken = [], taken_titles()
     with contextlib.suppress(Exception):
-        titles += [(came('radarr', m, taken) or 0, poster(m), poster(m, 'fanart')) for m in arr('radarr', 'movie') if m.get('hasFile')]
+        titles += [(came('radarr', m, taken) or 0, poster(m), poster(m, 'fanart')) for m in arr('radarr', 'movie')
+                   if m.get('hasFile') and 'movies' in OFFERED]
     with contextlib.suppress(Exception):
+        if 'shows' not in OFFERED:
+            raise LookupError
         try:
             backdrops = json.loads(SHOW_BACKDROPS.read_text())
         except (OSError, ValueError):
@@ -9846,6 +9880,7 @@ def hello():
                 save_private(HELLO, kept)
     info = server_info()
     return {'name': info['name'], 'owner': info['owner'], 'version': VERSION, 'parts': info['parts'],
+            'media': info['media'],
             'kinds': list(KINDS), 'posters': kept.get('posters') or [], 'backdrops': kept.get('backdrops') or []}
 
 
@@ -10172,9 +10207,8 @@ def piece(action, fields, only_kept=False):
     """One answer for `screen`, as {action, fields, data}, checked as the call itself would be; None when it is
     refused, fails, or (only_kept) isn't ready: the screen's own call then asks, and says what is wrong."""
     run, checks = ACTIONS[action]
-    part = NEEDS.get(action)
     if fields.keys() != checks.keys() or not all(check(fields[name]) for name, check in checks.items()) \
-            or (part and part not in server_parts()):
+            or lacking(action, fields):
         return None
     try:
         if action in KEPT:
@@ -10183,7 +10217,7 @@ def piece(action, fields, only_kept=False):
             data = run(**fields) or {}
     except Exception:
         return None
-    return None if data is None else {'action': action, 'fields': fields, 'data': data}
+    return None if data is None else {'action': action, 'fields': fields, 'data': as_offered(action, data)}
 
 
 def screen(names, fresh):
@@ -10281,8 +10315,9 @@ def warm(quick):
             jobs = [pool.submit(call, 'pictures'), pool.submit(tell_jellyfin)]
             if 'books' in server_parts():
                 jobs.append(pool.submit(book_library))
-            if not quick:
+            if not quick and VIDEO:
                 jobs += [pool.submit(call, 'browse'), pool.submit(call, 'genres'), pool.submit(call, 'requests'), pool.submit(take_on)]
+            if not quick:
                 # Books' Discover, which also starts the Hardcover matches and the Goodreads sweep when any is due: so
                 # Goodreads is read ahead, a minute apart, before any page is opened.
                 jobs.append(pool.submit(call, 'bookBrowse'))
@@ -10292,8 +10327,10 @@ def warm(quick):
         if quick:
             return
         REFRESHING = False     # From here, only what is a day old is read again.
+        if not VIDEO:
+            return
         rows, _ = kept_copy(copy_path('browse', {}), DAY)
-        rows, owned = rows or {}, piece('library', {})
+        rows, owned = offered_only(rows or {}), piece('library', {})
         owned = (owned or {}).get('data') or {}
 
         def read_title(found):     # What its sheet opens with: whether it can be asked for, and its seasons.
@@ -10482,6 +10519,12 @@ ACTIONS = {
 
 # The actions an optional part brings (server_parts). A server without that part refuses them.
 # qBittorrent runs only behind the VPN, so its actions need the VPN too.
+VIDEO_PART = ('movies', 'shows')     # Either: what a call for movies and shows alike needs.
+# The calls for movies and shows alone. Their replies leave out, in their lists, the titles of a kind the server isn't
+# for (as_offered()), as Discover on a server for movies alone shows no shows.
+VIDEO_CALLS = ('search', 'title', 'request', 'requests', 'copies', 'allowOnce', 'takeCopy', 'person', 'genres',
+               'discover', 'browse', 'explore', 'about', 'chart', 'abouts', 'episodes', 'episode', 'markWatched',
+               'leaveWatching', 'movieLogo', 'episodeStill', 'videoPicture', 'searchAgain')
 NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'downloadInfo', 'limitDownload', 'files',
                           'chooseFiles', 'bookCover', 'settings', 'setLimits', 'setActive', 'setFinish', 'setClearFinished',
                           'vpn', 'setCountry', 'reconnect'), 'vpn'),
@@ -10490,9 +10533,10 @@ NEEDS = {**dict.fromkeys(('pause', 'resume', 'remove', 'move', 'reannounce', 'do
          'bookPlace': 'books', 'bookAbout': 'books', 'ebook': 'books', 'readAlong': 'readAlong', 'bookReviews': 'hardcover', 'goodreadsReviews': 'hardcover',
          'bookChart': 'hardcover', 'bookGenre': 'hardcover', 'bookDetails': 'hardcover', 'bookDetailsAhead': 'hardcover', 'bookFind': 'bookDownloads',
          'bookGet': 'bookDownloads', 'bookRetry': 'bookDownloads', 'bookRemove': 'bookDownloads', 'bookSyncPlace': 'koreaderSync', 'setBookSyncPlace': 'koreaderSync',
-         'bookSyncState': 'koreaderSync'}
+         'bookSyncState': 'koreaderSync', **dict.fromkeys(VIDEO_CALLS, VIDEO_PART)}
 SERVICE_PARTS = {'audiobookshelf': 'books', 'shelfmark': 'bookDownloads'}     # The services that are parts.
-PART_NAMES = {'books': 'Audiobookshelf', 'bookDownloads': 'Shelfmark', 'vpn': 'a VPN', 'readAlong': 'the read-along aligner',
+PART_NAMES = {VIDEO_PART: 'movies or TV shows',
+              'books': 'Audiobookshelf', 'bookDownloads': 'Shelfmark', 'vpn': 'a VPN', 'readAlong': 'the read-along aligner',
               'smallerCopies': 'Jellyfin’s ffmpeg', 'hardcover': 'a Hardcover token',
               'koreaderSync': 'a KOReader sync login'}
 
@@ -10508,16 +10552,39 @@ def answer(raw):
     run, fields = ACTIONS[action]
     if message.keys() != fields.keys() or not all(check(message[name]) for name, check in fields.items()):
         raise Refused('The request has a value that is not allowed. Nothing was changed.')
-    part = NEEDS.get(action) or ('books' if message.get('what') == 'book' else
-                                 'smallerCopies' if action == 'download' and message.get('height') else
-                                 SERVICE_PARTS.get(message['service']) if action == 'restart' else None)
-    if part and part not in server_parts():
+    part = lacking(action, message)
+    if part:
         raise Refused(f'{server_name()} doesn’t have {PART_NAMES[part]}.')
     if action in OPENING and not REFRESHING:
         note_asked()
     if action in KEPT:
-        return kept(action, message, lambda: run(**message) or {})
-    return run(**message) or {}
+        return as_offered(action, kept(action, message, lambda: run(**message) or {}))
+    return as_offered(action, run(**message) or {})
+
+
+def lacking(action, fields):
+    """The part this call needs that the server doesn't have, or None. A tuple of parts needs any one of them."""
+    part = NEEDS.get(action) or ('books' if fields.get('what') == 'book' else
+                                 'smallerCopies' if action == 'download' and fields.get('height') else
+                                 SERVICE_PARTS.get(fields.get('service')) if action == 'restart' else None)
+    have = server_parts() if part else []
+    return None if not part or (set(part) & set(have) if isinstance(part, tuple) else part in have) else part
+
+
+def offered_only(value):
+    """value with each movie or show in its lists left out where the server isn't for its kind, however deep."""
+    if isinstance(value, list):
+        return [offered_only(v) for v in value
+                if not (isinstance(v, dict) and v.get('type') in TYPE_KINDS and TYPE_KINDS[v['type']] not in OFFERED)]
+    if isinstance(value, dict):
+        return {key: offered_only(v) for key, v in value.items()}
+    return value
+
+
+def as_offered(action, reply):
+    """A call's reply as the apps get it: a call for movies and shows, on a server for one of them alone, without the
+    other's titles."""
+    return offered_only(reply) if action in VIDEO_CALLS and not {'movies', 'shows'} <= set(OFFERED) else reply
 
 
 def reply_to(raw):

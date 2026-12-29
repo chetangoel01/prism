@@ -14,6 +14,9 @@ What is checked:
 - Nothing missing on a server with search sites everywhere, a download client and a forwarded port.
 - No search site in Prowlarr; one Radarr doesn't have (it turned it down), named; a movie-only site Sonarr was never
   meant to have; a site outside an app's tags; a site Radarr has under another name, by its address.
+- A site Radarr turned down because its newest uploads (a search with nothing typed, in Radarr's categories) had no
+  movies: left out, as Sync Again can't mend it, unless Radarr then has no site at all; that search asked once a day
+  per site, and a site whose search fails or finds some still offers Sync Again.
 - Prowlarr not linked to Radarr; Radarr or Sonarr without a download client.
 - No VPN: downloads are off, and nothing else about downloads is said. A WireGuard tunnel up without a forwarded port,
   and down (unknown, so nothing said); Gluetun without one.
@@ -132,6 +135,49 @@ def run(h, home):
     fake.has['radarr'] = [{'id': 7, 'name': 'Renamed', 'fields': [{'name': 'baseUrl', 'value': 'http://prowlarr:9696/1'}]},
                           sent(2, 'Every Site')]
     check('A site renamed in Radarr counts by its address', missing(h, fake) == {})
+    fake.has['radarr'] = [sent(1, 'Movie Site'), sent(2, 'Every Site')]
+
+    # Turned down for having nothing Radarr takes: its newest uploads, through Prowlarr.
+    searched, newest = [], {}
+
+    def uploads(site, wanted):
+        searched.append((site, wanted))
+        if newest.get(site) is None:
+            raise OSError('timed out')
+        return newest[site]
+    h.newest_uploads = uploads
+    tried = Path(home, 'sites-tried.json')
+    fake.has['radarr'] = [sent(2, 'Every Site')]
+    newest[1] = []
+    check('A site Radarr turned down for having no movies is left out', missing(h, fake) == {}, str(searched))
+    check('…found by a search with nothing typed, in Radarr’s categories the site has', searched == [(1, [2000, 2040])],
+          str(searched))
+    missing(h, fake)
+    check('…asked once a day, not on every read', len(searched) == 1, str(searched))
+    tried.unlink()
+    newest[1] = [{'title': 'Made-Up Movie'}]
+    row = missing(h, fake).get('sync-radarr') or {}
+    check('A site with movies Radarr still lacks offers Sync Again', row.get('names') == ['Movie Site'], str(row))
+    tried.unlink()
+    newest[1] = None
+    row = missing(h, fake).get('sync-radarr') or {}
+    check('A site whose search fails offers Sync Again, and is asked again next time',
+          row.get('names') == ['Movie Site'] and not json.loads(tried.read_text()), str(row))
+    tried.unlink()
+    fake.has['radarr'], newest[1], newest[2] = [], [], []
+    rows = missing(h, fake)
+    row = rows.get('empty-radarr') or {}
+    check('Radarr left with no site at all: says why, with Open Prowlarr', list(rows) == ['empty-radarr']
+          and row.get('fix') == 'prowlarr' and row.get('names') == ['Every Site', 'Movie Site']
+          and (row.get('name'), row.get('state')) == ('Search Sites', 'None in Radarr')
+          and row.get('words') == 'Radarr turned down 2 sites from Prowlarr: it tries a site’s newest uploads first, and '
+          'found no movies there. Add a site with movies in Prowlarr.', str(rows))
+    tried.unlink()
+    newest[2] = None
+    rows = missing(h, fake)
+    check('…but with one it could still take, only Sync Again for that one', list(rows) == ['sync-radarr']
+          and rows['sync-radarr'].get('names') == ['Every Site'], str(rows))
+    tried.unlink()
     fake.has['radarr'] = [sent(1, 'Movie Site'), sent(2, 'Every Site')]
 
     fake.has['sonarr'] = [sent(2, 'Every Site')]

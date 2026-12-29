@@ -1525,11 +1525,60 @@ def categories(site):
     return found
 
 
+SITES_TRIED = STATE / 'sites-tried.json'     # Whether a site's newest uploads had any in an app's categories, and when.
+TAKES = {'radarr': 'movies', 'sonarr': 'shows'}     # What each app's search sites are for.
+
+
+def newest_uploads(site, wanted):
+    """A site's newest uploads in some categories, through Prowlarr: a search with nothing typed, as Radarr's and
+    Sonarr's own test of a site is."""
+    query = urllib.parse.urlencode([('query', ''), ('type', 'search'), ('indexerIds', site),
+                                    *[('categories', c) for c in wanted]])
+    request = urllib.request.Request(f"{SETTINGS['prowlarr']['url']}/api/v1/search?{query}",
+                                     headers={'X-Api-Key': SETTINGS['prowlarr']['key']})
+    with urllib.request.urlopen(request, timeout=8) as response:
+        return json.load(response)
+
+
+def turned_down_as_empty(app, left, takes):
+    """Which of the sites an app lacks it turned down for having nothing it takes. Radarr and Sonarr test a site they're
+    sent with an empty search in their categories, and refuse one that finds nothing, a check forceSave doesn't skip:
+    a site whose newest uploads are all shows is never in Radarr, so Sync Again can't help. That same search through
+    Prowlarr says which it was. Kept a day; one Prowlarr couldn't answer in time counts as not known."""
+    try:
+        kept = json.loads(SITES_TRIED.read_text())
+    except (OSError, ValueError):
+        kept = {}
+    kept, now = kept if isinstance(kept, dict) else {}, time.time()
+
+    def key(site):
+        return f"{app}:{site.get('id')}"
+    stale = [site for site in left if not (isinstance(kept.get(key(site)), dict)
+                                           and 0 <= now - (kept[key(site)].get('at') or 0) < DAY)]
+
+    def one(site):
+        try:
+            found = newest_uploads(site.get('id'), sorted(categories(site) & takes))
+        except (OSError, ValueError):
+            return site, None
+        return site, ({'at': now, 'empty': not found} if isinstance(found, list) else None)
+    if stale:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            kept.update({key(site): entry for site, entry in pool.map(one, stale) if entry})
+        with contextlib.suppress(OSError):
+            with tempfile.NamedTemporaryFile('w', dir=STATE, delete=False) as file:
+                json.dump(kept, file)
+            os.replace(file.name, SITES_TRIED)
+    return [site for site in left if (kept.get(key(site)) or {}).get('empty') is True]
+
+
 def unsynced(on, links, theirs):
     """Prowlarr's sites that Radarr or Sonarr should have and doesn't: those with a category the app takes, and a tag
     it has, if it has any, as Prowlarr itself sends them. Radarr turns down a site it can't reach, and Prowlarr then
-    leaves it out without a word anywhere Prism shows. An app Prowlarr isn't linked to at all is setup's to put back.
-    `links` is Prowlarr's applications, and `theirs` each app's own sites, or the error that came in their place."""
+    leaves it out without a word anywhere Prism shows: Sync Again tries once more. A site turned down for having
+    nothing the app takes is left out, as nothing mends it, unless the app then has no site at all. An app Prowlarr
+    isn't linked to at all is setup's to put back. `links` is Prowlarr's applications, and `theirs` each app's own
+    sites, or the error that came in their place."""
     rows, linked = [], {a.get('implementation'): a for a in links if a.get('syncLevel') != 'disabled'}
     for app, name in MANAGERS.items():
         link = linked.get(name)
@@ -1543,8 +1592,17 @@ def unsynced(on, links, theirs):
         if not isinstance(sites, list):
             continue     # Left out, not missing.
         tags = set(link.get('tags') or [])
-        left = [s['name'] for s in on if categories(s) & takes and (not tags or tags & set(s.get('tags') or []))
+        left = [s for s in on if categories(s) & takes and (not tags or tags & set(s.get('tags') or []))
                 and not synced(app, sites, s.get('id'), s.get('name'))]
+        empty = turned_down_as_empty(app, left, takes) if left else []
+        left = [s['name'] for s in left if s not in empty]
+        if empty and not sites and not left:
+            names = [safe(s['name'])[:80] for s in sorted(empty, key=lambda s: str(s['name']).lower())]
+            one = len(names) == 1
+            rows.append({**lack(f'empty-{app}', 'prowlarr', 'Search Sites', f'None in {name}',
+                                f'{name} turned down {names[0] if one else f"{len(names)} sites"} from Prowlarr: it tries '
+                                f'a site’s newest uploads first, and found no {TAKES[app]} there. Add a site with '
+                                f'{TAKES[app]} in Prowlarr.'), 'names': names})
         if left:
             names = [safe(n)[:80] for n in sorted(left, key=str.lower)]
             one = len(names) == 1

@@ -18,6 +18,8 @@ nonisolated struct ServiceStatus: Codable {
         let enabled: Bool
         /// Set while Prowlarr has it off after failures.
         let disabledUntil: Double?
+        /// Prowlarr reaches it through the server's VPN. Nil from a server before release 15.
+        let vpn: Bool?
         var id: String { name }
         var isFailing: Bool { enabled && disabledUntil != nil }
     }
@@ -29,7 +31,7 @@ nonisolated struct ServiceStatus: Codable {
             switch fix {
             case "prowlarr", "sync": "magnifyingglass"
             case "vpn": id == "forwarding" ? "arrow.left.arrow.right" : "lock.shield"
-            default: id.hasPrefix("link") ? "link" : "arrow.down.circle"
+            default: id == "site-vpn" ? "lock.shield" : id.hasPrefix("link") ? "link" : "arrow.down.circle"
             }
         }
     }
@@ -69,6 +71,7 @@ struct Part {
         case "bazarr": Part(name: "Subtitles", product: "Bazarr", symbol: "captions.bubble",
                             whileRestarting: "Subtitle searches stop while Bazarr restarts.")
         case "selector": Part(name: "Source Selection", product: "Media selector", symbol: "sparkle.magnifyingglass")
+        case "vpn-proxy": Part(name: "VPN for Search Sites", product: "Prism", symbol: "lock.shield")
         default: Part(name: id, product: "", symbol: "shippingbox")
         }
     }
@@ -130,6 +133,7 @@ struct ServiceSections: View {
                         Spacer()
                         Button("Check a Site…") { checking = CheckedSite(indexer: "") }
                     }
+                    .id("indexers")
                 }
             } else {
                 Section("Services") {
@@ -159,7 +163,7 @@ struct ServiceSections: View {
         .fileImporter(isPresented: $isPickingVPN, allowedContentTypes: [.data]) { result in
             if case .success(let vpn) = result { useVPN(vpn) }
         }
-        .sheet(item: $checking) { SiteCheckSheet(indexer: $0.indexer) }
+        .sheet(item: $checking) { SiteCheckSheet(indexer: $0.indexer) { Task { await load() } } }
     }
 
     // What's missing, and setup again
@@ -376,6 +380,9 @@ struct ServiceSections: View {
                         .font(.callout)
                         .foregroundStyle(isOld ? Color.secondary : Look.amber)
                 }
+                if indexer.vpn == true {
+                    Text("Through the VPN").font(.callout).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 12)
             HStack(spacing: 6) {
@@ -395,8 +402,12 @@ struct ServiceSections: View {
     private func load() async {
         do {
             let new: ServiceStatus = try await Helper.call("services")
+            let isFirst = status == nil
             show(new)
             failure = nil
+            if isFirst, Preview.word("scroll") == "end" {     // For tests/screens: the indexers, at the end.
+                DispatchQueue.main.async { scroller.scrollTo("indexers", anchor: .bottom) }
+            }
             if confirming == nil, let id = Preview.word("confirm") {     // For tests/screens.
                 confirming = new.services.first { $0.id == id }
             }
@@ -454,11 +465,17 @@ struct CheckedSite: Identifiable {
 /// where Prowlarr's own test calls every failure a DNS or SSL problem.
 struct SiteCheckSheet: View {
     let indexer: String
+    /// After the site goes through the VPN, or back off it, so Server Details reads it again.
+    var changed: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var found: SiteCheck?
     @State private var failure: String?
     @State private var isChecking = false
+    /// On or off, while the server makes that change.
+    @State private var switching: Bool?
+    /// What the last change did.
+    @State private var switched: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -469,18 +486,25 @@ struct SiteCheckSheet: View {
                 HStack {
                     TextField("Address", text: $address, prompt: Text("example.org"))
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit(check)
-                    Button("Check", action: check)
-                        .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || isChecking)
+                        .onSubmit { check() }
+                    Button("Check") { check() }
+                        .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || isChecking || switching != nil)
                 }
             }
-            if isChecking {
+            if let switching {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(switching ? "Trying it through the VPN…" : "Putting it back on the server’s own connection…")
+                        .foregroundStyle(.secondary)
+                }
+            } else if isChecking {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("Checking…").foregroundStyle(.secondary)
                 }
             }
-            if let failure { Outcome(failure) }
+            if let switched { Outcome(switched, isDone: true).fixedSize(horizontal: false, vertical: true) }
+            if let failure { Outcome(failure).fixedSize(horizontal: false, vertical: true) }
             if let found {
                 Outcome(found.words, isDone: found.isFine).fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 8) {
@@ -500,6 +524,13 @@ struct SiteCheckSheet: View {
                 .padding(.leading, 4)
             }
             HStack {
+                if let vpn = found?.vpn, vpn.can, vpn.on || vpn.offer, vpn.site != nil || switched == nil {
+                    Button(vpn.on ? "Stop Using the VPN" : vpn.site == nil ? "Add the VPN Tag to Prowlarr"
+                                                                           : "Use the VPN for This Site") {
+                        use(!vpn.on, for: vpn.site ?? "")
+                    }
+                    .disabled(switching != nil || isChecking)
+                }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
@@ -509,17 +540,39 @@ struct SiteCheckSheet: View {
         .task { if !indexer.isEmpty { check() } }
     }
 
-    private func check() {
+    /// After a change, what it did stays up until the check says the same.
+    private func check(afterChange: Bool = false) {
         guard !isChecking else { return }
         (isChecking, failure, found) = (true, nil, nil)
+        if !afterChange { switched = nil }
         Task {
             do {
                 found = try await Helper.call("checkSite", ["address": indexer.isEmpty ? address : "", "indexer": indexer],
                                               timeout: 60)
+                if afterChange { switched = nil }
             } catch {
                 failure = error.localizedDescription
             }
             isChecking = false
+        }
+    }
+
+    /// The site through the VPN, kept only once Prowlarr's test passes that way, or back off it; then checked again.
+    /// With no site, Prowlarr is given the VPN's tag, to add one with.
+    private func use(_ on: Bool, for site: String) {
+        guard switching == nil else { return }
+        (switching, switched, failure) = (on, nil, nil)
+        Task {
+            do {
+                let done: SiteVPN = try await Helper.call("siteVPN", ["indexer": site, "on": on], timeout: 120)
+                switched = done.words
+                changed()
+                switching = nil
+                if !site.isEmpty { check(afterChange: true) }
+            } catch {
+                failure = error.localizedDescription
+                switching = nil
+            }
         }
     }
 }

@@ -138,6 +138,7 @@ SHOTS = {
     # After 30 Days picked for finished downloads: it asks first, with how many it clears now.
     'settings-server-clear': 'tab:home settings:server clear:30',
     'settings-services': 'tab:home settings:services',
+    'settings-services-end': 'tab:home settings:services scroll:end',     # The indexers: failing, or through the VPN.
     # Check a Site, on a site Prowlarr has and on one to type (=trouble finds the first blocked by name).
     'check-site': 'tab:home settings:services check:TV+Tracker',
     'check-site-type': 'tab:home settings:services check:',

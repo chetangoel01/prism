@@ -88,6 +88,9 @@ DOCKER_INSTALL = SETTINGS.get('docker')     # Only a Docker install has these.
 STACK = Path(DOCKER_INSTALL['stack']) if DOCKER_INSTALL else None     # The compose files' folder, where `docker compose` runs.
 COMPOSE = [DOCKER_INSTALL['cli'], 'compose', *DOCKER_INSTALL['compose']] if DOCKER_INSTALL else []
 VPN = SETTINGS.get('vpn')     # Gluetun in Docker, or the WireGuard tunnel's daemon.
+# Where Prowlarr reaches the VPN's proxy, {'host', 'port'}: Gluetun's HTTP proxy in Docker, vpn-proxy.py beside the
+# WireGuard tunnel. Setup sets it; a server without it can't send search sites through the VPN.
+SITE_PROXY = (VPN or {}).get('proxy')
 ENV_FILE = Path(VPN['env']) if VPN and VPN['kind'] == 'gluetun' else None     # Gluetun's login and country.
 VPN_STATE = STATE / 'vpn-change.json'
 MAX_RATE = 1_000_000_000
@@ -1509,11 +1512,17 @@ def selector():
 
 
 def indexers():
-    """Names and whether they are on. Never their addresses, keys, categories or settings."""
+    """Names, whether they are on, and whether Prowlarr reaches them through the VPN. Never their addresses, keys,
+    categories or settings."""
     listed, statuses = prowlarr('indexer'), prowlarr('indexerstatus')
+    try:
+        tag = vpn_tag()
+    except Exception:
+        tag = None
     now, until = time.time(), {s.get('indexerId'): epoch(s.get('disabledTill')) for s in statuses}
     rows = [{'name': safe(i.get('name') or 'Indexer')[:80], 'enabled': i.get('enable') is True,
-             'disabledUntil': until.get(i.get('id')) if (until.get(i.get('id')) or 0) > now else None} for i in listed]
+             'disabledUntil': until.get(i.get('id')) if (until.get(i.get('id')) or 0) > now else None,
+             'vpn': tag is not None and tag in (i.get('tags') or [])} for i in listed]
     return sorted(rows, key=lambda row: row['name'].lower())
 
 
@@ -1656,6 +1665,8 @@ def missing():
         theirs = {} if SELECTOR else {app: pool.submit(arr, app, 'indexer') for app in MANAGERS}
         port = pool.submit(forwarding) if VPN else None
         clients = {} if SELECTOR or not VPN else {app: pool.submit(arr, app, 'downloadclient') for app in MANAGERS}
+        tagged = pool.submit(vpn_tag)
+        proxy = pool.submit(proxy_answers) if SITE_PROXY else None
     rows, found = [], read(sites)
     try:
         on = [site for site in found if site.get('enable') is True]
@@ -1667,6 +1678,16 @@ def missing():
     elif on and not SELECTOR and isinstance(listed := read(links), list):
         with contextlib.suppress(Exception):
             rows += unsynced(on, listed, {app: read(job) for app, job in theirs.items()})
+    tag = read(tagged)
+    through = [site for site in on or [] if type(tag) is int and tag in (site.get('tags') or [])]
+    if through and (not SITE_PROXY or read(proxy) is False):
+        one = len(through) == 1
+        rows.append(lack('site-vpn', 'repair', 'Search Sites', 'VPN proxy not answering' if SITE_PROXY else 'No VPN proxy',
+                         f'{safe(through[0].get("name"))[:80] if one else f"{len(through)} sites"} '
+                         f'{"goes" if one else "go"} through the VPN, and its proxy '
+                         f'{"isn’t answering" if SITE_PROXY else "isn’t set up here"}, so Prowlarr can’t search '
+                         f'{"it" if one else "them"}. Repair puts it back, or Stop Using the VPN in Check a Site takes '
+                         f'{"it" if one else "them"} off.'))
     if not VPN:
         rows.append(lack('vpn', 'vpn', 'Downloads', 'Off',
                          'Downloads are off: this server has no VPN. Choose your VPN’s WireGuard file to turn them on.'))
@@ -1715,7 +1736,7 @@ def site_address(address, indexer):
     name. None for anything that isn't a site on the internet by its name."""
     if indexer:
         try:
-            found = next((i for i in prowlarr('indexer') if i.get('name') == indexer), None)
+            found = site_named(prowlarr('indexer'), indexer)
         except Exception:
             raise Refused('Prowlarr isn’t answering.') from None
         if not found:
@@ -1819,20 +1840,17 @@ def cloudflare_check(status, headers, page):
         and any(sign in page for sign in ('Just a moment', 'challenge-platform', 'cf-chl', 'Attention Required')))
 
 
-def check_site(address, indexer):
-    """What happens when this server reaches for a site, step by step, and what it means. Never connects to an
-    address that isn't on the internet: a network that blocks a site by name often answers with one of those."""
-    target = site_address(address, indexer)
-    if not target:
-        raise Refused('That isn’t a site’s address. Type one like example.org.')
-    host, port, scheme = target
+def reach(host, port, scheme):
+    """What happens when this server reaches for a site from its own network, step by step: its verdict, what that
+    means, and the steps. Never connects to an address that isn't on the internet: a network that blocks a site by name
+    often answers with one of those."""
     steps = []
 
     def step(name, ok, words):
         steps.append({'name': name, 'ok': ok, 'words': words})
 
     def said(verdict, words):
-        return {'host': host, 'verdict': verdict, 'words': words, 'steps': steps}
+        return verdict, words, steps
     own, public = looked_up(host), looked_up_publicly(host)
     reachable = [a for a in own if on_the_internet(a)]
     if not reachable:
@@ -1894,6 +1912,252 @@ def check_site(address, indexer):
     if status >= 500:
         return said('down', f'{host} answers with an error of its own (HTTP {status}). Try again later.')
     return said('ok', f'This server reaches {host}. If Prowlarr still can’t, its own log says why.')
+
+
+# Sites through the VPN. Prowlarr sends a site through a proxy when the site has a tag of the proxy's (a proxy with no
+# tag is off), so setup gives each server with a VPN the VPN's own proxy (SITE_PROXY), and Use the VPN for This Site adds
+# Prowlarr's proxy for it, "Prism VPN", tagged prism-vpn, and gives the site that tag. Every other site, and everything
+# else on the server, stays on its own connection. Neither proxy connects while the VPN is down, and Prowlarr never
+# skips a proxy that fails (IndexerHttpClient.GetProxies), so a site set to use the VPN is then not searched at all,
+# rather than from the server's own network.
+
+VPN_TAG, VPN_PROXY = 'prism-vpn', 'Prism VPN'
+VPN_HELPS = ('dns', 'name', 'certificate', 'down')     # Check a Site's verdicts where this network may be what blocks.
+PROXY_DOWN = ('The VPN’s proxy for search sites isn’t answering, so Prowlarr can’t reach these sites. Repair, in Server '
+              'Details on the server’s Mac, puts it back.')
+
+
+def prowlarr_send(path, body, method='POST', timeout=10):
+    """A change through Prowlarr's API, and its reply."""
+    request = urllib.request.Request(f"{SETTINGS['prowlarr']['url']}/api/v1/{path}", json.dumps(body).encode(),
+                                     method=method, headers={'X-Api-Key': SETTINGS['prowlarr']['key'],
+                                                             'Content-Type': 'application/json'})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        text = response.read()
+    return json.loads(text) if text.strip() else None
+
+
+def vpn_tag(create=False):
+    """The id of Prowlarr's prism-vpn tag, made when asked; None without one."""
+    found = next((t.get('id') for t in prowlarr('tag') if t.get('label') == VPN_TAG), None)
+    if found is None and create:
+        found = prowlarr_send('tag', {'label': VPN_TAG})['id']
+    return found
+
+
+def site_proxy(tag):
+    """Prowlarr's "Prism VPN" proxy, for the sites with the tag, at the VPN's proxy: added, or put right where it was
+    changed. Saved without Prowlarr's test of a proxy, which asks Prowlarr's own server through it, as the site's test
+    that follows says more."""
+    wanted = {'host': SITE_PROXY['host'], 'port': int(SITE_PROXY['port'])}
+    mine = next((p for p in prowlarr('indexerproxy') if p.get('name') == VPN_PROXY), None)
+    if mine is None:
+        mine = {**next(p for p in prowlarr('indexerproxy/schema') if p.get('implementation') == 'Http'), 'name': VPN_PROXY}
+    fields = {f.get('name'): f.get('value') for f in mine.get('fields') or []}
+    if mine.get('id') and all(fields.get(k) == v for k, v in wanted.items()) and tag in (mine.get('tags') or []):
+        return
+    body = {**mine, 'tags': sorted(set(mine.get('tags') or []) | {tag}),
+            'fields': [{**f, 'value': wanted[f['name']]} if f.get('name') in wanted else f for f in mine.get('fields') or []]}
+    if mine.get('id'):
+        prowlarr_send(f"indexerproxy/{mine['id']}?forceSave=true", body, 'PUT')
+    else:
+        prowlarr_send('indexerproxy?forceSave=true', body)
+
+
+def mend_site_proxy():
+    """The warm run's: "Prism VPN" put back, or right, while any site has its tag, so a proxy deleted or changed in
+    Prowlarr doesn't leave those sites on the server's own connection for long."""
+    if not SITE_PROXY:
+        return
+    tag = vpn_tag()
+    if tag is not None and any(tag in (site.get('tags') or []) for site in prowlarr('indexer')):
+        site_proxy(tag)
+
+
+def proxy_answers():
+    """Whether the VPN's proxy takes a connection, where the helper reaches it as Prowlarr does; None where it can't
+    tell (Prowlarr in a container of its own)."""
+    if SITE_PROXY.get('host') not in ('127.0.0.1', 'localhost'):
+        return None
+    try:
+        socket.create_connection(('127.0.0.1', int(SITE_PROXY['port'])), timeout=2).close()
+    except OSError:
+        return False
+    return True
+
+
+def vpn_up():
+    try:
+        return vpn_status()['healthy']
+    except Exception:
+        return False
+
+
+def prowlarr_test(site, timeout=40):
+    """Prowlarr's own test of a site, as its Test button runs it, with whatever tags the site is given: None when it
+    passes, else what Prowlarr says, without any address in it."""
+    request = urllib.request.Request(f"{SETTINGS['prowlarr']['url']}/api/v1/indexer/test", json.dumps(site).encode(),
+                                     method='POST', headers={'X-Api-Key': SETTINGS['prowlarr']['key'],
+                                                             'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout):
+            return None
+    except urllib.error.HTTPError as error:
+        try:
+            failures = json.loads(error.read(65536))
+        except ValueError:
+            failures = None
+        if error.code != 400 or not isinstance(failures, list):
+            raise
+    said = [str(f.get('errorMessage') or '') for f in failures if isinstance(f, dict) and not f.get('isWarning')]
+    if not said and failures:
+        return None     # Warnings alone: it passes.
+    words = re.sub(r'\s*\b(?:https?|ftp)://\S+', '', said[0] if said else '').strip()
+    return safe(words)[:300] or 'It failed without saying why.'
+
+
+def site_named(listed, name):
+    """One of Prowlarr's sites by the name the apps have for it: its own, or as indexers() gives it, made safe and cut
+    to 80 characters, where only one site has that. None for none."""
+    exact = next((i for i in listed if i.get('name') == name), None)
+    if exact or not name:
+        return exact
+    alike = [i for i in listed if safe(i.get('name') or 'Indexer')[:80] == name]
+    return alike[0] if len(alike) == 1 else None
+
+
+def prowlarr_site(host, indexer):
+    """The Prowlarr site checked: by name, or the one whose address has the host typed. None for none."""
+    try:
+        listed = prowlarr('indexer')
+    except Exception:
+        return None
+    if indexer:
+        return site_named(listed, indexer)
+    for site in listed:
+        fields = {f.get('name'): f.get('value') for f in site.get('fields') or []}
+        address = str(fields.get('baseUrl') or next(iter(site.get('indexerUrls') or []), '') or '')
+        try:
+            if (urllib.parse.urlsplit(address).hostname or '').lower().rstrip('.') == host:
+                return site
+        except ValueError:
+            continue
+    return None
+
+
+def check_site(address, indexer):
+    """What happens when this server reaches for a site, step by step, what it means, and Prowlarr's own test of it
+    where it's one of Prowlarr's sites, run at the same time: with the VPN, where the site goes through it. `vpn` says
+    whether this server can send sites through its VPN (can), whether this one goes that way (on), and whether that's
+    worth trying (offer): where this network may be what blocks it, or Prowlarr's test fails, but never for Cloudflare's
+    check, which a VPN's addresses meet more often."""
+    target = site_address(address, indexer)
+    if not target:
+        raise Refused('That isn’t a site’s address. Type one like example.org.')
+    host, port, scheme = target
+    site = prowlarr_site(host, indexer)
+    try:
+        tag = vpn_tag() if site else None
+    except Exception:
+        tag = None
+    on = tag is not None and tag in (site.get('tags') or [])
+
+    def tested():
+        try:
+            return prowlarr_test(site), True
+        except (OSError, ValueError):
+            return None, False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        test = pool.submit(tested) if site else None
+        verdict, words, steps = reach(host, port, scheme)
+        failed, asked = test.result() if test else (None, False)
+    name = safe(site.get('name') or host)[:80] if site else host
+    if asked:
+        steps.append({'name': 'Prowlarr’s test, through the VPN' if on else 'Prowlarr’s test', 'ok': failed is None,
+                      'words': 'Passed.' if failed is None else failed})
+    elif site:
+        steps.append({'name': 'Prowlarr’s test', 'ok': False, 'words': 'Prowlarr didn’t answer.'})
+    if on and not SITE_PROXY:
+        verdict, words = 'vpn-failing', (f'{name} is set to go through the VPN, but this server has no proxy for it '
+                                         'now, so Prowlarr can’t search it. Repair puts the proxy back, or Stop Using '
+                                         'the VPN takes the site off it.')
+    elif on and asked:
+        if failed is None:
+            verdict, words = 'vpn', (f'This network blocks {host}, so Prowlarr reaches it through the VPN, and its test '
+                                     'passes.' if verdict in VPN_HELPS else f'Prowlarr reaches {host} through the VPN, and '
+                                     'its test passes.' + (' This network reaches it too, so it could go back to the '
+                                                           'server’s own connection.' if verdict == 'ok' else ''))
+        else:
+            verdict, words = 'vpn-failing', (f'Prowlarr can’t reach {host} even through the VPN.' +
+                                             (' The VPN is down.' if not vpn_up() else f' Its test said: {failed}'))
+    elif verdict == 'ok' and asked:
+        words = (f'This server reaches {host}, and Prowlarr’s own test of {name} passes.' if failed is None else
+                 f'This server reaches {host}, but Prowlarr’s own test of {name} fails: {failed}')
+    offer = bool(SITE_PROXY) and not on and verdict not in ('cloudflare', 'missing') and \
+        (verdict in VPN_HELPS or bool(site and asked and failed))
+    if offer:
+        words += (' Or use the VPN for this site: Prowlarr then reaches it from the VPN’s network, and every other site '
+                  'stays on this one.' if site else
+                  ' Or use the VPN for it: add it in Prowlarr with the tag prism-vpn, and Prowlarr reaches it through '
+                  'the VPN.')
+    elif not SITE_PROXY and VPN and VPN['kind'] == 'wireguard' and verdict in VPN_HELPS:
+        words += ' Repair, in Server Details on the server’s Mac, lets Prowlarr reach a site like this through the VPN.'
+    return {'host': host, 'verdict': verdict, 'words': words, 'steps': steps,
+            'vpn': {'can': bool(SITE_PROXY) or on, 'on': on, 'offer': offer, 'site': name if site else None}}
+
+
+def site_vpn(indexer, on):
+    """Use the VPN for This Site, or Stop Using the VPN, for one of Prowlarr's sites by name. On: the site is given the
+    prism-vpn tag only once Prowlarr's own test of it, with the tag, passes, so a site that fails stays as it was. With
+    no name, for a site to add in Prowlarr: the tag and the proxy are made, so the site can be given the tag as it's
+    added. Off: the tag taken off; the proxy stays, for other sites."""
+    if not SITE_PROXY and on:
+        raise Refused(f'{server_name()}’s VPN can’t carry Prowlarr’s searches yet.' +
+                      (' Repair, in Server Details on the server’s Mac, adds that.' if VPN and VPN['kind'] == 'wireguard'
+                       else '' if VPN else ' It has no VPN.'))
+    try:
+        listed = prowlarr('indexer')
+    except Exception:
+        raise Refused('Prowlarr isn’t answering. Nothing was changed.') from None
+    site = site_named(listed, indexer) if indexer else None
+    if indexer and not site:
+        raise Refused(f'Prowlarr has no site named {safe(indexer)[:80]}.')
+    name = safe(site.get('name'))[:80] if site else ''
+    tags = set(site.get('tags') or []) if site else set()
+    try:
+        if not on:
+            tag = vpn_tag()
+            if site and tag in tags:
+                prowlarr_send(f"indexer/{site['id']}?forceSave=true", {**site, 'tags': sorted(tags - {tag})}, 'PUT')
+            return {'on': False, 'words': f'Prowlarr reaches {name or "the site"} on this server’s own connection '
+                                          'again.'}
+        if not vpn_up():
+            raise Refused('The VPN is down, so Prowlarr can’t try the site through it. Nothing was changed.')
+        if proxy_answers() is False:
+            raise Refused(PROXY_DOWN)
+        tag = vpn_tag(create=True)
+        site_proxy(tag)
+        if not site:
+            return {'on': False, 'words': 'Add the site in Prowlarr with the tag prism-vpn: Prowlarr then tests it, and '
+                                          'searches it, through the VPN.'}
+        other = [p for p in prowlarr('indexerproxy') if p.get('name') != VPN_PROXY
+                 and p.get('implementation') != 'FlareSolverr' and tags & set(p.get('tags') or [])]
+        if other:
+            raise Refused(f'{name} already goes through another proxy in Prowlarr, {safe(other[0].get("name"))[:80]}, '
+                          'and Prowlarr uses only one. Nothing was changed.')
+        changed = {**site, 'tags': sorted(tags | {tag})}
+        failed = prowlarr_test(changed, timeout=60)
+        if failed:
+            raise Refused(f'Prowlarr couldn’t reach {name} through the VPN either, so it stays as it was. Its test '
+                          f'said: {failed}')
+        if tag not in tags:
+            prowlarr_send(f"indexer/{site['id']}?forceSave=true", changed, 'PUT')
+    except urllib.error.HTTPError as error:
+        raise Refused(f'Prowlarr turned the change down (HTTP {error.code}).') from None
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        raise Refused('Prowlarr isn’t answering. Check the site in Prowlarr before trying again.') from None
+    return {'on': True, 'words': f'Prowlarr now reaches {name} through the VPN, and its test passes. Every other site '
+                                 'stays on this server’s own connection.'}
 
 
 def services():
@@ -9820,8 +10084,8 @@ def server_parts():
     replies is older, and has them all."""
     books = 'books' in OFFERED
     has = {'movies': 'movies' in OFFERED, 'shows': 'shows' in OFFERED, 'books': books,
-           'bookDownloads': books and 'shelfmark' in SETTINGS, 'vpn': bool(VPN), 'selector': bool(SELECTOR),
-           'readAlong': books and 'aligner' in SETTINGS, 'smallerCopies': bool(FFMPEG),
+           'bookDownloads': books and 'shelfmark' in SETTINGS, 'vpn': bool(VPN), 'siteVPN': bool(SITE_PROXY),
+           'selector': bool(SELECTOR), 'readAlong': books and 'aligner' in SETTINGS, 'smallerCopies': bool(FFMPEG),
            'hardcover': books and bool(HARDCOVER.get('token')),
            'koreaderSync': books and all(KOREADER.get(k) for k in ('url', 'user', 'key'))}
     return [part for part, here in has.items() if here]
@@ -10318,6 +10582,7 @@ def warm(quick):
             if not quick and VIDEO:
                 jobs += [pool.submit(call, 'browse'), pool.submit(call, 'genres'), pool.submit(call, 'requests'), pool.submit(take_on)]
             if not quick:
+                jobs.append(pool.submit(mend_site_proxy))
                 # Books' Discover, which also starts the Hardcover matches and the Goodreads sweep when any is due: so
                 # Goodreads is read ahead, a minute apart, before any page is opened.
                 jobs.append(pool.submit(call, 'bookBrowse'))
@@ -10448,6 +10713,8 @@ ACTIONS = {
     'setHardcover': (set_hardcover, {'token': lambda v: isinstance(v, str) and 0 < len(v.strip()) <= 5000 and v.isprintable()}),
     'checkSite': (check_site, {'address': lambda v: isinstance(v, str) and len(v) <= 300,
                                'indexer': lambda v: isinstance(v, str) and len(v) <= 80}),
+    'siteVPN': (site_vpn, {'indexer': lambda v: isinstance(v, str) and len(v) <= 80,
+                           'on': lambda v: isinstance(v, bool)}),
     'media': (media, {}),
     'restart': (restart, {'service': one_of('radarr', 'sonarr', 'prowlarr', 'byparr', 'seerr', 'shelfmark', 'audiobookshelf')}),
     'library': (library, {}),

@@ -71,6 +71,7 @@ VPN_STATUS = '/Library/Application Support/Media Manager/vpn/status.json'     # 
 # qBittorrent's saved bind to nowhere. macOS empties /var/run at each boot.
 TUNNEL_STARTED = '/var/run/wireguard'
 TV_PORT = 4173     # The front door's door on the home network, for TVs without Tailscale (frontdoor.py --lan-port).
+SITE_PROXY_PORT = 4175     # vpn-proxy.py's, on 127.0.0.1: Prowlarr's way to a search site through the VPN.
 PORTS = {'jellyfin': 8096, 'radarr': 7878, 'sonarr': 8989, 'prowlarr': 9696, 'seerr': 5055, 'audiobookshelf': 13378,
          'bazarr': 6767, 'front door': 4171}
 # What a server can be for, in the order setup asks, by the name its answers and its folder in the media folder have,
@@ -994,6 +995,21 @@ def update(app, key):
 UPDATE = 'local.media-manager.update'
 
 
+def site_proxy():
+    """The VPN's proxy for search sites, vpn-proxy.py, on Apple's Python as the person: Prowlarr sends a site there when
+    the site is set to use the VPN, and it sends it on only through the tunnel. Started again when its file changes.
+    None, with a line saying so, when another program has its port: the server works without it."""
+    script, new = STATE / 'vpn-proxy.py', (SERVER / 'vpn-proxy.py').read_bytes()
+    if answering(SITE_PROXY_PORT) and not loaded('vpn-proxy'):
+        say(f'Another program is using port {SITE_PROXY_PORT}, so Prowlarr can’t reach blocked sites through the VPN. '
+            'Quit or remove it, then run setup again to add that.')
+        return None
+    if not script.exists() or script.read_bytes() != new:
+        stop_agent('vpn-proxy')
+        script.write_bytes(new)
+    return agent('vpn-proxy', ['/usr/bin/python3', '-I', script, VPN_STATUS, SITE_PROXY_PORT])
+
+
 def weekly_update():
     """A LaunchAgent that runs this file's copy in state/ with --update each Sunday at 4:00: Radarr, Sonarr and Prowlarr
     to their newest releases within their majors, Bazarr within its minor, and the interpreters' copies made again
@@ -1849,6 +1865,10 @@ def docker_checks(downloads, needs):
                  'setup again.')
     if downloads and answering(8080) and 'gluetun' not in projects:
         stop('Another program is using port 8080, which qBittorrent needs. Quit or remove it, then run setup again.')
+    # Gluetun's proxy for search sites. A Gluetun from before it publishes no 8888, and compose couldn't start it again.
+    if downloads and answering(8888) and not output('docker', 'port', 'gluetun', '8888/tcp'):
+        stop('Another program is using port 8888, which the VPN’s proxy for search sites needs. Quit or remove it, then '
+             'run setup again.')
 
 
 def time_zone():
@@ -1930,6 +1950,25 @@ def vpn_files(key, country):
                                    'VPN_PORT_FORWARDING=on\nPORT_FORWARD_ONLY=on\n').encode())
 
 
+# Gluetun's HTTP proxy, for Prowlarr's search sites set to use the VPN: inside Gluetun's network, so its connections and
+# its name lookups go through the tunnel and nowhere else, and compose publishes it on 127.0.0.1 only. Stealth, so the
+# sites get no proxy headers.
+GLUETUN_PROXY = {'HTTPPROXY': 'on', 'HTTPPROXY_LISTENING_ADDRESS': ':8888', 'HTTPPROXY_STEALTH': 'on'}
+
+
+def gluetun_proxy():
+    """gluetun.env with the HTTP proxy's lines, added to one from before them; compose starts Gluetun again when they
+    change."""
+    path = ROOT / 'gluetun.env'
+    if not path.exists():
+        return
+    lines = path.read_text().splitlines()
+    kept = [line for line in lines if line.partition('=')[0] not in GLUETUN_PROXY]
+    wanted = kept + [f'{key}={value}' for key, value in GLUETUN_PROXY.items()]
+    if wanted != lines:
+        private(path, ('\n'.join(wanted) + '\n').encode())
+
+
 def vpn_ready(seconds=420):
     """Waits for the VPN to connect with a forwarded port, and port-sync to give qBittorrent that port and the tunnel,
     and returns the port. port-sync reconnects Gluetun after two minutes without a port, as one Proton server can refuse
@@ -1978,7 +2017,8 @@ def docker_main():
                              ('jellyfin', *SERVARR, 'bazarr', 'seerr', 'audiobookshelf',
                               *(DOWNLOADS if downloads else ())) if service in needs or service not in ALL_NEEDED}}
     if downloads:
-        settings.update(qbittorrent={'url': QBITTORRENT}, vpn={'kind': 'gluetun', 'env': str(ROOT / 'gluetun.env')})
+        settings.update(qbittorrent={'url': QBITTORRENT}, vpn={'kind': 'gluetun', 'env': str(ROOT / 'gluetun.env'),
+                                                               'proxy': {'host': '127.0.0.1', 'port': 8888}})
     keys = {app: settings.get(app, {}).get('key') or secrets.token_hex(16) for app in (*SERVARR, 'bazarr')}
     for app in [*managers, 'prowlarr']:
         settings[app] = {'url': f'http://127.0.0.1:{SERVARR[app][1]}', 'key': keys[app]}
@@ -1989,6 +2029,8 @@ def docker_main():
         bazarr_config(secret, keys['bazarr'], {app: keys[app] for app in managers})
     if vpn:
         vpn_files(*vpn)
+    if downloads:
+        gluetun_proxy()
     if downloads and not QBITTORRENT_CONF.exists():
         QBITTORRENT_CONF.parent.mkdir(parents=True, exist_ok=True)
         private(QBITTORRENT_CONF, first_start(secret, media).encode())
@@ -2130,6 +2172,10 @@ def main():
         doing('qbittorrent', building('qbittorrent', QBT[0], 'qBittorrent', 'several minutes'))
         settings['services']['qbittorrent'], settings['qbittorrent'] = qbittorrent(secret, media)
         settings['vpn'] = {'kind': 'wireguard', 'status': VPN_STATUS}
+        proxy = site_proxy()
+        if proxy:
+            settings['services']['vpn-proxy'] = proxy
+            settings['vpn']['proxy'] = {'host': '127.0.0.1', 'port': SITE_PROXY_PORT}
         write_settings(settings)
         for app in managers:
             download_client(app, settings[app]['key'], secret)

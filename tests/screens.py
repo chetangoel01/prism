@@ -9,7 +9,8 @@ The display has to be awake. Hover states are not covered; a state with "click:"
 Pictures are taken at 1280x800 points unless a state gives a size, and "frame:" sizes the reader's or player's window.
 A state with "connect:" runs the front door on the stand-in at that address ("connect:none" for no server found), and
 "allow:ask" has the stand-in's iPad ask to connect (see stand-in.py). "parts:" lists the optional parts the stand-in
-has, comma-separated ("parts:none" for none), for a server without Books or the VPN.
+has, comma-separated ("parts:none" for none), for a server without Books or the VPN, and "vpn-sites:" the search sites
+that go through the VPN ("vpn-sites:TV+Tracker").
 """
 import contextlib
 import hashlib
@@ -187,6 +188,9 @@ SHOTS = {
     'server-details-check': ('trouble', 'Home', 'window:server check:TV+Tracker', 'Both'),
     'server-details-check-ok': ('busy', 'Home', 'window:server check:Movie+Tracker', 'Light'),
     'server-details-check-type': ('busy', 'Home', 'window:server check:', 'Light'),
+    # TV Tracker through the VPN: Check a Site says so, with Stop Using the VPN, and its row in Server Details.
+    'server-details-check-vpn': ('trouble', 'Home', 'window:server check:TV+Tracker vpn-sites:TV+Tracker', 'Both'),
+    'server-details-indexers-vpn': ('trouble', 'Home', 'window:server scroll:end vpn-sites:TV+Tracker', 'Both'),
     'server-details-vpn-changing': ('changing', 'Home', 'window:server', 'Both'),
     # Settings' tabs: General, Playback (two shows' picks remembered, PREFERENCES), Downloads, Books (Sepia, Charter,
     # 1.25×), Discover (two services picked) and Devices.
@@ -473,6 +477,9 @@ def shoot(name, shot):
     media = next((word[6:] for word in state.split() if word.startswith('media:')), None)
     if media is not None:
         environment['MEDIA_MANAGER_STAND_IN_MEDIA'] = media
+    sites = next((word[10:] for word in state.split() if word.startswith('vpn-sites:')), None)
+    if sites:
+        environment['MEDIA_MANAGER_FIXTURE_VPN_SITES'] = sites.replace('+', ' ')
     door = front_door(state, environment)
     app = subprocess.Popen([APP, '-ApplePersistenceIgnoreState', 'YES'],
                            env=environment, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)

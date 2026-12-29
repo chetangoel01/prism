@@ -126,6 +126,10 @@ def verdicts(h):
     except h.Refused as error:
         check('check_site refuses what isn’t an address', 'isn’t a site’s address' in str(error))
 
+    def no_prowlarr(path):
+        raise OSError('Prowlarr isn’t answering')
+    h.prowlarr = no_prowlarr     # The checks below are of the network alone; Prowlarr's own test is in tests/site-vpn.py.
+
     def ask(network):
         network.install(h)
         return h.check_site(site, '')

@@ -74,7 +74,8 @@ actions, naming it, leaves that part's services out, lists no downloads without 
 without smaller copies. MEDIA_MANAGER_STAND_IN_MEDIA lists the kinds of media it is for, as serverInfo's `media`,
 comma-separated: movies, shows and books by default, books only with the books part. As the helper, a server for
 neither movies nor shows refuses their calls, and one for one of them leaves the other's titles out of the lists and
-its library; one not for books has no book parts.
+its library; one not for books has no book parts. Its downloads and the selector's rows leave out movies on a server
+not for them, and shows on one not for them, as no Radarr or Sonarr is there to grab them.
 KOReader sync (bookSyncState) is "reader" on sync.example.com, checked two minutes ago, with a place for the first
 three library ebooks: A Study in Scarlet's from the Kindle two hours ago, The Sign of Four's from SoundLeaf, and The War
 of the Worlds' from the asking device. Each place (bookSyncPlace) is at the start of chapter 2's third paragraph, and a matched book's
@@ -139,6 +140,7 @@ if 'books' not in MEDIA:     # As the helper: a server not for books has none of
     PARTS = [p for p in PARTS if p not in ('books', 'bookDownloads', 'readAlong', 'hardcover', 'koreaderSync')]
 PARTS = [*(kind for kind in ('movies', 'shows') if kind in MEDIA), *PARTS]
 VIDEO_PART = ('movies', 'shows')     # Either, as the helper's.
+VIDEO_KINDS = {'movie': 'movies', 'tv': 'shows'}     # A download's or a selector row's kind, as the kind of media.
 VIDEO_CALLS = ('search', 'title', 'request', 'requests', 'copies', 'allowOnce', 'takeCopy', 'person', 'genres',
                'discover', 'browse', 'explore', 'about', 'chart', 'abouts', 'episodes', 'episode', 'markWatched',
                'leaveWatching', 'movieLogo', 'episodeStill', 'videoPicture', 'searchAgain')
@@ -458,10 +460,13 @@ def downloads(state):
             download['detail'] = f"{download['downloadSpeed'] / 1e6:.1f} MB/s · {int(left // 60)} min"
         rows.append(download)
     rows = rows if 'vpn' in PARTS else []     # qBittorrent runs only behind the VPN.
+    # A server not for movies or not for shows has no Radarr or Sonarr to grab them, so none come down.
+    rows = [d for d in rows if d.get('kind') not in VIDEO_KINDS or VIDEO_KINDS[d['kind']] in MEDIA]
     going = [d for d in rows if d['group'] == 'active' and not d['paused']]
     with joining_file() as kept:
         joining = asking(kept)
-    return {'downloads': rows, 'finding': finding(elapsed) if 'selector' in PARTS else [], 'warnings': ['The media selector is offline.'] if MODE == 'warning' else [],
+    found = [f for f in finding(elapsed) if VIDEO_KINDS[f['kind']] in MEDIA] if 'selector' in PARTS else []
+    return {'downloads': rows, 'finding': found, 'warnings': ['The media selector is offline.'] if MODE == 'warning' else [],
             'freeSpace': 663_040_000_000, 'downloadSpeed': sum(d['downloadSpeed'] for d in going),
             'uploadSpeed': sum(d['uploadSpeed'] for d in going), **({'joining': joining} if joining else {})}
 
@@ -1290,7 +1295,9 @@ def offered_only(value):
 
 def offered(action, data):
     """A reply as the helper gives it for the kinds the stand-in is for: the library without the others' titles, and
-    a call for movies and shows without the other's titles in its lists."""
+    a call for movies and shows without the other's titles in its lists, the selector's rows included."""
+    if action == 'requests' and isinstance(data, dict):     # The selector's rows, of those kinds alone.
+        data = {**data, 'looking': [r for r in data['looking'] if VIDEO_KINDS.get(str(r['id']).split(':')[0]) in MEDIA]}
     if action == 'library' and isinstance(data, dict):
         data = {**data, **({} if 'movies' in MEDIA else {'movies': []}), **({} if 'shows' in MEDIA else {'shows': []}),
                 **({} if {'movies', 'shows'} & set(MEDIA) else {'videos': []})}

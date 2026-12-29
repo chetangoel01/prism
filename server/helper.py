@@ -9524,12 +9524,15 @@ def seerr_media(api, kind, tmdb, tvdb=None):
 
 
 def selector_jobs():
+    """The selector's jobs for the kinds of media the server is for: one of a kind setup was told to leave out is
+    no one's request now, and has no tab to show it."""
     if not SELECTOR:
         return []
     try:
-        return json.loads(Path(SELECTOR['status']).read_text()).get('jobs', [])
+        jobs = json.loads(Path(SELECTOR['status']).read_text()).get('jobs', [])
     except (OSError, ValueError):
         return []
+    return [j for j in jobs if isinstance(j, dict) and TYPE_KINDS.get(str(j.get('key')).split(':')[0]) in OFFERED]
 
 
 def own_downloads(app, records, belongs, torrents):

@@ -6,7 +6,8 @@ import SwiftUI
 struct ServerSettings: View {
     @Environment(Store.self) private var store
     @State private var settings: Settings?
-    @State private var quality: DownloadQuality?
+    /// Settings' own, as each kind's quality has a page of its own (QualityPage).
+    @Binding var quality: DownloadQuality?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -27,7 +28,7 @@ struct ServerSettings: View {
                     VPNSection()
                     if let settings = Binding($settings) { DownloadingSection(settings: settings) }
                 }
-                if let quality = Binding($quality), quality.wrappedValue.hasAny { QualitySection(quality: quality).id("quality") }
+                if let quality, quality.hasAny { QualitySection(quality: quality).id("quality") }
                 Section {
                     NavigationLink(value: SettingsPage.services) {
                         LabeledContent("Services") { ServicesSummary() }
@@ -65,49 +66,162 @@ struct ServerSettings: View {
         await services
     }
 
-    /// Nil from a helper older than release 17, which has no quality to read.
-    private func readQuality() async -> DownloadQuality? {
-        guard ServerParts.shared.release >= 17 else { return nil }
-        return try? await Helper.call("quality", timeout: 20)
-    }
+}
+
+/// Nil from a helper older than release 17, which has no quality to read.
+private func readQuality() async -> DownloadQuality? {
+    guard ServerParts.shared.release >= 17 else { return nil }
+    return try? await Helper.call("quality", timeout: 20)
 }
 
 /// The quality the server downloads movies and shows at, which Radarr and Sonarr take from the profile Seerr requests
-/// with: the same on every device. "Custom" stands for a profile set up some other way, until a choice is made.
+/// with: the same on every device. Each kind opens its own page (QualityPage).
 private struct QualitySection: View {
-    @Binding var quality: DownloadQuality
-    @Environment(Store.self) private var store
-    /// The change on its way, shown at once.
-    @State private var asked: (kind: String, choice: Int)?
+    let quality: DownloadQuality
 
     var body: some View {
         Section {
-            if let movies = quality.movies { row("Movies", kind: "movies", movies) }
-            if let shows = quality.shows { row("TV Shows", kind: "shows", shows) }
+            if let movies = quality.movies { row("Movies", page: .movieQuality, movies) }
+            if let shows = quality.shows { row("TV Shows", page: .showQuality, shows) }
         } header: {
             Text("Download Quality")
         } footer: {
-            Text(quality.explanation)
+            Text("For new requests and titles still being looked for, on every device.")
         }
     }
 
-    @ViewBuilder private func row(_ title: String, kind: String, _ now: DownloadQuality.Kind) -> some View {
+    @ViewBuilder private func row(_ title: String, page: SettingsPage, _ now: DownloadQuality.Kind) -> some View {
         if let choice = now.choice {
-            Picker(title, selection: Binding(get: { asked.flatMap { $0.kind == kind ? $0.choice : nil } ?? choice }, set: { save(kind, $0) })) {
-                if choice == 0 { Text(DownloadQuality.name(0)).tag(0) }
-                ForEach(DownloadQuality.choices, id: \.self) { Text(DownloadQuality.name($0)).tag($0) }
-            }
-            .disabled(asked != nil)
+            NavigationLink(value: page) { LabeledContent(title, value: DownloadQuality.name(choice)) }
         } else {
             LabeledContent(title, value: "Unknown")
             if let problem = now.problem { Outcome(problem).font(.subheadline) }
         }
     }
+}
 
-    private func save(_ kind: String, _ choice: Int) {
-        asked = (kind, choice)
+/// One kind's download quality on a page of its own: the quality ("Custom" for a profile set up some other way, until
+/// a choice is made), then File Size, HDR and Remux within it. A helper older than release 19 has the quality alone.
+struct QualityPage: View {
+    /// "movies" or "shows".
+    let kind: String
+    @Binding var quality: DownloadQuality?
+    @Environment(Store.self) private var store
+    /// The change on its way, shown at once: "choice", "size", "hdr" or "remux", and its value.
+    @State private var asked: (option: String, value: String)?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            page
+                .task(id: quality != nil) {
+                    // "scroll:end" shows Remux, for tests/phone-screens.py.
+                    guard quality != nil, Preview.word("scroll") == "end" else { return }
+                    try? await Task.sleep(for: .seconds(1))
+                    proxy.scrollTo("end", anchor: .bottom)
+                }
+        }
+    }
+
+    private var page: some View {
+        List {
+            if let now = quality?.kind(kind) {
+                if let choice = now.choice {
+                    sections(now, choice)
+                } else {
+                    Section {
+                        LabeledContent("Quality", value: "Unknown")
+                        if let problem = now.problem { Outcome(problem).font(.subheadline) }
+                    }
+                }
+            } else if quality == nil {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+        }
+        .navigationTitle(kind == "movies" ? "Movies" : "TV Shows")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await store.pulled { if let read = await readQuality() { quality = read } } }
+        .task { if quality == nil, let read = await readQuality() { quality = read } }     // Opened straight here.
+    }
+
+    @ViewBuilder private func sections(_ now: DownloadQuality.Kind, _ choice: Int) -> some View {
+        Section {
+            Picker("Quality", selection: binding("choice", String(choice))) {
+                if choice == 0 { Text(DownloadQuality.name(0)).tag("0") }
+                ForEach(DownloadQuality.choices, id: \.self) { Text(DownloadQuality.name($0)).tag(String($0)) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            .disabled(asked != nil)
+        } header: {
+            Text("Quality")
+        } footer: {
+            Text(now.explanation)
+        }
+        if let size = now.size {
+            Section {
+                Picker("File Size", selection: binding("size", size)) {
+                    if !DownloadQuality.sizes.contains(size) { Text(DownloadQuality.name(size: size)).tag(size) }
+                    ForEach(DownloadQuality.sizes, id: \.self) { option in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(DownloadQuality.name(size: option))
+                            if let hint = now.sizeHint(option) { Text(hint).font(.subheadline).foregroundStyle(.secondary) }
+                        }
+                        .tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                .disabled(asked != nil)
+            } header: {
+                Text("File Size")
+            } footer: {
+                Text(now.sizeExplanation)
+            }
+        }
+        if let hdr = now.hdr {
+            Section {
+                Picker("HDR", selection: binding("hdr", hdr)) {
+                    if !DownloadQuality.hdrs.contains(hdr) { Text(DownloadQuality.name(hdr: hdr)).tag(hdr) }
+                    ForEach(DownloadQuality.hdrs, id: \.self) { Text(DownloadQuality.name(hdr: $0)).tag($0) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                .disabled(asked != nil)
+            } header: {
+                Text("HDR")
+            } footer: {
+                Text(now.hdrExplanation)
+            }
+        }
+        if let remux = now.remux {
+            Section {
+                Toggle("Remux", isOn: Binding(get: { asked?.option == "remux" ? asked?.value == "true" : remux },
+                                              set: { save("remux", $0 ? "true" : "false") }))
+                    .disabled(asked != nil || ![2160, 1080].contains(choice))
+                    .id("end")
+            } footer: {
+                Text(now.remuxExplanation)
+            }
+        }
+    }
+
+    /// An option's value, or the change on its way.
+    private func binding(_ option: String, _ value: String) -> Binding<String> {
+        Binding(get: { asked?.option == option ? asked?.value ?? value : value }, set: { save(option, $0) })
+    }
+
+    private func save(_ option: String, _ value: String) {
+        guard asked == nil else { return }
+        asked = (option, value)
+        let sent = option == "remux" ? (value == "true") as Any : value as Any
         Task {
-            do { quality = try await Helper.call("setQuality", ["kind": kind, "choice": choice], timeout: 30) } catch { store.alert = changeProblem(error) }
+            do {
+                quality = option == "choice"
+                    ? try await Helper.call("setQuality", ["kind": kind, "choice": Int(value) ?? 0], timeout: 30)
+                    : try await Helper.call("setQualityOption", ["kind": kind, "option": option, "value": sent], timeout: 30)
+            } catch {
+                store.alert = changeProblem(error)
+            }
             asked = nil
         }
     }

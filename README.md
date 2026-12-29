@@ -129,7 +129,8 @@ Server Details. The window follows the Mac's light or dark appearance.
   kept on the server, so every Mac, iPhone and iPad uses the same: audio and subtitle languages, the shows whose picks
   are remembered, the reader's look, the audiobook speed, your streaming services and which ratings show. The rest is
   this Mac's own: notifications, appearance, streaming quality, and how downloads to this Mac are kept. Downloads also
-  has the quality the server downloads movies and TV shows at, 4K, 1080p or 720p, the same on every device (see
+  has the quality the server downloads movies and TV shows at, 4K, 1080p or 720p, with File Size, HDR and Remux, the
+  same on every device (see
   [Download quality](#download-quality)). Devices lists every device with a key, a device asking to connect, and Add
   with a Code… (see [Connecting](#connecting)).
 
@@ -199,8 +200,8 @@ on the server: a reply never carries one, and a stream's address carries only th
   and Jellyfin's own settings stay in their own web pages. There are two exceptions. A finish choice in Settings →
   Downloads first turns off Remove Completed in Radarr's and Sonarr's qBittorrent, which they turn on themselves and
   which would take a finished download out of qBittorrent, files and all, whatever the choice says. Download Quality
-  changes the qualities allowed in one quality profile of Radarr's or Sonarr's, and its cutoff (see
-  [Download quality](#download-quality)).
+  changes the qualities allowed in one quality profile of Radarr's or Sonarr's, its cutoff and the scores of Prism's own
+  two HDR formats in it, and the preferred sizes in their quality definitions (see [Download quality](#download-quality)).
 - Resume and Resume All leave finished downloads alone, so nothing starts sharing again by accident. Clearing finished
   downloads from the list (Settings → Downloads) is off until you choose it, and keeps their files.
 - Changing the VPN's country or reconnecting stops downloads for a few minutes. If a new country doesn't connect, the
@@ -277,21 +278,39 @@ Skipper plugin (Skip Intro, and Up Next as the credits start).
 
 ### Download quality
 
-Settings → Downloads on a Mac (at its top), and the server's page of Settings on an iPhone or iPad, has Download Quality: Movies and
-TV Shows, each 4K, 1080p or 720p, the same on every device. 4K takes a 1080p copy while no 4K one is shared, and swaps
-it for 4K once one is. A lower choice never replaces a copy you have.
+Settings → Downloads on a Mac (at its top, Movies or TV Shows picked above), and the server's page of Settings on an
+iPhone or iPad (a page for each), has Download Quality, the same on every device. Movies and TV Shows each have:
 
-The helper (`quality` and `setQuality`) changes the quality profile of Radarr's or Sonarr's that Seerr requests with,
-its default server's, so new requests take it, and so do the titles on that profile still being looked for. A title
-given another profile in Radarr or Sonarr keeps that one. Only the qualities the profile allows (HDTV, WEBRip, WEB-DL
-and Bluray at the chosen resolutions) and its cutoff change, and, where no media selector does the upgrading, that it
-upgrades. Its custom formats, their scores and the rest stay as they were. No choice allows a remux or a disc image
-(30 to 100 GB a movie) or anything under 720p. A profile that allows those, as Radarr's own Any does, shows as Custom
-until a choice is made. The profile as it was before Prism first changed it is kept in `quality-before.json`, beside
-`settings.json`, to put back by hand.
+- **Quality**: 4K, 1080p or 720p. 4K takes a 1080p copy while no 4K one is shared, and swaps it for 4K once one is. A
+  lower choice never replaces a copy you have.
+- **File Size**: Smaller, Balanced or Largest, the size Radarr or Sonarr goes for when there's a choice. Balanced is
+  about 16 GB for a two-hour movie at 4K and 5 GB at 1080p; Smaller about 6 and 2; Largest the biggest copy shared.
+- **HDR**: Prefer Dolby Vision, Prefer HDR10 or Either. An HDR copy comes before one without either way.
+- **Remux**: the disc's own picture and sound, untouched, 30 to 100 GB a movie, at 1080p or 4K. Off unless turned on.
 
-A new server starts at 1080p: setup makes a profile named Prism in Radarr and in Sonarr, from their own Any with only
-1080p allowed, and links Seerr to it. A server set up before keeps the profile it has.
+The helper (`quality`, `setQuality` and `setQualityOption`) changes the quality profile of Radarr's or Sonarr's that
+Seerr requests with, its default server's, so new requests take it, and so do the titles on that profile still being
+looked for. A title given another profile in Radarr or Sonarr keeps that one.
+
+- Quality changes only the qualities the profile allows (HDTV, WEBRip, WEB-DL and Bluray at the chosen resolutions, and
+  their remuxes with Remux on) and its cutoff, and, where no media selector does the upgrading, that it upgrades. Nothing
+  under 720p is allowed, nor a disc image. A profile that allows those, as Radarr's own Any does, shows as Custom until
+  a choice is made.
+- File Size sets the preferred size of each quality from 720p up in Radarr's or Sonarr's quality definitions (130, 45
+  and 20 MB a minute at 4K, 1080p and 720p for Balanced; 50, 15 and 8 for Smaller; none, so the largest, for Largest),
+  kept within each one's least and most. Quality definitions are the app's own, so this is for every profile in it.
+- HDR makes two custom formats of Prism's own the first time, `Prism: Dolby Vision` and `Prism: HDR10` (HDR without
+  Dolby Vision), by release name, and scores them in the profile: 60 and 30, 30 and 60, or 40 each. Other formats and
+  their scores stay as they were. Scores set another way show as Custom.
+- Remux allows the profile's remuxes at the chosen resolutions. The cutoff stays where it was, so a copy you have isn't
+  upgraded to one.
+
+What Prism first changes is kept as it was in `quality-before.json`, beside `settings.json`, to put back by hand: each
+profile, and the quality definitions.
+
+A new server starts at 1080p, Balanced, Either and without Remux: setup makes a profile named Prism in Radarr and in
+Sonarr, from their own Any with only 1080p allowed, and links Seerr to it. A server set up before keeps the profile and
+sizes it has.
 
 ### The front door
 
@@ -922,8 +941,9 @@ main and each pull request that touches the server or the tests (`.github/workfl
   setup adding qBittorrent with it off and turning it off in one already there, setup's end asking for an indexer only
   while Prowlarr has none, and an LG TV nobody named listed as "LG 55″ TV". It takes a second.
 - `tests/quality.py` checks Download Quality against a made-up Radarr, Sonarr and Seerr: which profile is read and as
-  which choice, what a change sends (only that profile, its other settings kept, a mixed group split), refusals, a
-  server without Sonarr, and the Prism profile setup makes for a new server. It takes a second.
+  which choice, what a change sends (only that profile, its other settings kept, a mixed group split), File Size, HDR
+  and Remux (Radarr's and Sonarr's remuxes, the formats' patterns on release names), refusals, a server without Sonarr,
+  and the Prism profile setup makes for a new server. It takes a second.
 - `tests/explore.py` checks Explore's lists against a made-up Seerr: how many votes Top Rated asks for, and for fewer
   where a genre or a language has few titles with as many.
 - `tests/play-start.py` checks how a play starts against a made-up Jellyfin: the piece at the resume point asked for

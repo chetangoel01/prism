@@ -143,6 +143,7 @@ SHOTS = {
     'settings-notifications': 'tab:home settings:notifications notify:allowed',
     'settings-notifications-denied': 'tab:home settings:notifications notify:denied',
     'requests': 'tab:requests',
+    'requests-lines': 'tab:requests scroll:asked',     # Your Requests, each with what became of it.
     'discover-rows': 'tab:requests scroll:trending',
     'discover-coming': 'tab:requests scroll:coming',
     'discover-ask': 'tab:requests ask:1',

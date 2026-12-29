@@ -108,6 +108,7 @@ struct RequestsScreen: View {
                     }
                 }
             }
+            .id("asked")
         }
         if !upgrades.isEmpty {
             VStack(alignment: .leading, spacing: 10) {

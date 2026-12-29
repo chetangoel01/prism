@@ -27,6 +27,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = []
@@ -196,6 +197,19 @@ def run(h, home):
           and rows['vpn']['words'].startswith('Downloads are off: this server has no VPN.'), str(rows))
     h.VPN = vpn
     fake.clients['radarr'] = [{'enable': True}]
+
+    # Radarr and Sonarr hanging: each read waits out its timeout, but all at once, so Server Details still answers.
+    arr = fake.arr
+
+    def hangs(app, path, timeout=5):
+        time.sleep(0.4)
+        return arr(app, path, timeout)
+    fake.arr = hangs
+    began = time.monotonic()
+    missing(h, fake)
+    took = time.monotonic() - began
+    check('Every read goes at once: four slow reads take one read’s time', took < 0.9, f'{took:.2f} s')
+    fake.arr = arr
 
     h.SELECTOR = {'status': '/nonexistent', 'agent': 'made.up'}
     fake.has = {'radarr': [], 'sonarr': []}

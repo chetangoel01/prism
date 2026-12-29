@@ -295,10 +295,12 @@ import SwiftUI
     }
 
     /// Repair… in Server Details: setup again with the answers it was given and no new VPN file, which keeps the
-    /// tunnel's. Each step does only what's missing, so it puts back whatever went.
+    /// tunnel's, or the copy still waiting from a run that stopped before the tunnel took it. Each step does only
+    /// what's missing, so it puts back whatever went.
     func repair() async throws {
         let (media, name, tvs) = try given("Run setup again in Terminal.")
-        try await start(media: URL(filePath: media), name: name, vpn: nil, tvs: tvs)
+        let waiting = FileManager.default.fileExists(atPath: Self.vpnCopy.path) ? Self.vpnCopy : nil
+        try await start(media: URL(filePath: media), name: name, vpn: waiting, tvs: tvs)
     }
 
     /// The answers setup was given: this app's, or for a server set up in Terminal, setup.json's.

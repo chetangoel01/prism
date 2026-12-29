@@ -59,7 +59,7 @@ def main():
     home = tempfile.mkdtemp(prefix='check-site-')
     try:
         h = load(home)
-        real = {name: getattr(h, name) for name in ('handshake', 'first_page', 'looked_up', 'looked_up_publicly')}
+        real = {name: getattr(h, name) for name in ('handshake', 'reaches', 'first_page', 'looked_up', 'looked_up_publicly')}
         verdicts(h)
         for name, function in real.items():
             setattr(h, name, function)
@@ -80,6 +80,7 @@ class Network:
         self.shakes = {'made-up-site.example': 'ok', 'example.com': 'ok'}
         self.page = (200, {'server': 'nginx'}, '<html>Made-up site</html>')
         self.connected = []
+        self.plain = 'ok'     # A plain connection, for an http site.
 
     def install(self, h):
         h.looked_up = lambda host: self.own
@@ -90,6 +91,11 @@ class Network:
             self.connected.append(address)
             return self.shakes[name]
         h.handshake = handshake
+
+        def reaches(address, port):
+            self.connected.append(address)
+            return self.plain
+        h.reaches = reaches
 
         def first_page(address, port, host, scheme):
             self.connected.append(address)
@@ -177,6 +183,18 @@ def verdicts(h):
     network.install(h)
     answer = h.check_site(f'http://{site}', '')
     check('A plain http site skips the secure step', answer['verdict'] == 'ok' and len(answer['steps']) == 2, str(answer))
+    network.plain = 'refused'
+    answer = h.check_site(f'http://{site}:8080', '')
+    check('…and one that turns the connection away is down, not “stopped answering”', answer['verdict'] == 'down'
+          and answer['steps'][-1] == {'name': 'Connection', 'ok': False, 'words': 'The address turns the connection away.'},
+          str(answer))
+
+    network = Network()
+    network.own, network.public = [], None
+    answer = ask(network)
+    check('Public DNS that can’t be asked doesn’t make a hidden site “not found”', answer['verdict'] == 'dns'
+          and 'isn’t found anywhere' not in answer['words'] and answer['steps'][-1]['name'] == 'Public DNS'
+          and not answer['steps'][-1]['ok'] and not network.connected, str(answer))
 
 
 def for_real(h, home):
@@ -219,6 +237,8 @@ def for_real(h, home):
     free = unused.getsockname()[1]
     unused.close()
     check('Nothing listening, for real', h.handshake('127.0.0.1', free, 'made-up-site.example') == 'refused')
+    check('A plain connection, for real', h.reaches('127.0.0.1', port) == 'ok')
+    check('…and none, for real', h.reaches('127.0.0.1', free) == 'refused')
     listener.close()
 
 

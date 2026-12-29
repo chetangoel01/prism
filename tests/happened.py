@@ -227,6 +227,16 @@ def run(h):
     check('A season all in the library has no row', (3000, 4) not in rows, str(sorted(rows)))
     check('Each row names the show, by both its numbers', one.get('title') == 'Made-Up Show' and one.get('tvdbId') == 2000
           and one.get('id') == 'tv:202', str(one))
+    # Radarr and Sonarr hanging: each list waits out its timeout, but both at once.
+    def hangs(app, path, timeout=5):
+        if path in ('movie', 'series'):
+            time.sleep(0.4)
+        return fake(app, path, timeout)
+    began = time.monotonic()
+    h.arr = hangs
+    h.what_happened([request(1, 'movie', tmdb=101), request(31, 'tv', tmdb=3000, tvdb=2000)], [])
+    took = time.monotonic() - began
+    check('Radarr’s and Sonarr’s are read at once', took < 0.75, f'{took:.2f} s')
     every = said(h, fake, [request(31, 'tv', tmdb=3000, tvdb=2000)])
     check('A request naming no season is about every one', sorted(k[1] for k in every) == [1, 2, 3], str(sorted(every)))
 

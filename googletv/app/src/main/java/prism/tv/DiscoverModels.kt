@@ -162,9 +162,10 @@ data class Asked(val type: String, val title: String, val year: String, val pict
             }
             for (job in o.optJSONArray("looking").each { it }) {
                 if (job.flag("upgrade") != false) continue
-                val type = if (job.optString("id").startsWith("tv:")) "tv" else "movie"
                 val tmdb = job.number("tmdbId")?.toInt()
                 val tvdb = job.number("tvdbId")?.toInt()
+                // A show's row the helper keys by its request ("request:12", one Sonarr wasn't given) still names its TVDB ID.
+                val type = if (job.optString("id").startsWith("tv:") || tvdb != null) "tv" else "movie"
                 val title = if (tmdb == null) job.optString("title").replace(Regex(" S\\d+E\\d+$"), "") else job.optString("title")
                 val item = find(type, tmdb, tvdb, title)
                     ?: Item(type, title, "", job.text("picture"), tmdb, tvdb).also { items.add(it) }

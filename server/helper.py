@@ -1512,11 +1512,12 @@ def categories(site):
     return found
 
 
-def unsynced(on):
+def unsynced(on, links, theirs):
     """Prowlarr's sites that Radarr or Sonarr should have and doesn't: those with a category the app takes, and a tag
     it has, if it has any, as Prowlarr itself sends them. Radarr turns down a site it can't reach, and Prowlarr then
-    leaves it out without a word anywhere Prism shows. An app Prowlarr isn't linked to at all is setup's to put back."""
-    rows, linked = [], {a.get('implementation'): a for a in prowlarr('applications') if a.get('syncLevel') != 'disabled'}
+    leaves it out without a word anywhere Prism shows. An app Prowlarr isn't linked to at all is setup's to put back.
+    `links` is Prowlarr's applications, and `theirs` each app's own sites, or the error that came in their place."""
+    rows, linked = [], {a.get('implementation'): a for a in links if a.get('syncLevel') != 'disabled'}
     for app, name in MANAGERS.items():
         link = linked.get(name)
         if not link:
@@ -1525,10 +1526,10 @@ def unsynced(on):
             continue
         fields = {f.get('name'): f.get('value') for f in link.get('fields') or []}
         takes = set(fields.get('syncCategories') or []) | set(fields.get('animeSyncCategories') or [])
-        try:
-            tags, sites = set(link.get('tags') or []), arr(app, 'indexer')
-        except Exception:
+        sites = theirs.get(app)
+        if not isinstance(sites, list):
             continue     # Left out, not missing.
+        tags = set(link.get('tags') or [])
         left = [s['name'] for s in on if categories(s) & takes and (not tags or tags & set(s.get('tags') or []))
                 and not synced(app, sites, s.get('id'), s.get('name'))]
         if left:
@@ -1553,33 +1554,44 @@ def forwarding():
 def missing():
     """What stops requests from finding or downloading anything, each read on its own: one that can't be read is left
     out, never reported missing. A server with a media selector finds its own copies, so its Radarr and Sonarr have no
-    search sites or download client by design."""
-    rows = []
+    search sites or download client by design. Every read goes at once: Server Details waits on this, and an app that
+    hangs then costs one timeout, not one for each read."""
+    def read(job):
+        try:
+            return job.result() if job else None
+        except Exception as error:
+            return error
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        sites = pool.submit(prowlarr, 'indexer')
+        links = None if SELECTOR else pool.submit(prowlarr, 'applications')
+        theirs = {} if SELECTOR else {app: pool.submit(arr, app, 'indexer') for app in MANAGERS}
+        port = pool.submit(forwarding) if VPN else None
+        clients = {} if SELECTOR or not VPN else {app: pool.submit(arr, app, 'downloadclient') for app in MANAGERS}
+    rows, found = [], read(sites)
     try:
-        on = [site for site in prowlarr('indexer') if site.get('enable') is True]
+        on = [site for site in found if site.get('enable') is True]
     except Exception:
         on = None
     if on == []:
         rows.append(lack('indexer', 'prowlarr', 'Search Sites', 'None yet',
                          'Prowlarr has no search sites, so nothing you request can be found. Add one in Prowlarr.'))
-    elif on and not SELECTOR:
+    elif on and not SELECTOR and isinstance(listed := read(links), list):
         with contextlib.suppress(Exception):
-            rows += unsynced(on)
+            rows += unsynced(on, listed, {app: read(job) for app, job in theirs.items()})
     if not VPN:
         rows.append(lack('vpn', 'vpn', 'Downloads', 'Off',
                          'Downloads are off: this server has no VPN. Choose your VPN’s WireGuard file to turn them on.'))
         return rows
-    with contextlib.suppress(Exception):
-        if forwarding() is False:
-            rows.append(lack('forwarding', 'vpn', 'Port Forwarding', 'Off',
-                             'The VPN doesn’t forward a port, so fewer people can send you a download and it can be '
-                             'slow. Choose a WireGuard file made with port forwarding (NAT-PMP) on.'))
+    if read(port) is False:
+        rows.append(lack('forwarding', 'vpn', 'Port Forwarding', 'Off',
+                         'The VPN doesn’t forward a port, so fewer people can send you a download and it can be '
+                         'slow. Choose a WireGuard file made with port forwarding (NAT-PMP) on.'))
     for app, name in MANAGERS.items():
-        with contextlib.suppress(Exception):
-            if not SELECTOR and not any(c.get('enable') for c in arr(app, 'downloadclient')):
-                rows.append(lack(f'client-{app}', 'repair', name, 'No download client',
-                                 f'{name} has no download client, so it can’t download what it finds. Repair puts '
-                                 'qBittorrent back.'))
+        given = read(clients.get(app))
+        if isinstance(given, list) and not any(isinstance(c, dict) and c.get('enable') for c in given):
+            rows.append(lack(f'client-{app}', 'repair', name, 'No download client',
+                             f'{name} has no download client, so it can’t download what it finds. Repair puts '
+                             'qBittorrent back.'))
     return rows
 
 
@@ -1684,6 +1696,17 @@ def handshake(address, port, name, checked=True):
         plain.close()
 
 
+def reaches(address, port):
+    """A plain connection to one address, for a site without TLS: 'ok', 'refused' or 'timeout'."""
+    try:
+        socket.create_connection((address, port), timeout=5).close()
+    except ConnectionRefusedError:
+        return 'refused'
+    except OSError:
+        return 'timeout'
+    return 'ok'
+
+
 def first_page(address, port, host, scheme):
     """The status, headers and the start of the page the site sends to a program, as Prowlarr's request is: connected
     to the address found, and named, and checked, by the host."""
@@ -1732,17 +1755,23 @@ def check_site(address, indexer):
             return said('dns', f'This network hides {host}: its DNS gives no address on the internet for it, while '
                                'public DNS does. The router or internet provider blocks the site by name. Choose '
                                'another site, or change this server’s DNS to a public one, such as 1.1.1.1.')
+        if public is None:     # Not "no such name": a network that hides sites often stops public DNS too.
+            step('Public DNS', False, 'Public DNS couldn’t be asked from this network.')
+            return said('dns', f'This network’s DNS gives no address on the internet for {host}, and public DNS '
+                               'couldn’t be asked from here to compare. The router or internet provider may block '
+                               'the site by name, or the name may be wrong. Check the address, choose another site, '
+                               'or change this server’s DNS to a public one, such as 1.1.1.1.')
         return said('missing', f'{host} isn’t found anywhere: the name doesn’t exist, or the site has gone. Check the '
                                'address, or choose another site.')
     step('Name lookup', True, f'Found at {reachable[0]}.')
     first = reachable[0]
+    shake = handshake(first, port, host) if scheme == 'https' else reaches(first, port)
+    if shake in ('refused', 'timeout'):
+        step('Connection', False, 'Nothing answers at that address.' if shake == 'timeout'
+             else 'The address turns the connection away.')
+        return said('down', f'{host} doesn’t answer from this network. The site may be down, or the network blocks '
+                            'its address. Try again later, or choose another site.')
     if scheme == 'https':
-        shake = handshake(first, port, host)
-        if shake in ('refused', 'timeout'):
-            step('Connection', False, 'Nothing answers at that address.' if shake == 'timeout'
-                 else 'The address turns the connection away.')
-            return said('down', f'{host} doesn’t answer from this network. The site may be down, or the network blocks '
-                                'its address. Try again later, or choose another site.')
         if shake == 'dropped':
             step('Secure connection', False, 'Cut off as soon as the connection named the site.')
             other = handshake(first, port, 'example.com', checked=False)
@@ -5389,16 +5418,21 @@ def what_happened(listed, looking):
     waiting = [r for r in listed if not r['done'] and r['status'] in ('Looking or downloading', 'Requested', 'Partly in your library')
                and (r['type'] == 'movie' and r['tmdbId'] and ('movie', r['tmdbId']) not in told_tmdb
                     or r['type'] == 'tv' and r['tvdbId'] and r['tvdbId'] not in told_tvdb and ('tv', r['tmdbId']) not in told_tmdb)]
-    rows, seen = [], set()
+    seen = set()
     if not waiting:
-        return rows
+        return []
 
     def row(key, title, reason, picture, tmdb, tvdb, season=None, episodes=()):
         return {'id': key, 'title': safe(title)[:200], 'reason': reason, 'brief': in_brief(reason), 'why': '', 'picture': picture,
                 'season': season,
                 'episodes': sorted(episodes), 'state': None, 'next': 0, 'upgrade': False, 'allowed': [],
                 'tmdbId': media_id(tmdb), 'tvdbId': media_id(tvdb)}
-    if any(r['type'] == 'movie' for r in waiting):
+
+    # Radarr's and Sonarr's at once: one that hangs costs its own timeout, not both.
+    def movie_rows():
+        found = []
+        if not any(r['type'] == 'movie' for r in waiting):
+            return found
         with contextlib.suppress(Exception):
             radarr, movies = Manager('radarr'), {m.get('tmdbId'): m for m in arr('radarr', 'movie', timeout=15)}
             for request in [r for r in waiting if r['type'] == 'movie']:
@@ -5408,8 +5442,8 @@ def what_happened(listed, looking):
                 movie = movies.get(request['tmdbId'])
                 with contextlib.suppress(Exception):
                     if not movie:
-                        rows.append(row(f"request:{request['id']}", request['title'], 'Radarr hasn’t been given it yet.',
-                                        request['picture'], request['tmdbId'], None))
+                        found.append(row(f"request:{request['id']}", request['title'], 'Radarr hasn’t been given it yet.',
+                                         request['picture'], request['tmdbId'], None))
                         continue
                     if movie.get('hasFile') or movie['id'] in radarr.facts()['queued']:
                         continue
@@ -5423,20 +5457,28 @@ def what_happened(listed, looking):
                     if not reason:
                         reason = radarr.happened(radarr.history(f"history/movie?movieId={movie['id']}"), epoch(movie.get('lastSearchTime')),
                                                  epoch(movie.get('added')), movie.get('monitored'))
-                    rows.append(row(f"movie:{movie['id']}", movie.get('title') or request['title'], reason, poster(movie) or request['picture'],
-                                    movie.get('tmdbId'), None))
-    if any(r['type'] == 'tv' for r in waiting):
+                    found.append(row(f"movie:{movie['id']}", movie.get('title') or request['title'], reason, poster(movie) or request['picture'],
+                                     movie.get('tmdbId'), None))
+        return found
+
+    def show_rows():
+        found = []
+        if not any(r['type'] == 'tv' for r in waiting):
+            return found
         with contextlib.suppress(Exception):
             sonarr, shows = Manager('sonarr'), {s.get('tvdbId'): s for s in arr('sonarr', 'series', timeout=15)}
             for tvdb in dict.fromkeys(r['tvdbId'] for r in waiting if r['type'] == 'tv'):
                 show, asked = shows.get(tvdb), [r for r in waiting if r['type'] == 'tv' and r['tvdbId'] == tvdb]
                 with contextlib.suppress(Exception):
                     if not show:
-                        rows.append(row(f"request:{asked[0]['id']}", asked[0]['title'], 'Sonarr hasn’t been given it yet.',
-                                        asked[0]['picture'], asked[0]['tmdbId'], tvdb))
+                        found.append(row(f"request:{asked[0]['id']}", asked[0]['title'], 'Sonarr hasn’t been given it yet.',
+                                         asked[0]['picture'], asked[0]['tmdbId'], tvdb))
                         continue
-                    rows += show_happened(sonarr, show, {n for r in asked for n in r['seasons']}, row)
-    return rows
+                    found += show_happened(sonarr, show, {n for r in asked for n in r['seasons']}, row)
+        return found
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        parts = [pool.submit(movie_rows), pool.submit(show_rows)]
+    return [one for part in parts for one in part.result()]
 
 
 def show_happened(sonarr, show, seasons, row):

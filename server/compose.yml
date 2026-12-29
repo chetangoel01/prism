@@ -5,8 +5,8 @@
 # `docker compose up -d` from it.
 #
 # Every container but the VPN's uses the host's network, so each service is at 127.0.0.1 on the same port as on a Mac,
-# and listens where it does there: Radarr, Sonarr, Prowlarr, Bazarr, Seerr and the front door on 127.0.0.1 only, and
-# Jellyfin and Audiobookshelf on every address, as phones stream from them at the server's tailnet address. With a VPN,
+# and listens where it does there: Radarr, Sonarr, Prowlarr, Bazarr, Seerr, Shelfmark and the front door on 127.0.0.1
+# only, and Jellyfin and Audiobookshelf on every address, as phones stream from them at the server's tailnet address. With a VPN,
 # Gluetun is on a network of its own with qBittorrent inside it, and publishes qBittorrent's port 8080 on 127.0.0.1
 # only. Nothing else is published, since Docker's published ports go around the firewall. Each runs as the person, so
 # the files are theirs. Each image is
@@ -113,6 +113,23 @@ services:
     volumes:
       - ${DATA}/audiobookshelf/config:/config
       - ${DATA}/audiobookshelf/metadata:/metadata
+      - ${MEDIA}:/data
+    restart: unless-stopped
+
+  # Shelfmark, which finds books on Prowlarr's sites and has qBittorrent get them into books/. Its settings, with its
+  # key, Prowlarr's and qBittorrent's login, are in shelfmark.env (mode 600), which setup writes for a server for books.
+  # The image without the browser direct downloads would need: setup leaves them off.
+  shelfmark:
+    image: ghcr.io/calibrain/shelfmark-lite:1.9.1@sha256:3c48526d7db3e028130854b0d77fb16102e64afd873a90ce308c0319312c0701
+    container_name: shelfmark
+    profiles: [books]
+    network_mode: host
+    user: ${UID}:${GID}
+    env_file:
+      - path: shelfmark.env
+        required: false
+    volumes:
+      - ${DATA}/shelfmark:/config
       - ${MEDIA}:/data
     restart: unless-stopped
 

@@ -2023,3 +2023,10 @@ The small ones of the same review (Dec 23, 2026)
      services the kinds left out and keeps their media, settings and programs. The helper's serverInfo says which kinds
      the server is for, refuses Discover's calls on one for neither movies nor shows, and leaves out of its lists the
      titles of a kind it isn't for.) `tests/kinds.py`; the apps by hand, with `MEDIA_MANAGER_STAND_IN_MEDIA`.
+736. A server for books has no way to get one: Get Ebook and Get Audiobook are missing, or Shelfmark sends a book
+     somewhere the book folder isn't, to a direct-download site, or to AudiobookBay, which a new server never set up; or
+     it runs as python3, so macOS can't say which program asks about the media, signs in with its own password, or is
+     built again at every run. (Setup builds Shelfmark from its pinned release with uv and Node, runs it on a copy of
+     Python named shelfmark, gives it the one password, Prowlarr and qBittorrent, and keeps Prowlarr as the source for
+     both formats in `settings.json`. In Docker it is a container in the books profile.) `tests/kinds.py`;
+     `tests/vm.py kinds`.

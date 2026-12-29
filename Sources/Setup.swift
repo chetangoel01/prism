@@ -66,7 +66,7 @@ import SwiftUI
     static let allKinds = ["movies", "shows", "books"]
     /// The services each kind needs, as setup.py's NEEDED has them. Any other, such as Prowlarr, every server has.
     static let needs = ["movies": ["jellyfin", "radarr", "seerr", "bazarr"], "shows": ["jellyfin", "sonarr", "seerr", "bazarr"],
-                        "books": ["audiobookshelf"]]
+                        "books": ["audiobookshelf", "shelfmark"]]
 
     /// Whether setup installs this service for these kinds of media.
     static func isNeeded(_ service: String, by kinds: [String]) -> Bool {

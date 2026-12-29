@@ -233,7 +233,7 @@ private struct SetupQuestions: View {
 
     /// The programs Prism installs for the kinds chosen, beside Prowlarr and the downloads, which every server has.
     private var programs: String {
-        let names = ["Jellyfin", "Radarr", "Sonarr", "Seerr", "Bazarr", "Audiobookshelf"]
+        let names = ["Jellyfin", "Radarr", "Sonarr", "Seerr", "Bazarr", "Audiobookshelf", "Shelfmark"]
             .filter { Setup.isNeeded($0.lowercased(), by: Array(kinds)) }
         return names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names.last!
     }

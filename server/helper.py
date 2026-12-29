@@ -2226,6 +2226,9 @@ def media(wait=MEDIA_WAIT, only=None):
         with audiobookshelf(wait) as call:
             return json.loads(call(f'/api/filesystem?path={inside}'))['directories']
 
+    def book_destination():     # Shelfmark's own check that it can write in the books folder it puts books in.
+        return shelfmark()('/api/settings/downloads/action/test_destination', {}).get('success')
+
     def subtitle_folders():     # Bazarr lists a folder it can't read as empty.
         request = urllib.request.Request(f"{BAZARR['url']}/api/files?path={inside}", headers={'X-API-KEY': BAZARR['key']})
         with urllib.request.urlopen(request, timeout=wait) as response:
@@ -2242,6 +2245,7 @@ def media(wait=MEDIA_WAIT, only=None):
               **({'qbittorrent': lambda: qbit(f'app/getDirectoryContent?dirPath={inside}', timeout=wait)}
                  if 'qbittorrent' in SETTINGS else {}),
               **({'audiobookshelf': book_folders} if AUDIOBOOKSHELF else {}),
+              **({'shelfmark': book_destination} if 'books' in OFFERED and 'shelfmark' in SETTINGS else {}),
               **({'bazarr': subtitle_folders} if BAZARR else {})}
     probes = {name: listing for name, listing in probes.items() if only is None or name in only}
     found = {}
@@ -7034,7 +7038,9 @@ def chart_match(app, title_, year, slug=None):
 
 # Books, through Shelfmark
 
-SOURCES = {'ebook': 'prowlarr', 'audiobook': 'audiobookbay'}
+# Where Shelfmark looks for each format's copies: settings' shelfmark.sources where setup set it up (Prowlarr's sites for
+# both), else ebooks through Prowlarr and audiobooks from AudiobookBay, as a Shelfmark set up by hand had them.
+SOURCES = {'ebook': 'prowlarr', 'audiobook': 'audiobookbay', **((SETTINGS.get('shelfmark') or {}).get('sources') or {})}
 
 
 SHELFMARK = (SETTINGS.get('shelfmark') or {}).get('url')

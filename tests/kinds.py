@@ -74,7 +74,7 @@ def setup_kinds(setup):
           str(needs['movies']))
     check('shows need Jellyfin, Sonarr, Seerr and Bazarr', needs['shows'] == {'jellyfin', 'sonarr', 'seerr', 'bazarr'},
           str(needs['shows']))
-    check('books need Audiobookshelf', needs['books'] == {'audiobookshelf'}, str(needs['books']))
+    check('books need Audiobookshelf and Shelfmark', needs['books'] == {'audiobookshelf', 'shelfmark'}, str(needs['books']))
     check('Prowlarr and the front door are every server’s', not {'prowlarr', 'front door'} & setup.ALL_NEEDED,
           str(setup.ALL_NEEDED))
     check('the kinds in words', [setup.in_words(k) for k in (['books'], ['movies', 'books'], ['movies', 'shows', 'books'])]
@@ -159,6 +159,8 @@ class Run:
         setup.bazarr = lambda password, key, keys: note(('bazarr', tuple(sorted(keys)))) or 'launchd:bazarr'
         setup.seerr = lambda password, keys, media: note(('seerr', tuple(sorted(keys)))) or ('launchd:seerr', {'url': CLOSED, 'key': 's'})
         setup.audiobookshelf = lambda password: note(('audiobookshelf',)) or ('launchd:audiobookshelf', {'url': CLOSED})
+        setup.shelfmark = lambda password, key, prowlarr_key, media: note(('shelfmark', prowlarr_key)) or (
+            'launchd:shelfmark', {'url': CLOSED, 'key': key})
         setup.touches = lambda settings, media, downloads, kinds: note(('touches', tuple(kinds)))
         setup.finish = lambda secret, downloads, name, port=None: note(('finish',))
         setup.stop_agent = lambda service: note(('stopped', service))
@@ -182,19 +184,23 @@ def setup_runs(setup, home):
     check('setup for books alone: Audiobookshelf, Prowlarr with no app to link, and the books folder',
           books.did('audiobookshelf') and books.did('prowlarr') and books.did('prowlarr apps', ())
           and books.did('touches', ('books',)), str(books.done))
+    check('setup for books alone: Shelfmark, after Prowlarr, with its key',
+          books.did('shelfmark', 'prowlarr-key') and books.done.index(('shelfmark', 'prowlarr-key')) > books.done.index(('prowlarr',)),
+          str(books.done))
     check('setup for books alone: no Jellyfin, Radarr, Sonarr, Seerr or Bazarr',
           not any(books.first(name) for name in ('jellyfin', 'radarr', 'sonarr', 'seerr', 'bazarr')), str(books.done))
-    check('setup for books alone: Homebrew installs no Bazarr Python or unar',
-          books.first('brew') == ('brew', ('node@22', 'ffmpeg', 'qrencode')), str(books.first('brew')))
-    check('setup for books alone: their ports are checked, and only theirs', books.did('free', ('audiobookshelf',)),
-          str(books.first('free')))
+    check('setup for books alone: Homebrew installs no Bazarr Python or unar, and uv and Python 3.14 for Shelfmark',
+          books.first('brew') == ('brew', ('node@22', 'ffmpeg', 'qrencode', 'uv', 'python@3.14')), str(books.first('brew')))
+    check('setup for books alone: their ports are checked, and only theirs',
+          books.did('free', ('audiobookshelf', 'shelfmark')), str(books.first('free')))
     unneeded = {step for step, state, more in books.events if state == 'skipped' and more.get('unneeded')}
     check('setup for books alone: the others’ steps are marked unneeded for the window',
           unneeded == {'jellyfin', 'radarr', 'sonarr', 'seerr', 'bazarr'}, str(sorted(unneeded)))
     check('setup for books alone: and left out of the progress', not {'jellyfin', 'seerr', 'allow.jellyfin'} & setup.SECONDS.keys()
-          and 'audiobookshelf' in setup.SECONDS, str(sorted(setup.SECONDS)))
+          and 'audiobookshelf' in setup.SECONDS and 'allow.shelfmark' in setup.SECONDS, str(sorted(setup.SECONDS)))
     check('setup for books alone: settings say so, and list only the services set up',
-          books.settings.get('kinds') == ['books'] and set(books.settings['services']) == {'prowlarr', 'audiobookshelf'},
+          books.settings.get('kinds') == ['books']
+          and set(books.settings['services']) == {'prowlarr', 'audiobookshelf', 'shelfmark'},
           str(books.settings.get('services')))
     check('setup for books alone: the window’s first step is Prowlarr’s',
           next(e for e in books.events if e[1] == 'running' and e[0] != 'checks')[0] == 'prowlarr', str(books.events[:8]))
@@ -205,20 +211,23 @@ def setup_runs(setup, home):
           str(movies.done))
     check('setup for movies alone: Seerr and Bazarr with Radarr alone',
           movies.did('seerr', ('radarr',)) and movies.did('bazarr', ('radarr',)), str(movies.done))
-    check('setup for movies alone: no Sonarr or Audiobookshelf', not movies.first('sonarr') and not movies.first('audiobookshelf'),
-          str(movies.done))
+    check('setup for movies alone: no Sonarr, Audiobookshelf or Shelfmark',
+          not movies.first('sonarr') and not movies.first('audiobookshelf') and not movies.first('shelfmark'), str(movies.done))
+    check('setup for movies alone: Homebrew installs no uv or Python 3.14', 'uv' not in movies.first('brew')[1],
+          str(movies.first('brew')))
 
     every = Run(setup, tempfile.mkdtemp(dir=home), ['movies', 'shows', 'books'])
     check('setup for all three: everything, as before setup asked',
-          all(every.first(name) for name in ('jellyfin', 'radarr', 'sonarr', 'prowlarr', 'bazarr', 'seerr', 'audiobookshelf'))
+          all(every.first(name) for name in ('jellyfin', 'radarr', 'sonarr', 'prowlarr', 'bazarr', 'seerr', 'audiobookshelf',
+                                             'shelfmark'))
           and every.did('prowlarr apps', ('radarr', 'sonarr')) and every.did('seerr', ('radarr', 'sonarr'))
           and every.did('touches', ('movies', 'shows', 'books')) and not every.first('stopped'), str(every.done))
 
     later = Run(setup, tempfile.mkdtemp(dir=home), ['shows'],
-                installed=('jellyfin', 'radarr', 'sonarr', 'prowlarr', 'bazarr', 'seerr', 'audiobookshelf'))
+                installed=('jellyfin', 'radarr', 'sonarr', 'prowlarr', 'bazarr', 'seerr', 'audiobookshelf', 'shelfmark'))
     stopped = {step[1] for step in later.done if step[0] == 'stopped'}
-    check('shows alone after all three: Radarr and Audiobookshelf are stopped', stopped == {'radarr', 'audiobookshelf'},
-          str(sorted(stopped)))
+    check('shows alone after all three: Radarr, Audiobookshelf and Shelfmark are stopped',
+          stopped == {'radarr', 'audiobookshelf', 'shelfmark'}, str(sorted(stopped)))
     agents = Path(later.home / 'Library/LaunchAgents')
     left = sorted(p.name.split('.')[2] for p in agents.glob('local.media-manager.*.plist'))
     check('shows alone after all three: and kept from starting at login, the rest as they were',
@@ -312,11 +321,45 @@ def setup_services(setup, home):
     profiles = dict(re.findall(r'\n  ([a-z-]+):\n(?:    [^\n]*\n)*?    profiles: \[([^\]]*)\]', compose))
     check('compose.yml starts each kind’s containers by its profile',
           profiles == {'jellyfin': 'movies, shows', 'radarr': 'movies', 'sonarr': 'shows', 'bazarr': 'movies, shows',
-                       'seerr': 'movies, shows', 'audiobookshelf': 'books', 'gluetun': 'downloads',
+                       'seerr': 'movies, shows', 'audiobookshelf': 'books', 'shelfmark': 'books', 'gluetun': 'downloads',
                        'qbittorrent': 'downloads', 'port-sync': 'downloads'}, str(profiles))
 
 
 # The helper
+
+def setup_shelfmark(setup):
+    environment = setup.shelfmark_environment('sm-key', 'prowlarr-key', 'made-up-password', Path('/m/books'), Path('/d/sm'))
+    check('Shelfmark: on 127.0.0.1, with its own accounts and setup’s key, and no first-run wizard',
+          environment['FLASK_HOST'] == '127.0.0.1' and environment['FLASK_PORT'] == '8084'
+          and environment['AUTH_METHOD'] == 'builtin' and environment['SHELFMARK_API_KEY'] == 'sm-key'
+          and environment['ONBOARDING'] == 'false', str({k: environment[k] for k in ('FLASK_HOST', 'AUTH_METHOD')}))
+    check('Shelfmark: Prowlarr’s sites, qBittorrent, and no direct downloads',
+          environment['PROWLARR_ENABLED'] == 'true' and environment['PROWLARR_API_KEY'] == 'prowlarr-key'
+          and environment['PROWLARR_TORRENT_CLIENT'] == 'qbittorrent' and environment['QBITTORRENT_URL'] == setup.QBITTORRENT
+          and environment['DIRECT_DOWNLOAD_ENABLED'] == 'false', '')
+    check('Shelfmark: books and audiobooks each in a folder of their author, in books/, its settings in its data folder',
+          environment['INGEST_DIR'] == '/m/books' and environment['CONFIG_DIR'] == '/d/sm'
+          and environment['FILE_ORGANIZATION'] == environment['FILE_ORGANIZATION_AUDIOBOOK'] == 'organize', '')
+
+    def refused(body):
+        raise setup.urllib.error.HTTPError('http://127.0.0.1:8084/api/auth/login', 401, 'Unauthorized', {}, None)
+    setup.ready = lambda *a, **k: None
+    api = setup.api = Api({('POST', '/api/auth/login'): {'success': True}})
+    made = setup.shelfmark_admin('made-up-password', 'sm-key')
+    check('Shelfmark: an admin that signs in is left as it is',
+          [s[:2] for s in api.sent] == [('POST', '/api/auth/login')]
+          and made == {'url': setup.SHELFMARK_URL, 'key': 'sm-key', 'login': {'username': 'admin', 'password': 'made-up-password'},
+                       'sources': {'ebook': 'prowlarr', 'audiobook': 'prowlarr'}}, str(made))
+    api = setup.api = Api({('POST', '/api/auth/login'): refused, '/api/admin/users': []})
+    setup.shelfmark_admin('made-up-password', 'sm-key')
+    check('Shelfmark: the first time, its admin is made with setup’s key and the one password',
+          api.sent[-1] == ('POST', '/api/admin/users', {'username': 'admin', 'password': 'made-up-password', 'role': 'admin'},
+                           {'X-Api-Key': 'sm-key'}), str(api.sent[-1:]))
+    api = setup.api = Api({('POST', '/api/auth/login'): refused, '/api/admin/users': [{'id': 3, 'username': 'admin'}]})
+    setup.shelfmark_admin('made-up-password', 'sm-key')
+    check('Shelfmark: an admin whose password isn’t the one is given it again',
+          api.sent[-1][:3] == ('PUT', '/api/admin/users/3', {'password': 'made-up-password', 'role': 'admin'}), str(api.sent[-1:]))
+
 
 def helper_for(home, name, settings):
     folder = Path(tempfile.mkdtemp(dir=home))
@@ -352,6 +395,20 @@ def helper_kinds(home):
                   str(outcome))
     probes = [row['service'] for row in books.media(wait=1)['media']]
     check('books alone: the media check asks the helper and Audiobookshelf alone', probes == ['helper', 'audiobookshelf'], str(probes))
+    check('a Shelfmark set up by hand: ebooks through Prowlarr, audiobooks from AudiobookBay, as before',
+          books.SOURCES == {'ebook': 'prowlarr', 'audiobook': 'audiobookbay'}, str(books.SOURCES))
+    shelf = helper_for(home, 'shelf', {**made_up('prowlarr'), 'audiobookshelf': {'url': CLOSED, 'login': {}}, 'kinds': ['books'],
+                                       'shelfmark': {'url': CLOSED, 'login': {}, 'sources': {'ebook': 'prowlarr', 'audiobook': 'prowlarr'}}})
+    check('a Shelfmark setup set up: both through Prowlarr', shelf.SOURCES == {'ebook': 'prowlarr', 'audiobook': 'prowlarr'},
+          str(shelf.SOURCES))
+    asked = []
+    shelf.shelfmark = lambda: (lambda path, data=None, method=None: asked.append(path) or {'success': True})
+    found = {row['service']: row['state'] for row in shelf.media(wait=2)['media']}
+    check('books with Shelfmark: the media check asks Shelfmark to check books/, as setup’s Allow step does',
+          found.get('shelfmark') == 'ok' and asked == ['/api/settings/downloads/action/test_destination'], f'{found} {asked}')
+    shelf.shelfmark = lambda: (lambda path, data=None, method=None: {'success': False, 'message': 'Permission denied'})
+    found = {row['service']: row['state'] for row in shelf.media(wait=2)['media']}
+    check('…and a Shelfmark that can’t write there is refused', found.get('shelfmark') == 'refused', str(found))
     check('books alone: Server Details lists Prowlarr and Audiobookshelf, and no Jellyfin',
           list(books.SERVICES) == ['prowlarr', 'audiobookshelf'] and books.VIDEO is False, str(list(books.SERVICES)))
     check('books alone: What’s Missing asks no Radarr or Sonarr', books.MANAGERS == {} and books.APPS == {})
@@ -416,6 +473,7 @@ def main():
         setup_window(load(ROOT / 'server/setup.py', 'setup_window'), home)
         setup_runs(load(ROOT / 'server/setup.py', 'setup_runs'), home)
         setup_services(setup, home)
+        setup_shelfmark(load(ROOT / 'server/setup.py', 'setup_shelfmark'))
         helper_kinds(home)
     finally:
         builtins.input = real_input

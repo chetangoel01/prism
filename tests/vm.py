@@ -9,6 +9,7 @@
                                restart
     tests/vm.py tailscale      setup with the real Tailscale, up to its sign-in link and no further
     tests/vm.py app            setup from Prism's setup window on a clean macOS 15, from its first run to ready
+    tests/vm.py kinds          setup on a clean macOS 15 for books alone, then for all three kinds, then without books
     MACOS=27 tests/vm.py prism [CONFIG]  Set Up pressed in the built Prism itself, on a clean macOS 27, to ready
     MACOS=27 tests/vm.py fresh [CONFIG]  a Mac as it comes: Prism from install.sh, Set Up to ready, TVs, a restart,
                                and uninstalled, from the app and in Terminal
@@ -134,6 +135,14 @@ clone's authorizationdb stands in for the password dialog. With CONFIG, the root
 setup.sh asks it to (so macOS's dialog names Prism), installs the tunnel and setup deletes the app's copy of the file. It ends at ready, with the app on its last page asking this Mac's helper for a
 pairing code, then the server checks. Results go to results/vm-prism.json, the events to
 results/setup-from-the-app-events.jsonl.
+
+kinds: setup from the one line on a clean macOS 15 with the stand-in Tailscale, answered for books alone: Homebrew gets
+nothing movies and shows need, the progress says which services it leaves out, and only Prowlarr, Audiobookshelf,
+Shelfmark and the front door run, each signing in with the password. Shelfmark listens on 127.0.0.1 alone, on setup's
+signed copy of Python, can write the book folder, finds books through Open Library and asks Prowlarr for copies without
+an error. Then setup again for all three kinds adds the rest without building Shelfmark again, with every check of a
+server, its folders and a book added. Then again for movies and TV shows, which stops Audiobookshelf and Shelfmark,
+keeps their settings and the book folder, and leaves the helper offering no books.
 
 tailscale: setup with the real Tailscale, which it installs as Homebrew's root service, as far as the sign-in link. The
 test stops setup there, so nothing signs in.
@@ -898,7 +907,14 @@ SEEN = '/data/media' if DOCKER else MEDIA     # That folder, as the services see
 SERVED = 'http://127.0.0.1:8000'
 ONE_LINE = f'curl -fsSL {SERVED}/setup.sh | MEDIA_MANAGER_ARCHIVE={SERVED}/media-manager.tar.gz sh'
 OWNER = 'owner@example.com'     # The stand-in Tailscale's login.
-QUESTIONS = [('media folder', r'movies, shows and books go\? ', ''), ('server name', r'call this server\? ', 'Media Server'),
+# Setup's first questions, which kinds of media the server is for, one each; Return keeps each as it was, which on a
+# new server is all three.
+KINDS = {'movies': 'Movies', 'shows': 'TV shows', 'books': 'Books'}
+# The services each kind needs, as setup.py's NEEDED has them; Prowlarr and the front door are on every server.
+NEEDS = {'movies': ('jellyfin', 'radarr', 'seerr', 'bazarr'), 'shows': ('jellyfin', 'sonarr', 'seerr', 'bazarr'),
+         'books': ('audiobookshelf', 'shelfmark')}
+QUESTIONS = [*((kind, rf'{word}\? \[[yY]/[nN]\] ', '') for kind, word in KINDS.items()),
+             ('media folder', r'should your .* go\? ', ''), ('server name', r'call this server\? ', 'Media Server'),
              ('VPN config', r'WireGuard config file\? ', '')]
 if not DOCKER:     # On a Mac, last: whether TVs on its home network use it, through the front door's door there.
     QUESTIONS.append(('TVs', r'TVs on this home network use the server\? .*\[[yY]/[nN]\] ', ''))
@@ -1175,7 +1191,8 @@ SIGNED = {'radarr': 'Radarr', 'sonarr': 'Sonarr', 'prowlarr': 'Prowlarr'}     # 
 COPIES = {'frontdoor': (f'{APPS}/runtime/media-manager-helper', 'helper'),
           'audiobookshelf': (f'{APPS}/runtime/audiobookshelf', 'audiobookshelf'),
           'seerr': (f'{APPS}/runtime/seerr', 'seerr'),
-          'bazarr': (f'{APPS}/bazarr/venv/bin/bazarr', 'bazarr')}
+          'bazarr': (f'{APPS}/bazarr/venv/bin/bazarr', 'bazarr'),
+          'shelfmark': (f'{APPS}/runtime/shelfmark-venv/bin/shelfmark', 'shelfmark')}
 UNSIGNED = ('jellyfin',)     # Signed by its developer.
 # Each service's LaunchAgent: its program, how that's signed, and what its process runs now.
 AGENT_PROGRAMS = r"""
@@ -1203,14 +1220,14 @@ def agent_programs():
     return json.loads(vm(f'/opt/homebrew/bin/python3 -I -c {shlex.quote(AGENT_PROGRAMS)}', check=False) or '{}')
 
 
-def on_copies(found, when=''):
+def on_copies(found, when='', services=tuple(COPIES)):
     """Whether each service on a copy runs it, as itself: its LaunchAgent names it, it's signed as
     local.media-manager.<name>, and the process is the copy, not Homebrew's own program it was made from."""
-    good = all(found.get(service, {}).get('program') == path == found[service]['running']
-               and found[service]['identifier'] == f'local.media-manager.{name}' and found[service]['signed']
-               for service, (path, name) in COPIES.items())
+    good = all(found.get(service, {}).get('program') == COPIES[service][0] == found[service]['running']
+               and found[service]['identifier'] == f'local.media-manager.{COPIES[service][1]}' and found[service]['signed']
+               for service in services)
     if not good:
-        print(f'      {when}{ {s: found.get(s) for s in COPIES} }')
+        print(f'      {when}{ {s: found.get(s) for s in services} }')
     return good
 
 
@@ -1253,8 +1270,8 @@ def signing_checks():
     for app, program in SIGNED.items():
         check(f'{program} is signed with setup’s identity, and the rest of its folder too', signed_as(app, program))
     programs = agent_programs()
-    check('the front door, Audiobookshelf, Seerr and Bazarr run on setup’s signed copies of Homebrew’s Python and '
-          'node, as themselves', on_copies(programs))
+    check('the front door, Audiobookshelf, Shelfmark, Seerr and Bazarr run on setup’s signed copies of Homebrew’s '
+          'Python and node, as themselves', on_copies(programs))
     unsigned = sorted(s for s, row in programs.items() if s not in UNSIGNED and not row['signed'])
     check('every service’s program but Jellyfin’s is signed with setup’s identity', bool(programs) and not unsigned)
     if unsigned:
@@ -1438,11 +1455,14 @@ def signs_in(service, secret):
                       form=True)[0] == 204
     if service == 'seerr':     # It signs in with Jellyfin's admin.
         return answer('http://127.0.0.1:5055/api/v1/auth/jellyfin', {'username': 'admin', 'password': secret})[0] == 200
+    if service == 'shelfmark':
+        return answer('http://127.0.0.1:8084/api/auth/login', {'username': 'admin', 'password': secret})[0] == 200
     port = {'radarr': 7878, 'sonarr': 8989, 'prowlarr': 9696}[service]     # A form that sends you on, or back to it.
     status, location = answer(f'http://127.0.0.1:{port}/login', {'username': 'admin', 'password': secret}, form=True)
     return status == 302 and 'loginFailed' not in location
 print(json.dumps({service: [signs_in(service, password), not signs_in(service, password + 'x')]
-                  for service in ('jellyfin', 'radarr', 'sonarr', 'prowlarr', 'seerr', 'audiobookshelf', 'bazarr')}))
+                  for service in sys.argv[1:] or ('jellyfin', 'radarr', 'sonarr', 'prowlarr', 'seerr', 'audiobookshelf',
+                                                  'shelfmark', 'bazarr')}))
 """
 
 # A copy of the book to keep, asked of the helper (its command in the shell) as a phone asks: the reply's line, then the
@@ -1698,7 +1718,17 @@ def dead_config():
 
 
 def with_config(path):
-    return [*QUESTIONS[:2], ('VPN config', QUESTIONS[2][1], path), *QUESTIONS[3:]]
+    return [(step, question, path if step == 'VPN config' else text) for step, question, text in QUESTIONS]
+
+
+def with_kinds(kinds):
+    """The answers for a server for these kinds alone: y for each, n for the rest."""
+    return [(step, question, ('y' if step in kinds else 'n') if step in KINDS else text)
+            for step, question, text in QUESTIONS]
+
+
+def needed(kinds):
+    return {service for kind in kinds for service in NEEDS[kind]}
 
 
 # What a VPN config that never came up could leave: the daemon, its folder and plist, and a wireguard-go.
@@ -1718,10 +1748,11 @@ STOPPED = 'Setup stopped. Run it again to carry on where it left off.'
 # Written as words to split: quoted one by one, the password step's id beside the next one reads to a secrets scanner as
 # a password and its value.
 ROWS = ('checks questions clt homebrew password tailscale vpn jellyfin radarr sonarr prowlarr bazarr seerr audiobookshelf '
-        'qbittorrent frontdoor').split()
+        'shelfmark qbittorrent frontdoor').split()
 ALLOWS = [f'allow.{program}' for program in ('helper', 'jellyfin', 'radarr', 'sonarr', 'qbittorrent', 'audiobookshelf',
-                                             'bazarr')]
-SERVICES = ['jellyfin', 'radarr', 'sonarr', 'prowlarr', 'bazarr', 'seerr', 'audiobookshelf', 'qbittorrent', 'frontdoor']
+                                             'shelfmark', 'bazarr')]
+SERVICES = ['jellyfin', 'radarr', 'sonarr', 'prowlarr', 'bazarr', 'seerr', 'audiobookshelf', 'shelfmark', 'qbittorrent',
+            'frontdoor']
 # Each mode's order, by each row's first event; `allow` is the first allow event. Terminal's clt and homebrew come from
 # setup.sh before the questions, which setup.py asks.
 TERMINAL_ORDER = [*'run checks questions allow password tailscale vpn'.split(), *SERVICES, 'ready']
@@ -2098,6 +2129,146 @@ def app():
               helper(None, '--media', '10', 'radarr') == {'radarr': 'ok'})
     finally:
         finish(name, ROOT / 'results/vm-setup-app.json')
+
+
+# Shelfmark's own answers, asked with its key as Prism asks: its release sources, a book found through Open Library, the
+# copies Prowlarr finds of it (none, with no indexer yet, but no error), and whether it can write the book folder.
+SHELFMARK = r"""
+import json, sys, urllib.parse, urllib.request
+settings = json.loads(open(sys.argv[1]).read())['shelfmark']
+def get(path, body=None):
+    request = urllib.request.Request(settings['url'] + path, json.dumps(body).encode() if body is not None else None,
+                                     {'X-Api-Key': settings['key'], 'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as reply:
+            return json.loads(reply.read())
+    except Exception as error:
+        return {'error': str(error)[:200]}
+found = {'sources': get('/api/release-sources'), 'writes': get('/api/settings/downloads/action/test_destination', {})}
+books = get('/api/metadata/search?' + urllib.parse.urlencode({'query': 'Pride and Prejudice', 'limit': 5}))
+found['books'] = len(books.get('books') or []) if isinstance(books, dict) else 0
+book = ((books.get('books') or [{}])[0]) if isinstance(books, dict) else {}
+found['releases'] = get('/api/releases?' + urllib.parse.urlencode(
+    {'provider': book.get('provider') or 'openlibrary', 'book_id': book.get('provider_id') or book.get('id') or '',
+     'source': 'prowlarr'})) if book else {}
+print(json.dumps(found))
+"""
+
+
+def agents():
+    """The services this Mac's LaunchAgents start."""
+    return {name.split('.')[-2] for name in vm('ls ~/Library/LaunchAgents', check=False).split()
+            if name.startswith('local.media-manager.') and name.endswith('.plist')} & set(SERVICES)
+
+
+def kinds_checks(when, kinds, before=()):
+    """A server for these kinds alone: the helper offers them, lists only their services and each runs, a LaunchAgent
+    starts each and none starts the rest, the password signs in to each one's web page, and what a kind it no longer has
+    kept (its settings and its media folder) is still there."""
+    needs = needed(kinds) | {'prowlarr', 'frontdoor'}
+    info = helper_data({'action': 'serverInfo'})
+    check(f'{when}: the helper says the server is for {", ".join(kinds)}', info.get('media') == kinds)
+    if info.get('media') != kinds:
+        print(f'      {info}')
+    rows = helper_data({'action': 'services'}).get('services') or []
+    listed = {row.get('id') for row in rows} - {'qbittorrent', 'vpn-proxy'}     # Those come with a VPN.
+    good = listed == needs - {'frontdoor'} and all(row.get('running') is True for row in rows)
+    check(f'{when}: the helper lists their services alone, each running', good)
+    if not good:
+        print(f'      {[(row.get("id"), row.get("running")) for row in rows]}')
+    started = agents() - {'qbittorrent'}
+    check(f'{when}: a LaunchAgent starts each of them, and none the rest', started == needs)
+    if started != needs:
+        print(f'      {sorted(started)}')
+    logins = vm(f'{PYTHON} -I -c {shlex.quote(LOGINS)} {" ".join(sorted(needs - {"frontdoor"}))}', input=keychain(),
+                check=False)
+    check(f'{when}: the password signs in to each of their web pages, and a wrong one doesn’t',
+          logins.strip()[:1] == '{' and all(all(v) for v in json.loads(logins).values()))
+    if logins.strip()[:1] != '{' or not all(all(v) for v in json.loads(logins).values()):
+        print(f'      {logins.strip()[-300:]}')
+    check(f'{when}: the media folders of every kind it was for are there', set(vm(f'ls {MEDIA}', check=False).split())
+          == {*kinds, *before, 'downloads'})
+    kept = [service for kind in before if kind not in kinds for service in NEEDS[kind] if service not in needs]
+    if kept:
+        check(f'{when}: what {", ".join(kept)} keep is still there', all(
+            vm(f'test -d ~/media-server/data/{service} && echo yes', check=False).strip() == 'yes'
+            for service in kept if service != 'jellyfin'))
+    unneeded = [e.get('step') for e in events() if e.get('unneeded')]
+    check(f'{when}: setup said which services the kinds chosen don’t need', set(unneeded) == set(SERVICES) - needs
+          - {'qbittorrent', 'frontdoor', 'prowlarr'})
+
+
+def shelfmark_checks(when):
+    """Shelfmark as setup leaves it: on 127.0.0.1 alone, on its signed copy of Python, with Prowlarr its only source
+    and the book folder where it puts books, and Open Library finding books."""
+    # Gunicorn's worker holds its parent's socket: one address, on two lines.
+    check(f'{when}: Shelfmark listens on 127.0.0.1 alone',
+          {line.split()[8] for line in listening(8084) if len(line.split()) > 8} == {'127.0.0.1:8084'})
+    check(f'{when}: Shelfmark runs on setup’s signed copy of Homebrew’s Python, as itself',
+          on_copies(agent_programs(), services=('shelfmark',)))
+    found = json.loads(vm(f'{PYTHON} -I -c {shlex.quote(SHELFMARK)} {SETUP_STATE}/settings.json', check=False) or '{}')
+    sources = found.get('sources')
+    names = sorted(s.get('name') for s in sources if s.get('enabled', s.get('available', True))) \
+        if isinstance(sources, list) else sources
+    passed[f'{when}: Shelfmark’s sources are'] = str(names)
+    check(f'{when}: Shelfmark can write the book folder', (found.get('writes') or {}).get('success') is True)
+    check(f'{when}: Open Library finds books through Shelfmark', (found.get('books') or 0) > 0)
+    releases = found.get('releases') or {}
+    check(f'{when}: and Shelfmark asks Prowlarr for copies without an error', isinstance(releases, dict)
+          and not releases.get('error') and 'releases' in releases)
+    if (found.get('writes') or {}).get('success') is not True or not found.get('books') or releases.get('error'):
+        print(f'      {json.dumps(found)[:600]}')
+
+
+def kinds():
+    """Setup from the one line on a clean macOS 15, with the stand-in Tailscale, for books alone, then again for all
+    three kinds, then again for movies and TV shows, which stops what books need and keeps what they keep."""
+    name = 'media-manager-kinds'
+    try:
+        clean(name)
+        vm('cat > /opt/homebrew/bin/tailscale && chmod 755 /opt/homebrew/bin/tailscale',
+           input=(ROOT / 'tests/fixture/tailscale').read_text())
+        serve_checkout()
+        vm('cat > /tmp/free.sh; nohup sh /tmp/free.sh >/dev/null 2>&1 &', input=FREE_SPACE)
+        start = time.time()
+        status, shown = run_setup('books', with_kinds(['books']))
+        passed['setup for books took, minutes, is'] = str(round((time.time() - start) / 60))
+        check('setup for books finished', status == 0)
+        check('setup asked where the books go', 'Where should your books go?' in shown)
+        check('setup showed the pairing code', 'Pairing code:' in shown)
+        left_out = sorted(set(SERVICES) - needed(['books']) - {'prowlarr', 'qbittorrent', 'frontdoor'})
+        at = TERMINAL_ORDER.index('questions') + 1
+        sequence_checks('setup for books', events(), 'terminal',
+                        [*TERMINAL_ORDER[:at], *left_out, *(s for s in TERMINAL_ORDER[at:] if s not in left_out)])
+        check('Homebrew got nothing for movies or shows (no unar or Python 3.13)',
+              vm('ls /opt/homebrew/opt', check=False).split().count('unar') == 0)
+        kinds_checks('for books', ['books'])
+        shelfmark_checks('for books')
+        free = [int(kb) for kb in vm('cat /tmp/free.log', check=False).split()]
+        if free:
+            passed['setup for books used at most, GB, is'] = str(round((free[0] - min(free)) * 1024 / 1e9, 1))
+        built = vm(f'stat -f %m {APPS}/runtime/shelfmark-venv/pyvenv.cfg', check=False).strip()
+
+        start = time.time()
+        status, shown = run_setup('all', with_kinds(['movies', 'shows', 'books']))
+        passed['setup again for all three took, minutes, is'] = str(round((time.time() - start) / 60))
+        check('setup again for all three finished', status == 0)
+        kinds_checks('for all three', ['movies', 'shows', 'books'])
+        server_checks('for all three')
+        folder_checks()
+        check('and Shelfmark wasn’t built again', bool(built) and vm(
+            f'stat -f %m {APPS}/runtime/shelfmark-venv/pyvenv.cfg', check=False).strip() == built)
+        shelfmark_checks('for all three')
+        book_checks('for all three')
+
+        status, shown = run_setup('video', with_kinds(['movies', 'shows']))
+        check('setup again for movies and TV shows finished', status == 0)
+        kinds_checks('for movies and TV shows', ['movies', 'shows'], ['books'])
+        check('and nothing listens where Audiobookshelf and Shelfmark did', not listening(13378) and not listening(8084))
+        books = helper({'action': 'bookLibrary'})
+        check('the helper no longer offers books', isinstance(books, dict) and books.get('ok') is not True)
+    finally:
+        finish(name, ROOT / 'results/vm-kinds.json')
 
 
 PRISM = ROOT / 'build/Prism.app'
@@ -3117,6 +3288,8 @@ def main():
         tailscale()
     elif sys.argv[1:] == ['app']:
         app()
+    elif sys.argv[1:] == ['kinds']:
+        kinds()
     elif sys.argv[1:2] == ['prism'] and len(sys.argv) <= 3:
         prism(*sys.argv[2:])
     elif sys.argv[1:2] == ['fresh'] and len(sys.argv) <= 3:

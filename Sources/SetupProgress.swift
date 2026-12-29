@@ -10,15 +10,16 @@ struct SetupInstall: View {
         ("Apple’s command line tools", ["clt"]), ("Homebrew", ["homebrew", "python"]), ("Tailscale", ["tailscale"]),
         ("VPN tunnel", ["vpn"]), ("Jellyfin", ["jellyfin"]), ("Radarr and Sonarr", ["radarr", "sonarr"]),
         ("Prowlarr", ["prowlarr"]), ("Seerr", ["seerr"]), ("Audiobookshelf", ["audiobookshelf"]),
-        ("qBittorrent", ["qbittorrent"]), ("Bazarr", ["bazarr"]), ("Prism", ["frontdoor"]),
+        ("Shelfmark", ["shelfmark"]), ("qBittorrent", ["qbittorrent"]), ("Bazarr", ["bazarr"]), ("Prism", ["frontdoor"]),
     ]
     /// The steps A2 counts as Installing.
     static let services = ["vpn", "jellyfin", "radarr", "sonarr", "prowlarr", "bazarr", "seerr", "audiobookshelf",
-                           "qbittorrent", "frontdoor"]
+                           "shelfmark", "qbittorrent", "frontdoor"]
     /// Each program macOS asks about the media folder, in the order setup asks.
     static let programs: [(id: String, name: String)] = [
         ("helper", "Prism"), ("jellyfin", "Jellyfin"), ("radarr", "Radarr"), ("sonarr", "Sonarr"),
-        ("qbittorrent", "qBittorrent"), ("audiobookshelf", "Audiobookshelf"), ("bazarr", "Bazarr"),
+        ("qbittorrent", "qBittorrent"), ("audiobookshelf", "Audiobookshelf"), ("shelfmark", "Shelfmark"),
+        ("bazarr", "Bazarr"),
     ]
 
     /// The rows of what setup installs for the kinds of media chosen: "Radarr" alone on a server for movies alone.

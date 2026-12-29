@@ -73,14 +73,15 @@ TUNNEL_STARTED = '/var/run/wireguard'
 TV_PORT = 4173     # The front door's door on the home network, for TVs without Tailscale (frontdoor.py --lan-port).
 SITE_PROXY_PORT = 4175     # vpn-proxy.py's, on 127.0.0.1: Prowlarr's way to a search site through the VPN.
 PORTS = {'jellyfin': 8096, 'radarr': 7878, 'sonarr': 8989, 'prowlarr': 9696, 'seerr': 5055, 'audiobookshelf': 13378,
-         'bazarr': 6767, 'front door': 4171}
+         'shelfmark': 8084, 'bazarr': 6767, 'front door': 4171}
 # What a server can be for, in the order setup asks, by the name its answers and its folder in the media folder have,
 # and in words: another kind can come later as one more name. Each kind needs the services in NEEDED, besides what every
 # server has: Prowlarr, the front door and, with a VPN, qBittorrent. Movies and shows share Jellyfin, which plays them,
-# Seerr, which asks for them, and Bazarr, which finds their subtitles.
+# Seerr, which asks for them, and Bazarr, which finds their subtitles. Books have Audiobookshelf, which plays and lends
+# them, and Shelfmark, which finds and gets them.
 MEDIA_KINDS = {'movies': 'movies', 'shows': 'TV shows', 'books': 'books'}
 NEEDED = {'movies': ('jellyfin', 'radarr', 'seerr', 'bazarr'), 'shows': ('jellyfin', 'sonarr', 'seerr', 'bazarr'),
-          'books': ('audiobookshelf',)}
+          'books': ('audiobookshelf', 'shelfmark')}
 # Each program a LaunchAgent starts that uses the media, as a copy of its own signed with this Mac's identity (copy()):
 # the front door's Python, whose child the helper is, and Audiobookshelf's node. Bazarr's is in its venv (BAZARR_VENV).
 # Seerr never uses the media, but runs on a copy too, so macOS's Login Items list it as seerr, not node.
@@ -99,9 +100,9 @@ def say(text=''):
 # python is Homebrew's Python, which setup.sh installs where it's missing.
 SECONDS = {'checks': 2, 'questions': 1, 'clt': 150, 'homebrew': 20, 'password': 15, 'tailscale': 15, 'vpn': 25,
            'python': 35, 'jellyfin': 90, 'radarr': 10, 'sonarr': 10, 'prowlarr': 10, 'bazarr': 35, 'seerr': 65,
-           'audiobookshelf': 75, 'qbittorrent': 215, 'frontdoor': 2, **{f'allow.{program}': 2 for program in
-                                                ('helper', 'jellyfin', 'radarr', 'sonarr', 'qbittorrent',
-                                                 'audiobookshelf', 'bazarr')}}
+           'audiobookshelf': 75, 'shelfmark': 90, 'qbittorrent': 215, 'frontdoor': 2,
+           **{f'allow.{program}': 2 for program in ('helper', 'jellyfin', 'radarr', 'sonarr', 'qbittorrent',
+                                                    'audiobookshelf', 'shelfmark', 'bazarr')}}
 current = 'checks'     # The step a failure is about: the last one that started or asked.
 
 
@@ -438,7 +439,8 @@ def pane(media):
 # Each program that uses the media: its name, and how System Settings lists it, where that differs.
 PROGRAMS = {'helper': ('The helper', HELPER_PYTHON.name), 'jellyfin': ('Jellyfin', 'Jellyfin'),
             'radarr': ('Radarr', 'Radarr'), 'sonarr': ('Sonarr', 'Sonarr'), 'qbittorrent': ('qBittorrent', 'qbittorrent-nox'),
-            'audiobookshelf': ('Audiobookshelf', ABS_NODE.name), 'bazarr': ('Bazarr', 'bazarr')}
+            'audiobookshelf': ('Audiobookshelf', ABS_NODE.name), 'shelfmark': ('Shelfmark', 'shelfmark'),
+            'bazarr': ('Bazarr', 'bazarr')}
 
 
 def media_problem(program, state, media, wait):
@@ -1296,6 +1298,85 @@ def audiobookshelf_admin(password):
     return {'url': ABS_URL, 'login': {'username': 'admin', 'password': password}, 'streamPort': 13378}
 
 
+# Shelfmark, which finds books and audiobooks on Prowlarr's sites and has qBittorrent get them, behind the VPN, into
+# books/, which Audiobookshelf watches. Its release tag and that tag's commit, whose archive can't change; on Linux, its
+# image without the browser it would need for direct downloads, which setup leaves off.
+SHELFMARK = ('v1.9.1', '56a553b8eca7df81037214946cfd41bc1eb71eef')
+SHELFMARK_URL = 'http://127.0.0.1:8084'
+SHELFMARK_APP, SHELFMARK_VENV = APPS / 'shelfmark', APPS / 'runtime/shelfmark-venv'
+SHELFMARK_PYTHON = 'python@3.14'     # The release asks for Python 3.14 or newer.
+# Where Shelfmark looks for each format's copies (the helper's SOURCES): Prowlarr's sites, which setup's own Prowlarr
+# has, for both.
+SHELFMARK_SOURCES = {'ebook': 'prowlarr', 'audiobook': 'prowlarr'}
+
+
+def shelfmark_environment(key, prowlarr_key, password, books, data):
+    """Shelfmark's settings, in its environment, which its own settings page then shows but can't change: on
+    127.0.0.1, its accounts its own (builtin) with the key letting setup make the admin, searching Prowlarr's sites and
+    no direct downloads, qBittorrent getting what's chosen, and each book renamed into a folder of its author in books,
+    as Audiobookshelf reads them. Either install: data and books as Shelfmark sees them."""
+    return {'CONFIG_DIR': str(data), 'TMP_DIR': str(data / 'tmp'), 'ENABLE_LOGGING': 'false', 'INGEST_DIR': str(books),
+            'FLASK_HOST': '127.0.0.1', 'FLASK_PORT': '8084', 'AUTH_METHOD': 'builtin', 'SHELFMARK_API_KEY': key,
+            'ONBOARDING': 'false', 'SEARCH_MODE': 'universal', 'METADATA_PROVIDER': 'openlibrary', 'BOOK_LANGUAGE': 'en',
+            'PROWLARR_ENABLED': 'true', 'PROWLARR_URL': 'http://127.0.0.1:9696', 'PROWLARR_API_KEY': prowlarr_key,
+            'PROWLARR_TORRENT_CLIENT': 'qbittorrent', 'QBITTORRENT_URL': QBITTORRENT, 'QBITTORRENT_USERNAME': 'admin',
+            'QBITTORRENT_PASSWORD': password, 'QBITTORRENT_CATEGORY': 'books', 'DIRECT_DOWNLOAD_ENABLED': 'false',
+            'USE_CF_BYPASS': 'false', 'FILE_ORGANIZATION': 'organize', 'FILE_ORGANIZATION_AUDIOBOOK': 'organize'}
+
+
+def shelfmark(password, key, prowlarr_key, media):
+    """Shelfmark, built from its release: its web page with Node 22, its Python packages from its lock file with uv on
+    Homebrew's Python 3.14, which runs it as a copy named shelfmark (python_copy()), so macOS asks about Shelfmark."""
+    tag, commit = SHELFMARK
+    environment = {**os.environ, 'UV_PROJECT_ENVIRONMENT': str(SHELFMARK_VENV), 'UV_CACHE_DIR': str(APPS / 'cache/uv'),
+                   'UV_PYTHON_DOWNLOADS': 'never', 'UV_NO_CONFIG': '1'}
+    if answers().get('installed', {}).get('shelfmark') != tag or not (SHELFMARK_VENV / 'pyvenv.cfg').exists():
+        stop_agent('shelfmark')
+        unpack(f'https://github.com/calibrain/shelfmark/archive/{commit}.tar.gz', SHELFMARK_APP)
+        page = SHELFMARK_APP / 'src/frontend'
+        run(f'{NODE}/npm', 'ci', '--no-audit', '--no-fund', cwd=page, env=node_environment())
+        run(f'{NODE}/npm', 'run', 'build', cwd=page, env=node_environment())
+        (page / 'dist').rename(SHELFMARK_APP / 'frontend-dist')     # Where it serves its page from.
+        shutil.rmtree(page / 'node_modules', ignore_errors=True)
+        run('/opt/homebrew/bin/uv', 'sync', '--locked', '--no-default-groups', '--python',
+            f'/opt/homebrew/opt/{SHELFMARK_PYTHON}/bin/python{SHELFMARK_PYTHON.split("@")[1]}', cwd=SHELFMARK_APP,
+            env=environment)
+        remember(installed={**answers().get('installed', {}), 'shelfmark': tag})
+    changed = python_copy(SHELFMARK_PYTHON, SHELFMARK_VENV / 'bin/shelfmark', 'shelfmark')
+    (DATA / 'shelfmark/tmp').mkdir(parents=True, exist_ok=True)     # It makes its tmp, but not the folder that holds it.
+    service = agent('shelfmark', [SHELFMARK_VENV / 'bin/shelfmark', '-m', 'gunicorn', '--worker-class',
+                                  'geventwebsocket.gunicorn.workers.GeventWebSocketWorker', '--workers', '1', '-t', '300',
+                                  '-b', '127.0.0.1:8084', '--error-logfile', '-', 'shelfmark.main:app'],
+                    {'PYTHONPATH': str(SHELFMARK_APP),
+                     **shelfmark_environment(key, prowlarr_key, password, media / 'books', DATA / 'shelfmark')},
+                    folder=SHELFMARK_APP)
+    if changed:
+        restart('shelfmark')
+    return service, shelfmark_admin(password, key)
+
+
+def shelfmark_admin(password, key):
+    """Shelfmark's admin, with the one password, made with its key the first time, or given the password again where
+    the one it has isn't. Either install."""
+    ready('Shelfmark', f'{SHELFMARK_URL}/api/health')
+    login = {'username': 'admin', 'password': password}
+    try:
+        signed_in = api(f'{SHELFMARK_URL}/api/auth/login', login).get('success')
+    except urllib.error.HTTPError:
+        signed_in = False
+    if not signed_in:
+        signed = {'X-Api-Key': key}
+        admin = next((user for user in api(f'{SHELFMARK_URL}/api/admin/users', headers=signed)
+                      if user.get('username') == 'admin'), None)
+        if admin:
+            api(f'{SHELFMARK_URL}/api/admin/users/{admin["id"]}', {'password': password, 'role': 'admin'}, 'PUT',
+                headers=signed)
+        else:
+            api(f'{SHELFMARK_URL}/api/admin/users', {'username': 'admin', 'password': password, 'role': 'admin'},
+                headers=signed)
+    return {'url': SHELFMARK_URL, 'key': key, 'login': login, 'sources': SHELFMARK_SOURCES}
+
+
 # Bazarr's release when setup was last updated, pinned by its SHA-256, and the minor within which setup and the weekly
 # update move it (update_bazarr()). Its own updater is off.
 BAZARR = ('1.6', 'https://github.com/morpheus65535/bazarr/releases/download/v1.6.2/bazarr.zip',
@@ -1809,13 +1890,14 @@ def building(service, version, name, how_long):
 PASSWORD_FILE = ROOT / 'password'
 INSIDE = Path('/data')     # The media folder, as the containers see it.
 CONTAINERS = {'jellyfin': 'jellyfin', 'radarr': 'radarr', 'sonarr': 'sonarr', 'prowlarr': 'prowlarr', 'seerr': 'seerr',
-              'audiobookshelf': 'audiobookshelf', 'bazarr': 'bazarr', 'front door': 'media-manager'}
+              'audiobookshelf': 'audiobookshelf', 'shelfmark': 'shelfmark', 'bazarr': 'bazarr',
+              'front door': 'media-manager'}
 DOWNLOADS = ('gluetun', 'qbittorrent', 'port-sync')     # compose.yml's downloads profile, with a VPN.
 QBITTORRENT_CONF = DATA / 'qbittorrent/qBittorrent/qBittorrent.conf'     # Where linuxserver.io's image keeps it.
 PROJECT = 'media-server'     # compose.yml's name, which Docker labels each of its containers with.
 # Each folder a container is given, made before Docker would make it, as root.
 FOLDERS = ('jellyfin/config', 'jellyfin/cache', 'radarr', 'sonarr', 'prowlarr', 'bazarr', 'seerr', 'audiobookshelf/config',
-           'audiobookshelf/metadata')
+           'audiobookshelf/metadata', 'shelfmark')
 
 
 def server_image():
@@ -2014,12 +2096,12 @@ def docker_main():
     settings = {**saved_settings(), 'media': str(media), 'ffmpeg': '/usr/bin/ffmpeg', 'kinds': kinds,
                 'docker': {'cli': '/usr/local/bin/docker', 'stack': str(ROOT), 'compose': ['-f', 'compose.yml']},
                 'services': {service: f'docker:{CONTAINERS.get(service, service)}' for service in
-                             ('jellyfin', *SERVARR, 'bazarr', 'seerr', 'audiobookshelf',
+                             ('jellyfin', *SERVARR, 'bazarr', 'seerr', 'audiobookshelf', 'shelfmark',
                               *(DOWNLOADS if downloads else ())) if service in needs or service not in ALL_NEEDED}}
     if downloads:
         settings.update(qbittorrent={'url': QBITTORRENT}, vpn={'kind': 'gluetun', 'env': str(ROOT / 'gluetun.env'),
                                                                'proxy': {'host': '127.0.0.1', 'port': 8888}})
-    keys = {app: settings.get(app, {}).get('key') or secrets.token_hex(16) for app in (*SERVARR, 'bazarr')}
+    keys = {app: settings.get(app, {}).get('key') or secrets.token_hex(16) for app in (*SERVARR, 'bazarr', 'shelfmark')}
     for app in [*managers, 'prowlarr']:
         settings[app] = {'url': f'http://127.0.0.1:{SERVARR[app][1]}', 'key': keys[app]}
     if 'bazarr' in needs:
@@ -2027,6 +2109,10 @@ def docker_main():
     write_settings(settings)     # Before .env and Bazarr's settings hold the keys, so a run that stops keeps them.
     if 'bazarr' in needs:
         bazarr_config(secret, keys['bazarr'], {app: keys[app] for app in managers})
+    if 'shelfmark' in needs:     # Its settings, keys and the one password, for compose to give it.
+        private(ROOT / 'shelfmark.env', ''.join(
+            f'{name}={value}\n' for name, value in shelfmark_environment(
+                keys['shelfmark'], keys['prowlarr'], secret, INSIDE / 'media/books', Path('/config')).items()).encode())
     if vpn:
         vpn_files(*vpn)
     if downloads:
@@ -2078,6 +2164,11 @@ def docker_main():
         settings['audiobookshelf'] = audiobookshelf_admin(secret)
         write_settings(settings)
         event('audiobookshelf', 'done')
+    if 'shelfmark' in needs:
+        doing('shelfmark', 'Setting up Shelfmark.')
+        settings['shelfmark'] = shelfmark_admin(secret, keys['shelfmark'])
+        write_settings(settings)
+        event('shelfmark', 'done')
     folders(settings, {kind: INSIDE / 'media' / kind for kind in kinds}, needs)
     event('frontdoor', 'running')
     ready('The front door', 'http://127.0.0.1:4171/', 120)
@@ -2132,7 +2223,8 @@ def main():
     # Homebrew's ffmpeg joins a book's files into one for the phones. Bazarr opens .rar subtitles with the first of unar,
     # unrar and 7z it finds, and without one on PATH runs the unrar in its release, which is an Intel program even in its
     # arm64 folder: on a Mac without Rosetta, as each new Mac comes, Bazarr then exits at every start.
-    brew('node@22', 'ffmpeg', 'qrencode', *(('unar', BAZARR_PYTHON) if 'bazarr' in needs else ()))
+    brew('node@22', 'ffmpeg', 'qrencode', *(('unar', BAZARR_PYTHON) if 'bazarr' in needs else ()),
+         *(('uv', SHELFMARK_PYTHON) if 'shelfmark' in needs else ()))
     settings = {**saved_settings(), 'media': str(media), 'services': {}, 'ffmpeg': '/opt/homebrew/bin/ffmpeg',
                 'kinds': kinds}
     managers = [app for app in ('radarr', 'sonarr') if app in needs]     # Radarr for movies, Sonarr for shows.
@@ -2168,6 +2260,13 @@ def main():
         settings['services']['audiobookshelf'], settings['audiobookshelf'] = audiobookshelf(secret)
         write_settings(settings)
         event('audiobookshelf', 'done')
+    if 'shelfmark' in needs:
+        doing('shelfmark', building('shelfmark', SHELFMARK[0], 'Shelfmark', 'a few minutes'))
+        key = settings.get('shelfmark', {}).get('key') or secrets.token_hex(16)
+        settings['services']['shelfmark'], settings['shelfmark'] = shelfmark(secret, key, settings['prowlarr']['key'],
+                                                                             media)
+        write_settings(settings)
+        event('shelfmark', 'done')
     if downloads:
         doing('qbittorrent', building('qbittorrent', QBT[0], 'qBittorrent', 'several minutes'))
         settings['services']['qbittorrent'], settings['qbittorrent'] = qbittorrent(secret, media)

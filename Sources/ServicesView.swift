@@ -205,7 +205,7 @@ struct ServiceSections: View {
         Section {
             if Setup.shared.hasAnswers {
                 HStack(spacing: 10) {
-                    Image(systemName: "square.stack").foregroundStyle(.secondary).frame(width: 22)
+                    Image(systemName: "rectangle.stack").foregroundStyle(.secondary).frame(width: 22)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Kinds of Media")
                         Text(Setup.named(Setup.shared.chosenKinds))

@@ -114,7 +114,8 @@ import SwiftUI
 
     /// An app that did not answer keeps its last list, as on the Mac.
     private func keep(_ read: Library) {
-        library = Library(movies: read.movies ?? library?.movies, shows: read.shows ?? library?.shows, errors: read.errors)
+        library = Library(movies: read.movies ?? library?.movies, shows: read.shows ?? library?.shows,
+                          videos: read.videos ?? library?.videos, errors: read.errors)
         libraryFailure = nil
     }
 

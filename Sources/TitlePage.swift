@@ -45,7 +45,8 @@ struct EpisodeLink: Hashable {
         do {
             let new: Library = try await Helper.call("library", timeout: 40)
             // An app that did not answer keeps its last list, marked as old.
-            let next = Library(movies: new.movies ?? library?.movies, shows: new.shows ?? library?.shows, errors: new.errors)
+            let next = Library(movies: new.movies ?? library?.movies, shows: new.shows ?? library?.shows,
+                               videos: new.videos ?? library?.videos, errors: new.errors)
             if next != library {
                 // The list kept from the last launch is replaced without moving its posters: nobody was looking yet.
                 var transaction = Transaction()

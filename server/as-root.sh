@@ -12,7 +12,10 @@
 # comes set to sleep, and a server asleep can't be reached. Homebrew's commands run as PERSON, as
 # Homebrew refuses root. In Terminal, setup.py runs it with sudo; from Prism's setup window, setup.sh runs a copy that
 # root checked against the hashes the app was built with. Each part appends its events to PROGRESS, setup's progress
-# file, as PERSON, so the file stays theirs and root never writes through a link put in its place.
+# file, as PERSON, so the file stays theirs and root never writes through a link put in its place, and what it installed
+# to setup-added.txt beside it, for the uninstall (uninstall-root.sh): `clt`, `homebrew`, `formula NAME` for each
+# formula Homebrew installed, those that came with one too, and `power SLEEP AUTORESTART`, the values it changed, with
+# AUTORESTART - where the Mac can't.
 set -eu
 [ "$(id -u)" = 0 ] || { echo "Run it with sudo."; exit 1; }
 usage() {
@@ -65,6 +68,26 @@ as_person() { sudo -u "$PERSON" -H "$@"; }
 
 missing() { ! as_person "$BREW" list "$@" >/dev/null 2>&1; }
 
+ADDED=$(dirname -- "$PROGRESS")/setup-added.txt
+added() { sudo -u "$PERSON" /bin/sh -c 'cat >> "$1"' sh "$ADDED"; }
+formulae() { as_person "$BREW" list --formula -1 2>/dev/null; }
+# The formulae installed since BEFORE, what formulae() said then, or - where it couldn't say, as lines of
+# setup-added.txt; where it can't say, then or now, of NAMES, those asked for, the ones now installed. BEFORE comes in
+# from the environment, as macOS's awk takes no line break in a -v value.
+new_formulae() {
+  before=$1
+  shift
+  if [ "$before" != - ] && now=$(formulae); then
+    printf '%s\n' "$now" | BEFORE=$before awk '
+      BEGIN {n = split(ENVIRON["BEFORE"], had, "\n"); for (i = 1; i <= n; i++) seen[had[i]] = 1}
+      NF && !($0 in seen) {print "formula " $0}'
+  else
+    for name in "$@"; do
+      if ! missing "$name"; then echo "formula $name"; fi
+    done
+  fi
+}
+
 event password done ""
 
 if $clt; then
@@ -79,6 +102,7 @@ if $clt; then
   rm -f "$placeholder"
   [ -e "$CLT/usr/bin/git" ] || stop "Apple’s command line tools didn’t install. Install them with \`xcode-select --install\` in Terminal, then run setup again."
   xcode-select --switch "$CLT"
+  echo clt | added
   event clt done ""
 fi
 
@@ -115,6 +139,7 @@ if $homebrew; then
   fi
   installer -pkg "$folder/Homebrew.pkg" -target / || stop "Homebrew’s installer failed. Run setup again."
   [ -x "$BREW" ] || stop "Homebrew didn’t install. Run setup again."
+  echo homebrew | added
   event homebrew done ""
 fi
 
@@ -122,7 +147,13 @@ if $tailscale; then
   step=tailscale
   event tailscale running "Installing Tailscale."
   if missing tailscale; then
-    as_person "$BREW" install --quiet tailscale || stop "Homebrew couldn’t install Tailscale. Run setup again."
+    before=$(formulae) || before=-
+    # What it installed goes in the record also where it then failed.
+    if ! as_person "$BREW" install --quiet tailscale; then
+      new_formulae "$before" tailscale | added
+      stop "Homebrew couldn’t install Tailscale. Run setup again."
+    fi
+    new_formulae "$before" tailscale | added
   fi
   # Root has no Homebrew cache to read the formula from, so it reads PERSON's. What it leaves there, PERSON's next brew
   # rewrites.
@@ -141,8 +172,15 @@ if $vpn; then
   step=vpn
   event vpn running "Installing the VPN tunnel."
   if missing wireguard-go wireguard-tools; then
-    as_person "$BREW" install --quiet wireguard-go wireguard-tools ||
+    wanted=$(for name in wireguard-go wireguard-tools; do if missing "$name"; then echo "$name"; fi; done)
+    before=$(formulae) || before=-
+    # shellcheck disable=SC2086     # One word each.
+    if ! as_person "$BREW" install --quiet wireguard-go wireguard-tools; then
+      new_formulae "$before" $wanted | added
       stop "Homebrew couldn’t install WireGuard. Run setup again."
+    fi
+    # shellcheck disable=SC2086
+    new_formulae "$before" $wanted | added
   fi
   # Its last line says why: the address clash, or where its log is.
   if said=$(sh "$HERE/install-vpn.sh" "$CONFIG" "$STATE" "$QBITTORRENT" "$INI" 2>&1); then
@@ -157,6 +195,15 @@ fi
 # Last, and never a reason to stop: the server works without it, only not while the Mac sleeps. It has no row of its own
 # in the app, so it writes no event.
 if $power; then
+  # The values before, the first time, for the uninstall to put back.
+  if ! grep -q '^power ' "$ADDED" 2>/dev/null; then
+    restart=-
+    if pmset -g cap | grep -qw autorestart; then
+      restart=$(pmset -g custom | awk '/^[^ \t]/ {ac = /^AC Power/} ac && $1 == "autorestart" {print $2; exit}')
+    fi
+    asleep=$(pmset -g custom | awk '/^[^ \t]/ {ac = /^AC Power/} ac && $1 == "sleep" {print $2; exit}')
+    echo "power ${asleep:--} ${restart:--}" | added
+  fi
   pmset -c sleep 0 || echo "pmset couldn’t keep this Mac awake on power."
   if pmset -g cap | grep -qw autorestart; then
     pmset -a autorestart 1 || echo "pmset couldn’t have this Mac start up after a power cut."

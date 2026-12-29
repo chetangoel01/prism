@@ -18,13 +18,16 @@
 # from FILE.
 #
 # Both ways, setup writes its progress to ~/media-server/state/setup-progress.jsonl, one JSON event per line, for the
-# app: this script starts the file, and everything after it appends.
+# app: this script starts the file, and everything after it appends. On a Mac, what it installs outside ~/media-server
+# goes to setup-added.txt beside it, for the uninstall (server/uninstall-root.sh), which removes only what was there:
+# this script makes the file, once, so when it was made says when the list began.
 set -eu
 ARCHIVE=${MEDIA_MANAGER_ARCHIVE:-https://github.com/chetangoel01/prism/archive/refs/heads/main.tar.gz}
 BREW=/opt/homebrew/bin/brew
 STATE=$HOME/media-server/state
 PROGRESS=$STATE/setup-progress.jsonl
 LOG=$HOME/Library/Logs/media-server/setup.log
+ADDED=$STATE/setup-added.txt
 FREE=10     # GB setup needs: 6.2 at most with a VPN config, measured in the VM, and room for Homebrew's updates.
 ANSWERS= mode=terminal
 if [ "${1:-}" = --answers ] && [ $# = 2 ]; then
@@ -55,7 +58,19 @@ stop() {
   fail "$1"
 }
 
-# Homebrew's Python on a Mac, which setup.py and the helper run on, where it's missing: about half a minute.
+# The formulae Homebrew installed since BEFORE, what `brew list --formula -1` said then, or - where it couldn't say,
+# added to setup-added.txt. Where Homebrew can't say, then or now, none are: setup can't tell what it installed.
+record_formulae() {
+  [ "$1" != - ] || return 0
+  now=$("$BREW" list --formula -1 2>/dev/null) || return 0
+  # From the environment, as macOS's awk takes no line break in a -v value.
+  printf '%s\n' "$now" | BEFORE=$1 awk '
+    BEGIN {n = split(ENVIRON["BEFORE"], had, "\n"); for (i = 1; i <= n; i++) seen[had[i]] = 1}
+    NF && !($0 in seen) {print "formula " $0}' >> "$ADDED" || true
+}
+
+# Homebrew's Python on a Mac, which setup.py and the helper run on, where it's missing: about half a minute. It goes in
+# setup-added.txt with what came with it, also where Homebrew then fails.
 homebrew_python() {
   step=python
   if [ -x "$PYTHON" ]; then
@@ -63,7 +78,12 @@ homebrew_python() {
   else
     printf '%s\n' "Installing Python with Homebrew."
     event python running "Installing Python."
-    "$BREW" install --quiet python || stop "Homebrew couldn’t install Python. Run setup again."
+    before=$("$BREW" list --formula -1 2>/dev/null) || before=-
+    if ! "$BREW" install --quiet python; then
+      record_formulae "$before"
+      stop "Homebrew couldn’t install Python. Run setup again."
+    fi
+    record_formulae "$before"
     event python done ""
   fi
 }
@@ -76,6 +96,7 @@ event checks running ""
 computer=Mac
 case "$(uname -s)" in
   Darwin)
+    [ -e "$ADDED" ] || : > "$ADDED"
     [ "$(uname -m)" = arm64 ] || stop "Prism's server needs a Mac with Apple silicon."
     version=$(sw_vers -productVersion)
     [ "${version%%.*}" -ge 15 ] || stop "This Mac has macOS $version. Prism's server needs macOS 15 or later."

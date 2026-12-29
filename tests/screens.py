@@ -179,6 +179,10 @@ SHOTS = {
     'settings-real': ('real', 'Home', 'window:settings settings:downloads', 'Both'),
     'settings-offline': ('offline', 'Home', 'window:settings settings:downloads', 'Both'),
     'settings-add-iphone': ('busy', 'Home', 'window:settings settings:devices pair:1', 'Both'),
+    # Uninstall Prism…, from General: a made-up list of what goes and what stays, with the media's own switch, off; then
+    # its first steps going. Against the stand-in it never runs.
+    'settings-uninstall': ('busy', 'Home', 'window:settings uninstall:sheet', 'Both'),
+    'settings-uninstalling': ('busy', 'Home', 'window:settings uninstall:running', 'Both'),
     # Onboarding. A Mac that has never reached a server finds the stand-in's front door and shows Connect, then its
     # number while it waits; Settings → Devices with an iPad asking to connect.
     'connect': ('busy', 'Home', 'connect:http://127.0.0.1:4178', 'Both'),

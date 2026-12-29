@@ -8,7 +8,8 @@
     tests/vm.py tailscale      setup with the real Tailscale, up to its sign-in link and no further
     tests/vm.py app            setup from Prism's setup window on a clean macOS 15, from its first run to ready
     MACOS=27 tests/vm.py prism [CONFIG]  Set Up pressed in the built Prism itself, on a clean macOS 27, to ready
-    MACOS=27 tests/vm.py fresh [CONFIG]  a Mac as it comes: Prism from install.sh, Set Up to ready, TVs, a restart
+    MACOS=27 tests/vm.py fresh [CONFIG]  a Mac as it comes: Prism from install.sh, Set Up to ready, TVs, a restart,
+                               and uninstalled, from the app and in Terminal
     tests/vm.py docker [CONFIG] setup.sh from the one line on a clean Ubuntu 24.04, the Docker install, in an Ubuntu VM,
                                with Ubuntu's docker.io, then Docker's own packages; with CONFIG, a Proton WireGuard
                                config with NAT-PMP on, its downloads too
@@ -137,9 +138,15 @@ awake (and the VPN, with CONFIG), installs them and ends at ready, with the pris
 the server. Then the Mac stays awake on power, and a TV on the VM's network finds the server with Bonjour, gets its
 /hello without the owner, asks to connect as an LG TV, is allowed through the helper as the server's Prism allows it,
 and calls with its key over HTTPS. After a restart the server's checks pass again, the TVs' door answers and the Mac is
-still kept awake. Tailscale is the stand-in at the Tailscale app's own command line, as a Mac with the App Store's
-Tailscale signed in has it. Results go to results/vm-fresh.json, the events to results/setup-on-a-new-mac-events.jsonl
-and install.sh's output to results/fresh-install.txt.
+still kept awake. Then Uninstall Prism…, pressed in Prism's settings, keeping the media: Prism, ~/media-server, the
+services, the VPN, the Keychain items, Homebrew and Apple's tools go, the Mac sleeps again as it did, and the media and
+Tailscale (which was there before) stay. Prism is installed and set up again, and its password step asks for the same
+three; then the uninstall's one line in Terminal, answered yes and yes to the media, removes it all, media too. After
+each uninstall, the Mac is compared with a snapshot taken before install.sh (SNAPSHOT): nothing added since may be
+Prism's or setup's, and nothing that was there may be gone. Tailscale is the stand-in at the Tailscale app's own command
+line, as a Mac with the App Store's Tailscale signed in has it. Results go to results/vm-fresh.json, the events to
+results/setup-on-a-new-mac-events.jsonl, install.sh's output to results/fresh-install.txt, the Terminal uninstall's to
+results/fresh-uninstall.txt, and each comparison to results/uninstall-*.txt.
 """
 import base64
 import collections
@@ -181,10 +188,21 @@ current = None     # The VM vm() runs in.
 MADE = set()     # The clones this run made: the only VMs whose security settings it may change.
 
 
-def vm(script, input=None, check=True, timeout=900, name=None):
-    """A shell script run in the VM as its admin user, through tart's guest agent."""
-    done = subprocess.run(['tart', 'exec', '-i', name or current, '/bin/bash', '-lc', script], input=input,
-                          capture_output=True, text=True, timeout=timeout)
+def vm(script, input=None, check=True, timeout=900, name=None, retry=True):
+    """A shell script run in the VM as its admin user, through tart's guest agent. When tart can't reach the agent, the
+    script never ran: it's tried again for two minutes (but a restart, retry=False, which may have), and then it fails
+    whatever check says, since an answer of nothing would pass any check for nothing."""
+    for _ in range(40 if retry else 1):
+        done = subprocess.run(['tart', 'exec', '-i', name or current, '/bin/bash', '-lc', script], input=input,
+                              capture_output=True, text=True, timeout=timeout)
+        if not (done.returncode and 'Failed to connect to the VM' in done.stderr):
+            break
+        if retry:
+            time.sleep(3)
+    else:
+        if not retry:
+            return ''
+        raise SystemExit(f'tart couldn’t reach the VM’s guest agent for two minutes: {done.stderr.strip()[-300:]}')
     if check and done.returncode:
         raise SystemExit(f'In the VM, this failed ({done.returncode}): {script[:120]}\n{done.stderr[-800:]}')
     return done.stdout
@@ -638,7 +656,7 @@ def vpn(config_path):
         # From here to the restart: none of it may be outside the tunnel, and some on it shows the filter catches it.
         capture('qbittorrent')
         tunnel_checks(STATE, INI, lan, private_key(config))
-        vm('sudo shutdown -r now', check=False, timeout=30)
+        vm('sudo shutdown -r now', check=False, timeout=30, retry=False)
         time.sleep(30)
         check('after a restart the tunnel and qBittorrent’s bind come back by themselves', until(tunnel_up, 300))
         check('the VM’s default route is still its own after all of it', default_route() == lan)
@@ -1946,7 +1964,7 @@ def setup(config_path=None):
                 'Label': 'local.media-manager-test.capture', 'RunAtLoad': True,
                 'ProgramArguments': ['/usr/sbin/tcpdump', '-i', 'pktap,all', '-Q', 'proc=qbittorrent-nox', '-U', '-w',
                                      '/var/tmp/boot.pcap']}).decode())
-        vm('sudo shutdown -r now', check=False)
+        vm('sudo shutdown -r now', check=False, retry=False)
         time.sleep(30)
         if not until(lambda: vm('true', timeout=20) == '', 300):
             raise SystemExit('The VM did not come back after its restart.')
@@ -2034,7 +2052,8 @@ def from_the_app(label, config, results_name, root, tvs=False, order=APP_ORDER):
         vm(f"open -n /Applications/Prism.app --env 'MEDIA_MANAGER_STATE={SET_UP}'")
         if until(lambda: events() != [], 60):
             break
-        vm('screencapture -x /tmp/screen.png', check=False)
+        # screencapture, run by the guest agent, can wait on a privacy question for good.
+        vm("perl -e 'alarm 20; exec @ARGV' screencapture -x /tmp/screen.png", check=False)
         vm('pkill -x MediaManager', check=False)
     started = events() != []
     check(f'{label}: Set Up, pressed in the app, starts setup', started)
@@ -2104,6 +2123,119 @@ TV_PORT = 4173     # setup.py's: the front door's door on the home network.
 FRESH_ORDER = [*'run checks questions password tailscale clt homebrew vpn allow'.split(), *SERVICES, *ALLOWS[1:],
                'ready']
 AC_SLEEP = "pmset -g custom | awk '/^[^ \\t]/ {ac = /^AC Power/} ac && $1 == \"sleep\" {print $2}'"
+# What the uninstall must leave as it found it, a line each, a kind and a value: the files where Prism and its setup
+# write, but what macOS itself keeps changing; the packages macOS has receipts for; launchd's jobs and daemons; the login
+# Keychain's items and the keychains searched; the power settings on AC; the command line tools' path; and the apps'
+# settings domains. The home folder's walk leaves out the folders macOS guards, where Prism writes nothing: reading
+# Desktop, Documents, Downloads or other apps' data puts a privacy question on the VM's screen that nobody answers, and
+# the walk would wait on it for good. Should it wait on another, it stops after 10 minutes and says so.
+SNAPSHOT = r"""
+sudo find /Applications /Library /opt /usr/local /private/etc /private/var/root /private/var/db/receipts -xdev \
+  \( -path /Library/Caches -o -path /Library/Logs/DiagnosticReports -o -path /Library/Updates -o -path /Library/Trial \
+     -o -path '/Library/Application Support/CrashReporter' -o -path /Library/Apple/System/Library/CoreServices \
+     -o -path /private/var/root/Library/Caches -o -path /private/var/root/Library/Containers \
+     -o -path '/private/var/root/Library/Group Containers' -o -path '/private/var/root/Library/Daemon Containers' \) -prune \
+  -o -print 2>/dev/null | sed 's/^/file /'
+cd "$HOME" && perl -e 'alarm 600; exec @ARGV' find . -xdev \( -path ./Desktop -o -path ./Documents -o -path ./Downloads \
+     -o -path ./Movies -o -path ./Music -o -path ./Pictures -o -path ./.Trash -o -path ./Library/Containers \
+     -o -path './Library/Group Containers' -o -path './Library/Daemon Containers' -o -path './Library/Mobile Documents' \
+     -o -path ./Library/CloudStorage -o -path ./Library/Mail -o -path ./Library/Messages -o -path ./Library/Safari \
+     -o -path ./Library/Calendars -o -path ./Library/Reminders -o -path ./Library/HomeKit -o -path ./Library/Cookies \
+     -o -path ./Library/Accounts -o -path ./Library/IdentityServices -o -path ./Library/Suggestions \
+     -o -path ./Library/Sharing -o -path ./Library/Shortcuts -o -path ./Library/Biome -o -path ./Library/Metadata \
+     -o -path ./Library/Trial -o -path ./Library/PersonalizationPortrait -o -path ./Library/Photos \
+     -o -path './Library/Autosave Information' -o -path './Library/Application Support/AddressBook' \
+     -o -path './Library/Application Support/CallHistoryDB' -o -path './Library/Application Support/com.apple.TCC' \
+     -o -path './Library/Application Support/Knowledge' -o -path './Library/Application Support/FaceTime' \
+     -o -path './Library/Application Support/MobileSync' -o -path './Library/Caches/com.apple.*' \
+     -o -path ./Library/Logs/DiagnosticReports \) -prune -o -print 2>/dev/null | sed "s|^\\.|file $HOME|"
+[ "${PIPESTATUS[0]}" != 142 ] || echo 'cut-short the home folder took more than 10 minutes'
+pkgutil --pkgs | sed 's/^/package /'
+launchctl list | awk 'NR > 1 && $3 !~ /^(com\.apple|application)\./ {print "job " $3}'
+sudo launchctl list | awk 'NR > 1 && $3 !~ /^(com\.apple|com\.openssh\.sshd)\./ {print "daemon " $3}'
+perl -e 'alarm 120; exec @ARGV' security dump-keychain 2>/dev/null | sed -n 's/^ *"svce"<blob>="\(.*\)"$/keychain \1/p'
+security list-keychains -d user | sed 's/^ *"*\([^"]*\)"*$/keychains \1/'
+pmset -g custom | awk '/^[^ \t]/ {ac = /^AC Power/} ac && ($1 == "sleep" || $1 == "autorestart") {print "power " $1 " " $2}'
+echo "xcode-select $(xcode-select -p 2>&1)"
+perl -e 'alarm 120; exec @ARGV' defaults domains | tr ',' '\n' | sed 's/^ */defaults /'
+"""
+# Anything of Prism's or its setup's, by name: the app, the server and its services, what setup installs.
+LEFTOVER = re.compile(r'media.?manager|media-server|prism|jellyfin|radarr|sonarr|prowlarr|bazarr|seerr|audiobookshelf'
+                      r'|qbittorrent|wireguard|homebrew|commandlinetools|cltools|node-gyp|/\.npm\b|pnpm|caches/pip\b'
+                      r'|nextjs|tailscale|xcode-select /library/developer|/\.aspnet\b|python entry points', re.I)
+
+
+def snapshot(label):
+    lines = vm(SNAPSHOT, check=False, timeout=1800).splitlines()
+    cut = [line for line in lines if line.startswith('cut-short ')]
+    check(f'{label}: the Mac’s files are listed, to compare', not cut)
+    if cut:     # Where the walk stood when it stopped.
+        walked = [line for line in lines if line.startswith(f'file {HOME}/')]
+        print(f'      {cut[0][len("cut-short "):]}, after {walked[-1][len("file "):] if walked else "nothing"}')
+    return set(line for line in lines if not line.startswith('cut-short '))
+
+
+def uninstall_checks(label, before, media):
+    """After an uninstall: what setup added is gone, what was there before Prism stays (before, from snapshot(label)), and
+    the media stays or goes, as media says. What was added or went since before goes to results/, as it's read when
+    something is left."""
+    check(f'{label}: Prism, ~/media-server and the server’s logs are gone', vm(
+        'ls -d /Applications/Prism.app ~/media-server ~/Library/Logs/media-server 2>/dev/null', check=False).strip() == '')
+    check(f'{label}: the services’ LaunchAgents and the VPN’s daemon are stopped and gone', vm(
+        'ls ~/Library/LaunchAgents/local.media-manager.* /Library/LaunchDaemons/local.media-manager.* 2>/dev/null; '
+        'launchctl list | grep media-manager; sudo launchctl list | grep media-manager; '
+        "sudo test -e '/Library/Application Support/Media Manager' && echo vpn; true", check=False).strip() == '')
+    # The tools' receipts stay, as macOS keeps them in /Library/Apple, and so does their folder's empty parent,
+    # /Library/Developer, which macOS's system policy won't let root remove.
+    check(f'{label}: Homebrew and Apple’s command line tools, which setup installed, are gone, Homebrew’s receipt too',
+          vm('test -e /opt/homebrew && echo homebrew; test -e /etc/paths.d/homebrew && echo path; '
+             'ls -A /Library/Developer 2>/dev/null; pkgutil --pkgs | grep sh.brew; ls -d /private/tmp/cask-* 2>/dev/null; '
+             'true', check=False).strip() == '')
+    check(f'{label}: the Mac sleeps on power again, as it did before setup', vm(AC_SLEEP, check=False).strip() == '10')
+    check(f'{label}: the server’s passwords and its signing keychain are gone from the Keychain', vm(
+        "security dump-keychain | grep -c -e '\"svce\"<blob>=\"Prism\"' -e '\"svce\"<blob>=\"Media Manager' "
+        "-e '\\.MediaManager\\.pairing'; security list-keychains -d user | grep -c media-manager", check=False).split()
+          == ['0', '0'])
+    check(f'{label}: Tailscale, which was there before, stays, without the server’s address', vm(
+        f"test -x '{TAILSCALE_APP}' && '{TAILSCALE_APP}' serve status --json", check=False).strip()
+          == '{"TCP": {}, "Web": {}}')
+    folders = vm(f'cd {HOME}/Media 2>/dev/null && ls -d movies shows books downloads', check=False).split()
+    if media:
+        check(f'{label}: the media stays', folders == ['books', 'downloads', 'movies', 'shows'])
+    else:
+        check(f'{label}: the media is deleted, its folder too', not folders and vm(
+            f'test -e {HOME}/Media && echo there', check=False).strip() == '')
+    after = snapshot(label)
+    # The test's own: the download as a browser saves it, the VPN file, the stand-in Tailscale's serve file, and /tmp.
+    own = (f'file {HOME}/Prism.dmg', f'file {HOME}/wg.conf', f'file {Path(TAILSCALE_APP).parent}/', 'file /private/tmp',
+           f'file {HOME}/Media')
+    added = sorted(line for line in after - before if not line.startswith(own))
+    gone = sorted(before - after)
+    name = re.sub(r'\W+', '-', label.lower()).strip('-')
+    (ROOT / 'results' / f'uninstall-{name}.txt').write_text(
+        f'Added since before Prism ({len(added)}):\n' + ''.join(f'{line}\n' for line in added)
+        + f'\nGone since before Prism ({len(gone)}):\n' + ''.join(f'{line}\n' for line in gone))
+    kept = [line for line in added if re.match(r'(package |file /Library/Apple/System/Library/Receipts/)'
+                                               r'com\.apple\.pkg\.CLTools_', line)]
+    check(f'{label}: what macOS keeps of the command line tools is', f'{len(kept)} receipt lines')
+    found = [line for line in added if LEFTOVER.search(line) and line not in kept]
+    check(f'{label}: nothing Prism or its setup added is left', not found)
+    for line in found[:20]:
+        print(f'      {line}')
+    if found:     # Why, where macOS's privacy settings or Homebrew kept it: what each said.
+        (ROOT / 'results' / f'uninstall-{name}-why.txt').write_text(vm(
+            "log show --last 60m --style compact --predicate 'subsystem == \"com.apple.TCC\"' 2>/dev/null"
+            " | grep -i -e AppBundles -e jellyfin -e homebrew | tail -n 80; echo; ls -la /opt/homebrew/Caskroom/*/* 2>&1;"
+            ' ls -la ~/Library/Logs/Homebrew 2>&1', check=False, timeout=300))
+    # What was there before and must still be: the packages, the Keychain's items but macOS's own, which it renews,
+    # the keychains searched, the power settings, the tools' path, and the files in the places setup installs to.
+    lost = [line for line in gone if line.split(' ', 1)[0] in ('package', 'keychains', 'power', 'xcode-select')
+            or line.startswith('keychain ') and 'apple' not in line.lower()
+            or line.startswith(('file /Applications', 'file /opt', 'file /usr/local', 'file /Library/LaunchDaemons',
+                                'file /Library/LaunchAgents', f'file {HOME}/Library/LaunchAgents', f'file {HOME}/.ssh'))]
+    check(f'{label}: everything that was on the Mac before Prism is still there', not lost)
+    for line in lost[:20]:
+        print(f'      {line}')
 
 
 class Releases:
@@ -2118,6 +2250,7 @@ class Releases:
         for name, files in folders.items():
             (Path(self.place.name) / name).mkdir()
             for file, data in files.items():
+                (Path(self.place.name) / name / file).parent.mkdir(parents=True, exist_ok=True)
                 (Path(self.place.name) / name / file).write_bytes(data)
         gateway = vm("route -n get default | awk '$1 == \"gateway:\" {print $2}'").strip()
         class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -2218,9 +2351,12 @@ def fresh(config_path=None):
         vm(f"mkdir -p '{Path(TAILSCALE_APP).parent}' && cat > '{TAILSCALE_APP}' && chmod 755 '{TAILSCALE_APP}'",
            input=(ROOT / 'tests/fixture/tailscale').read_text())
         no_password_dialog(current)
+        before = snapshot(label)     # The Mac before Prism, for the uninstalls at the end.
         release = {'Prism.dmg': DMG.read_bytes(), 'Prism.dmg.sha256': sums.read_bytes()}
         releases = Releases({'release': release, 'tampered': {**release, 'Prism.dmg.sha256': b'0' * 64 + b'  Prism.dmg\n'},
-                             'install': {'install.sh': (ROOT / 'install.sh').read_bytes()}})
+                             'install': {'install.sh': (ROOT / 'install.sh').read_bytes()},
+                             'uninstall': {'uninstall.sh': (ROOT / 'uninstall.sh').read_bytes(),
+                                           'server/uninstall-root.sh': (ROOT / 'server/uninstall-root.sh').read_bytes()}})
         line = f'curl -fsSL {releases.url}/install/install.sh | PRISM_RELEASE={releases.url}/{{}} {{}}sh'
         if notarized:
             # As a browser saves it: marked as downloaded, which Gatekeeper checks when it's opened.
@@ -2279,7 +2415,7 @@ def fresh(config_path=None):
               and 'Installing binaries' not in books)
         address = subprocess.run(['tart', 'ip', name], capture_output=True, text=True).stdout.strip()
         tv_checks(label, address)
-        vm('sudo shutdown -r now', check=False, timeout=30)
+        vm('sudo shutdown -r now', check=False, timeout=30, retry=False)
         time.sleep(30)
         if not until(lambda: vm('true', timeout=20) == '', 300):
             raise SystemExit('The VM did not come back after its restart.')
@@ -2291,6 +2427,49 @@ def fresh(config_path=None):
         check(f'{label}, after a restart: TVs on the network reach it again',
               status == 200 and (hello.get('data') or {}).get('name') == 'Media Server')
         check(f'{label}, after a restart: still awake on power', vm(AC_SLEEP, check=False).strip() == '0')
+
+        # Uninstall Prism… pressed in Prism's settings, keeping the media. The root step's password is the system's,
+        # which no_password_dialog() lets through.
+        vm('pkill -x MediaManager; sleep 2', check=False)
+        vm("open -n /Applications/Prism.app --env 'MEDIA_MANAGER_STATE=window:settings uninstall:yes'")
+        # Its progress file, as the app and the uninstall write it, kept as it last was: it goes with Prism's folder.
+        progress = ['']
+
+        def uninstalled():
+            read = vm('cat "$(getconf DARWIN_USER_TEMP_DIR)"prism-uninstall-*/progress 2>/dev/null', check=False)
+            progress[0] = read or progress[0]
+            return vm('ls -d /Applications/Prism.app ~/media-server 2>/dev/null; pgrep -x MediaManager; true',
+                      check=False).strip() == ''
+        gone = until(uninstalled, 1800)
+        (ROOT / 'results/uninstall-from-the-app-progress.txt').write_text(progress[0])
+        check(f'{label}: Uninstall Prism…, in Prism’s settings, runs to the end and Prism quits', gone)
+        uninstall_checks(f'{label}, uninstalled from the app', before, media=True)
+        # What it left, in an alert, closed as a person reads it and clicks OK.
+        vm('pkill -x osascript', check=False)
+
+        # Prism and its server again, from nothing: its password step asks for the same as the first time, as the
+        # uninstall put each back.
+        terminal = Terminal(line.format('release', allow))
+        check(f'{label}, after the uninstall: the one line installs Prism again', terminal.finish(900) == 0)
+        vm('pkill -x MediaManager; sleep 2', check=False)
+        from_the_app(f'{label}, again', config, 'setup-again-after-the-uninstall', tvs=True, order=FRESH_ORDER,
+                     root=['Apple’s command line tools', 'Homebrew', 'keeping this Mac awake', *['the VPN'] * bool(config)])
+
+        # Then the one line in Terminal, which asks, as a person answers: yes, and yes to deleting the media.
+        terminal = Terminal(f'curl -fsSL {releases.url}/uninstall/uninstall.sh | PRISM_SOURCE={releases.url}/uninstall sh')
+        asked = terminal.expect(r'Uninstall Prism\? \[y/N\]', 900)
+        if asked:
+            terminal.answer('uninstall', 'y')
+        media = asked and terminal.expect(r'Also delete your media.*\[y/N\]', 120)
+        if media:
+            terminal.answer('media', 'y')
+        status = terminal.finish(1800)
+        (ROOT / 'results/fresh-uninstall.txt').write_text(terminal.text())
+        check(f'{label}: the uninstall’s one line says what goes and what stays, asks, and asks about the media apart',
+              bool(media) and 'This removes from this Mac:' in terminal.text() and 'These stay:' in terminal.text())
+        check(f'{label}: and runs to the end, with nothing but its own words',
+              status == 0 and 'Prism is uninstalled.' in terminal.text() and 'Warning' not in terminal.text())
+        uninstall_checks(f'{label}, uninstalled in Terminal', before, media=False)
     finally:
         if releases:
             releases.close()
@@ -2349,7 +2528,7 @@ def ubuntu(name):
 
 def restart():
     """The VM restarted, its disk written first, and answering again."""
-    vm('sync && (sleep 1; sudo shutdown -r now) >/dev/null 2>&1 &', check=False, timeout=30)
+    vm('sync && (sleep 1; sudo shutdown -r now) >/dev/null 2>&1 &', check=False, timeout=30, retry=False)
     time.sleep(20)
     if not until(lambda: vm('systemctl is-system-running --wait >/dev/null; true', timeout=120) == '', 600):
         raise SystemExit(f'{current} did not come back within 10 minutes of a restart.')

@@ -628,6 +628,8 @@ struct AppSettings: View {
     @Environment(Store.self) private var store
     @AppStorage("showsMenuBarItem") private var showsMenuBarItem = true
     @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
+    /// tests/screens.py and tests/vm.py open it with uninstall:.
+    @State private var isUninstalling = Preview.word("uninstall") != nil
 
     var body: some View {
         Section("Prism") {
@@ -643,6 +645,15 @@ struct AppSettings: View {
                     opensAtLogin = SMAppService.mainApp.status == .enabled
                 }))
             }
+            if Self.isInstalled || Preview.isOn {
+                // Prism, and the server setup made on this Mac, all of it: Uninstall.swift.
+                HStack {
+                    Spacer()
+                    Button("Uninstall Prism…", role: .destructive) { isUninstalling = true }
+                        .disabled(Setup.shared.isGoing)
+                }
+            }
         }
+        .sheet(isPresented: $isUninstalling) { UninstallSheet() }
     }
 }

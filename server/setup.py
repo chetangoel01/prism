@@ -52,6 +52,7 @@ BREW = '/opt/homebrew/bin/brew'
 TAILSCALE = '/opt/homebrew/bin/tailscale'
 TAILSCALE_APP = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
 SETUP = STATE / 'setup.json'
+ADDED = STATE / 'setup-added.txt'     # What setup installed outside ROOT, for the uninstall (server/uninstall-root.sh).
 # The password's name in Keychain Access, then the one it keeps on a server set up while the app was Media Manager.
 KEYCHAIN = ('Prism', 'Media Manager')
 DOMAIN = f'gui/{os.getuid()}'
@@ -459,11 +460,34 @@ def media_check(media):
         event('allow.helper', 'done', listed=listed, pane=where)
 
 
+def formulae():
+    """Homebrew's formulae, or None where it can't say."""
+    listed = subprocess.run([BREW, 'list', '--formula', '-1'], capture_output=True, text=True)
+    return None if listed.returncode else set(listed.stdout.split())
+
+
 def brew(*packages, cask=False):
-    missing = [p for p in packages if subprocess.run([BREW, 'list', *(['--cask'] if cask else []), p],
-                                                     capture_output=True).returncode]
+    """Homebrew's packages that are missing, installed, and in setup-added.txt with the formulae that came with them,
+    for the uninstall, which removes only what setup installed: what Homebrew installed, also where it then failed, and
+    where it can't list its formulae, then or after, of those asked for, the ones installed."""
+    kind = ['--cask'] if cask else []
+
+    def there(name, listed=None):
+        return name in listed if listed is not None else not subprocess.run([BREW, 'list', *kind, name],
+                                                                            capture_output=True).returncode
+    missing = [p for p in packages if not there(p)]
     if missing:
-        run(BREW, 'install', '--quiet', *(['--cask'] if cask else []), *missing)
+        before = formulae()
+        try:
+            run(BREW, 'install', '--quiet', *kind, *missing)
+        finally:
+            after = formulae()
+            installed = [name for name in missing if there(name, None if cask else after)]
+            added = (after - before if before is not None and after is not None else
+                     set() if cask else set(installed))
+            with ADDED.open('a') as file:
+                file.writelines([f'cask {name}\n' for name in installed if cask]
+                                + [f'formula {name}\n' for name in sorted(added)])
 
 
 def agent(service, arguments, environment=None, folder=None, after=None):
@@ -1078,9 +1102,11 @@ SEERR = ('v3.5.2', '18a90b4ed962cc56abc9087e305da5c18a3c7275')     # Its release
 
 def node_environment():
     """For building with Node 22. Corepack's pnpm in apps/bin runs the version a project names, whatever pnpm this Mac
-    has, and is on PATH for the build's own pnpm calls."""
-    return {**os.environ, 'PATH': f'{APPS / "bin"}:{NODE}:/usr/bin:/bin:/usr/sbin:/sbin', 'COREPACK_HOME': str(APPS / 'corepack'),
-            'COREPACK_ENABLE_DOWNLOAD_PROMPT': '0', 'CYPRESS_INSTALL_BINARY': '0'}
+    has, and is on PATH for the build's own pnpm calls. HOME is a folder in apps, so what the builds keep in a home
+    (npm's, pnpm's and node-gyp's caches, Next.js's settings) stays in ~/media-server, and goes with it."""
+    (APPS / 'home').mkdir(parents=True, exist_ok=True)
+    return {**os.environ, 'PATH': f'{APPS / "bin"}:{NODE}:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': str(APPS / 'home'),
+            'COREPACK_HOME': str(APPS / 'corepack'), 'COREPACK_ENABLE_DOWNLOAD_PROMPT': '0', 'CYPRESS_INSTALL_BINARY': '0'}
 
 
 def seerr(jellyfin_password, keys, media):
@@ -1236,8 +1262,8 @@ def bazarr_venv():
     run(f'/opt/homebrew/opt/{BAZARR_PYTHON}/bin/python{BAZARR_PYTHON.split("@")[1]}', '-m', 'venv', BAZARR_VENV)
     python_copy(BAZARR_PYTHON, BAZARR_VENV / 'bin/bazarr', 'bazarr')
     (BAZARR_VENV / 'wheels.txt').write_text(BAZARR_WHEELS)
-    run(BAZARR_VENV / 'bin/bazarr', '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--require-hashes',
-        '--no-deps', '--only-binary', ':all:', '-r', BAZARR_VENV / 'wheels.txt')
+    run(BAZARR_VENV / 'bin/bazarr', '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--no-cache-dir',
+        '--require-hashes', '--no-deps', '--only-binary', ':all:', '-r', BAZARR_VENV / 'wheels.txt')
     remember(**{'bazarr wheels': BAZARR_WHEELS})
     return True
 

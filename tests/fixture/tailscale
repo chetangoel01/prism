@@ -1,7 +1,9 @@
 #!/bin/sh
 # A stand-in for Tailscale's CLI, put at Homebrew's path in the VM by tests/vm.py setup so setup finds Tailscale already
 # signed in and adds no device to anyone's tailnet. It answers only what setup, install-frontdoor.sh and frontdoor.py
-# ask, as a made-up owner@example.com at a documentation address, and keeps what serve was given in a file beside it.
+# ask, as a made-up owner@example.com at a documentation address, and keeps what serve was given in a file beside it,
+# a line each, which `serve status --json` gives back as Tailscale's own shape, and `serve ... off` takes away, as the
+# uninstall asks.
 SERVE="$(dirname "$0")/tailscale-serve.txt"
 case "$1" in
   status)
@@ -14,7 +16,24 @@ case "$1" in
   whois) echo '{"UserProfile": {"LoginName": "owner@example.com"}}' ;;
   serve)
     shift
-    if [ "$1" = status ]; then cat "$SERVE" 2>/dev/null; else echo "$*" >> "$SERVE"; fi ;;
+    if [ "$*" = 'status --json' ]; then
+      awk '{for (i = 1; i <= NF; i++) {
+              if ($i ~ /^--https=/) {sub(/^--https=/, "", $i); port = $i}
+              if ($i ~ /^--tcp=/) {sub(/^--tcp=/, "", $i); tcp = $i}
+              if ($i ~ /^https?:\/\//) proxy = $i
+              if ($i ~ /^tcp:\/\//) {sub(/^tcp:\/\//, "", $i); forward = $i}}
+            if (proxy != "") web = web sprintf("%s\"media-server.example.ts.net:%s\": {\"Handlers\": {\"/\": {\"Proxy\": \"%s\"}}}", (web == "" ? "" : ", "), port, proxy)
+            if (forward != "") tcps = tcps sprintf("%s\"%s\": {\"TCPForward\": \"%s\"}", (tcps == "" ? "" : ", "), tcp, forward)
+            port = tcp = proxy = forward = ""}
+           END {printf "{\"TCP\": {%s}, \"Web\": {%s}}\n", tcps, web}' "$SERVE" 2>/dev/null || echo '{}'
+    elif [ "$1" = status ]; then
+      cat "$SERVE" 2>/dev/null
+    else
+      case "$*" in
+        *' off') grep -v -e "$1 " "$SERVE" > "$SERVE.new" 2>/dev/null; mv "$SERVE.new" "$SERVE" ;;     # The first port's.
+        *) echo "$*" >> "$SERVE" ;;
+      esac
+    fi ;;
   version) echo 'stand-in' ;;
   *) echo "The stand-in doesn't do: tailscale $*" >&2; exit 1 ;;
 esac

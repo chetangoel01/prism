@@ -70,19 +70,27 @@ private struct ServicesSummary: View {
     }
 }
 
-/// The services on a page of their own, with the indexers Prowlarr has turned off.
+/// The services on a page of their own, with the indexers Prowlarr has turned off or reaches through the VPN.
 struct ServicesSettings: View {
     @Environment(Store.self) private var store
     /// For tests/phone-screens.py: "check:TV+Tracker" opens Check a Site on that site, "check:" on one to type.
     @State private var checking = Preview.word("check")?.replacingOccurrences(of: "+", with: " ")
 
     var body: some View {
-        List { ServicesSection() }
-            .navigationTitle("Services")
-            .navigationBarTitleDisplayMode(.inline)
-            .refreshable { await store.pulled { await store.loadServices() } }
-            .task { await store.loadServices() }
-            .navigationDestination(item: $checking) { SiteCheckPage(indexer: $0) }
+        ScrollViewReader { proxy in
+            List { ServicesSection() }
+                .navigationTitle("Services")
+                .navigationBarTitleDisplayMode(.inline)
+                .refreshable { await store.pulled { await store.loadServices() } }
+                .task {
+                    await store.loadServices()
+                    // "scroll:end" shows the indexers, for tests/phone-screens.py.
+                    guard Preview.word("scroll") == "end" else { return }
+                    try? await Task.sleep(for: .seconds(1))
+                    proxy.scrollTo("indexers", anchor: .bottom)
+                }
+                .navigationDestination(item: $checking) { SiteCheckPage(indexer: $0) }
+        }
     }
 }
 
@@ -438,7 +446,8 @@ private struct LimitField: View {
     }
 }
 
-/// Each part of the stack and whether it runs, with Restart where it can, and indexers Prowlarr has turned off.
+/// Each part of the stack and whether it runs, with Restart where it can, and the indexers Prowlarr has turned off or
+/// reaches through the VPN.
 private struct ServicesSection: View {
     @Environment(Store.self) private var store
     @Environment(\.dynamicTypeSize) private var size
@@ -489,7 +498,7 @@ private struct ServicesSection: View {
                     ].compactMap { $0 }.joined(separator: " · "))
                 }
             }
-            NavigationLink("Check a Site") { SiteCheckPage(indexer: "") }
+            NavigationLink("Check a Site") { SiteCheckPage(indexer: "") }.id("indexers")
         } header: {
             Text(listed.isEmpty || listed.contains { !$0.isFailing } ? "Indexers" : "Failing Indexers")
         } footer: {

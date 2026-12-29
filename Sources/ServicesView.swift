@@ -133,6 +133,7 @@ struct ServiceSections: View {
                         Spacer()
                         Button("Check a Site…") { checking = CheckedSite(indexer: "") }
                     }
+                    .id("indexers")
                 }
             } else {
                 Section("Services") {
@@ -401,8 +402,12 @@ struct ServiceSections: View {
     private func load() async {
         do {
             let new: ServiceStatus = try await Helper.call("services")
+            let isFirst = status == nil
             show(new)
             failure = nil
+            if isFirst, Preview.word("scroll") == "end" {     // For tests/screens: the indexers, at the end.
+                DispatchQueue.main.async { scroller.scrollTo("indexers", anchor: .bottom) }
+            }
             if confirming == nil, let id = Preview.word("confirm") {     // For tests/screens.
                 confirming = new.services.first { $0.id == id }
             }

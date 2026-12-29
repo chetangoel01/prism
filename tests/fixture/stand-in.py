@@ -88,8 +88,8 @@ a search site Radarr doesn't have from Prowlarr, until syncSites, which takes tw
 says what became of each request as the helper does from Radarr and Sonarr (=trouble: Radarr has no download client).
 checkSite answers for one of Prowlarr's sites or a typed address after a second and a half: reachable, or under =trouble
 blocked by name, as the helper words it, with Prowlarr's own test of the site failing and Use the VPN for This Site
-offered. siteVPN takes three seconds; a site set to use the VPN then shows so in Server Details, and checkSite says
-Prowlarr reaches it through the VPN.
+offered. siteVPN takes three seconds; a site set to use the VPN then shows so in Server Details, isn't failing (as in
+Prowlarr, whose passing test clears a site's failures), and checkSite says Prowlarr reaches it through the VPN.
 """
 import base64
 import concurrent.futures
@@ -202,6 +202,7 @@ def fresh():
         vpn.update(healthy=False, protected=False, change={
             'state': 'running', 'message': 'Changing to Netherlands', 'time': time.time() + 3600})
     services = captured('services')
+    vpn_sites = [name for name in os.environ.get('MEDIA_MANAGER_FIXTURE_VPN_SITES', '').split(',') if name]
     for indexer in services['indexers']:
         indexer['disabledUntil'] = None     # The capture caught one failing.
     if MODE == 'trouble':
@@ -210,7 +211,7 @@ def fresh():
         rows['sonarr'].update(health='unhealthy', problem='Failing its health check')
         rows['selector'].update(problem='Paused: the VPN is not healthy, so no new sources are probed.')
         for indexer in services['indexers']:
-            if indexer['name'] == 'TV Tracker':
+            if indexer['name'] == 'TV Tracker' and indexer['name'] not in vpn_sites:     # Through the VPN, it passes.
                 indexer['disabledUntil'] = time.time() + 2400
             if indexer['name'] == 'Archive Tracker':
                 indexer['enabled'] = False
@@ -221,8 +222,7 @@ def fresh():
     if MODE in ('new', 'first'):
         downloads = []
     return {'downloads': downloads, 'started': time.time(), 'removed': [], 'settings': settings, 'vpn': vpn,
-            'services': services, 'restarts': {},
-            'vpnSites': [name for name in os.environ.get('MEDIA_MANAGER_FIXTURE_VPN_SITES', '').split(',') if name]}
+            'services': services, 'restarts': {}, 'vpnSites': vpn_sites}
 
 
 def services(state):
@@ -702,6 +702,8 @@ def site_vpn(state, indexer, on):
     sites = state.setdefault('vpnSites', [])
     if on and indexer not in sites:
         sites.append(indexer)
+    if on:     # As Prowlarr's: a test that passes clears the site's failures.
+        next(site for site in state['services']['indexers'] if site['name'] == indexer)['disabledUntil'] = None
     if not on and indexer in sites:
         sites.remove(indexer)
     return {'on': on, 'words': f'Prowlarr now reaches {indexer} through the VPN, and its test passes. Every other site '

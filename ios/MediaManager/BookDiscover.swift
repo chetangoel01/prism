@@ -212,6 +212,7 @@ struct BookDiscover: View {
         } actions: {
             AddHardcoverToken().buttonStyle(.glass)
         }
+        .frame(maxWidth: 480)     // On the iPad its words would run the page's width in one line.
         .frame(maxWidth: .infinity)
         .containerRelativeFrame(.vertical) { length, _ in length * 0.75 }
     }

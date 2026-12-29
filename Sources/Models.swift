@@ -643,7 +643,8 @@ nonisolated struct DownloadQuality: Codable, Equatable {
         let custom = [movies, shows].compactMap { $0 }.filter { $0.choice == 0 }.map { "“\($0.profile ?? "")” in \($0.app ?? "")" }
         return "For new requests and titles still being looked for. 4K takes 1080p until a 4K copy turns up, then swaps it. "
             + "A lower choice never replaces a copy you have."
-            + (custom.isEmpty ? "" : " Custom is " + custom.joined(separator: " and ") + ", which also allows other qualities.")
+            + (custom.isEmpty ? "" : " Custom is " + custom.joined(separator: " and ")
+               + (custom.count == 1 ? ", which also allows other qualities." : ", which also allow other qualities."))
     }
 }
 

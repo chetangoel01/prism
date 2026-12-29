@@ -17,6 +17,8 @@ What is checked:
   is left alone.
 - Radarr keeping it on: the choice is refused and qBittorrent's rule is not changed.
 - setup.py's download_client(): a new client goes in with it off; one already there is turned off, and nothing added.
+- setup's end asks for an indexer in Prowlarr only when Prowlarr has none (or can't say), in Terminal and in the
+  setup window's list, and leaves out "Still yours to do" with nothing under it.
 - Device names: LG's own default is "LG 55″ TV" by its model's size, or "LG TV"; any other name stays; Devices lists
   it so, and a TV asking to join is shown so.
 """
@@ -151,6 +153,35 @@ def setup_client(setup):
                   and writes[0][2]['removeCompletedDownloads'] is False, str([c[:2] for c in writes]))
 
 
+def setup_end(setup):
+    for name, sites, asks in (('no sites', [], True), ('five sites', [{'id': n} for n in range(5)], False),
+                              ('Prowlarr not answering', OSError('refused'), True)):
+        said, events = [], []
+        setup.say, setup.event = (lambda text='': said.append(text)), (lambda *a, **more: events.append((a, more)))
+        setup.answers, setup.remember, setup.filevault = (lambda: {}), (lambda **found: None), (lambda: False)
+        setup.in_keychain, setup.vpn_state = (lambda name: True), (lambda port=None: 'The VPN is on.')
+        setup.output = lambda *command: 'someone'     # Logs in by itself.
+        setup.saved_settings = lambda: {'prowlarr': {'url': 'http://127.0.0.1:9696', 'key': 'made-up'}}
+
+        def api(url, body=None, method=None, headers=None, form=False, opener=None, sites=sites):
+            assert url.endswith('/api/v1/indexer'), url
+            if isinstance(sites, Exception):
+                raise sites
+            return sites
+
+        setup.api, setup.APP = api, True
+        setup.finish('made-up-password', True, 'Made-Up Server', 51413)
+        todo = next((more['todo'] for a, more in events if a[:2] == ('ready', 'done')), [])
+        asked = any('indexer in Prowlarr' in line for line in said)
+        ask = 'asks' if asks else 'doesn’t ask'
+        check(f'setup’s end, {name}: {ask} for an indexer in Terminal', asked == asks, str(said[-4:]))
+        check(f'setup’s end, {name}: {"lists" if asks else "leaves out"} the indexer in the window',
+              any(t['id'] == 'indexer' for t in todo) == asks, str(todo))
+        if not asks:
+            check(f'setup’s end, {name}: no "Still yours to do" with nothing under it',
+                  not any('Still yours to do' in line for line in said), str(said[-4:]))
+
+
 def names(helper, home):
     for given, shown in (('[LG] webOS TV OLED55B3PUA', 'LG 55″ TV'), ('[LG] webOS TV 43UR7800PSA', 'LG 43″ TV'),
                          ('[LG] webOS TV', 'LG TV'), ('[LG]webOS TV QNED', 'LG TV'), ('Living Room', 'Living Room'),
@@ -178,7 +209,9 @@ def main():
         finish(helper)
         names(helper, home)
         os.environ['HOME'] = home
-        setup_client(load(ROOT / 'server/setup.py', 'setup_under_test'))
+        setup = load(ROOT / 'server/setup.py', 'setup_under_test')
+        setup_client(setup)
+        setup_end(setup)
     finally:
         shutil.rmtree(home, ignore_errors=True)
     failed = [r for r in RESULTS if not r['ok']]

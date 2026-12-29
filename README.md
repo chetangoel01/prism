@@ -192,7 +192,9 @@ on the server: a reply never carries one, and a stream's address carries only th
   downloads and the request, with sizes); the helper works that list out and deletes only if it finds the same list when
   you confirm. If a service doesn't answer part way, the app says how far it got, and Delete again finishes it.
 - Restart restarts one listed service, and nothing else. No action changes a service's own settings, so indexers,
-  quality profiles and Jellyfin's own settings stay in their own web pages.
+  quality profiles and Jellyfin's own settings stay in their own web pages. The one exception is a finish choice in
+  Settings → Downloads: it first turns off Remove Completed in Radarr's and Sonarr's qBittorrent, which they turn on
+  themselves and which would take a finished download out of qBittorrent, files and all, whatever the choice says.
 - Resume and Resume All leave finished downloads alone, so nothing starts sharing again by accident. Clearing finished
   downloads from the list (Settings → Downloads) is off until you choose it, and keeps their files.
 - Changing the VPN's country or reconnecting stops downloads for a few minutes. If a new country doesn't connect, the
@@ -545,8 +547,8 @@ either one's is higher (a file without the line counts as 0).
   server itself, Radarr, Sonarr and Prowlarr open without it, and on a Mac so does qBittorrent, which the helper and the
   VPN's daemon call that way: any program or account on that computer can use them, so a server belongs on a computer
   that's yours alone.
-- **What is left to do.** Add an indexer in Prowlarr at http://127.0.0.1:9696, so Radarr and Sonarr can find what you
-  request. That address is the server's own; on a Linux server without a screen, reach it from another computer with
+- **What is left to do.** Unless Prowlarr has one already, add an indexer in Prowlarr at http://127.0.0.1:9696, so
+  Radarr and Sonarr can find what you request. That address is the server's own; on a Linux server without a screen, reach it from another computer with
   `ssh -L 9696:127.0.0.1:9696 <server>`, then open http://127.0.0.1:9696 there. Then pair your iPhone with the code
   setup shows at the end (see [Connecting](#connecting)). In Terminal the end starts with that code and its QR code,
   then "Your server is set up", then, with downloads on, the VPN's state (up and the port it forwards to qBittorrent, up
@@ -601,8 +603,8 @@ JSON event:
   `tailscale` asking carries the sign-in's `link`; `allow.<program>` (helper, jellyfin, radarr, sonarr,
   qbittorrent, audiobookshelf, bazarr) carries `listed`, the program as macOS names it, and `pane`, its Files & Folders
   setting, or one `allow` skipped stands for them all when the folder is on this Mac's own disk outside Documents,
-  Desktop and Downloads; `ready` carries the server's `name` and `todo`: `indexer` (with `url`), `vpn`, `autologin`
-  and `password`.
+  Desktop and Downloads; `ready` carries the server's `name` and `todo`: `indexer` (with `url`, while Prowlarr has
+  none), `vpn`, `autologin` and `password`.
 - The other steps are `checks`, `questions`, `password`, `clt`, `homebrew`, `python`, `vpn`, `jellyfin`, `radarr`,
   `sonarr`, `prowlarr`, `bazarr`, `seerr`, `audiobookshelf`, `qbittorrent` and `frontdoor`. A run ends with `run` done,
   failed or stopped; one with no end whose process is gone stopped with its Terminal or the Mac. `setup.py --update`
@@ -875,8 +877,8 @@ main and each pull request that touches the server or the tests (`.github/workfl
   list, and that no token or password shows. It takes about four minutes, as Wikidata is asked a minute apart.
 - `tests/new-server.py` checks what a new server's owner meets in Settings, against a made-up Radarr, Sonarr and
   qBittorrent: a finish choice turning off Radarr's and Sonarr's Remove Completed first (or refused when it stays on),
-  setup adding qBittorrent with it off and turning it off in one already there, and an LG TV nobody named listed as
-  "LG 55″ TV". It takes a second.
+  setup adding qBittorrent with it off and turning it off in one already there, setup's end asking for an indexer only
+  while Prowlarr has none, and an LG TV nobody named listed as "LG 55″ TV". It takes a second.
 - `tests/explore.py` checks Explore's lists against a made-up Seerr: how many votes Top Rated asks for, and for fewer
   where a genre or a language has few titles with as many.
 - `tests/play-start.py` checks how a play starts against a made-up Jellyfin: the piece at the resume point asked for

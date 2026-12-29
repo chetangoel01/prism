@@ -1600,26 +1600,43 @@ def finish(secret, downloads, name, port=None):
         say(f'It’s also {kept}.')
     else:
         say(f'Each service’s web page signs in as admin with the password {kept}.')
-    say()
-    say('Still yours to do:')
-    say('- Add an indexer in Prowlarr, so Radarr and Sonarr can find what you request: http://127.0.0.1:9696')
-    say('  If Prowlarr can’t reach a site, Check a Site in Prism’s Server Details says why.')
-    if not downloads:
-        say(f'- Get a WireGuard config with port forwarding from {"Proton VPN" if LINUX else "your VPN"}, then run setup '
-            'again to turn on downloads. Proton VPN’s steps: https://protonvpn.com/support/wireguard-configurations')
     # The services start at login. With FileVault on, macOS can't log in by itself, which checks() said.
     locked = not LINUX and filevault()
     autologin = not (LINUX or locked or output('defaults', 'read', '/Library/Preferences/com.apple.loginwindow',
                                                'autoLoginUser'))
+    indexed = has_indexers()
+    if not indexed or not downloads or autologin:
+        say()
+        say('Still yours to do:')
+    if not indexed:
+        say('- Add an indexer in Prowlarr, so Radarr and Sonarr can find what you request: http://127.0.0.1:9696')
+        say('  If Prowlarr can’t reach a site, Check a Site in Prism’s Server Details says why.')
+    if not downloads:
+        say(f'- Get a WireGuard config with port forwarding from {"Proton VPN" if LINUX else "your VPN"}, then run setup '
+            'again to turn on downloads. Proton VPN’s steps: https://protonvpn.com/support/wireguard-configurations')
     if autologin:
         say('- Turn on “Automatically log in as” in System Settings, Users & Groups, so the server comes back by itself '
             'after a power cut.')
     event('ready', 'done', 'Your server is set up.', name=name,
-          todo=[{'id': 'indexer', 'url': 'http://127.0.0.1:9696'}, *[{'id': 'vpn'}] * (not downloads),
+          todo=[*[{'id': 'indexer', 'url': 'http://127.0.0.1:9696'}] * (not indexed), *[{'id': 'vpn'}] * (not downloads),
                 *[{'id': 'autologin'}] * autologin, *[{'id': 'filevault'}] * locked, {'id': 'password', 'new': new}])
     if new:
         remember(**{'password shown': True})
     event('run', 'done')
+
+
+def has_indexers():
+    """Whether Prowlarr has a site already, as on a run again after one was added, so the end doesn't ask for one. Not
+    knowing asks."""
+    prowlarr = saved_settings().get('prowlarr') or {}
+    if not prowlarr.get('key'):
+        return False
+    try:
+        sites = api(f"{prowlarr.get('url') or 'http://127.0.0.1:9696'}/api/v1/indexer",
+                    headers={'X-Api-Key': prowlarr['key']})
+    except (OSError, ValueError):
+        return False
+    return isinstance(sites, list) and len(sites) > 0
 
 
 def vpn_state(port=None):

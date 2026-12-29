@@ -456,6 +456,7 @@ var Tabs = {
     bar: null,
     zones: {},
     views: {},
+    stale: {},
     searchText: '',
 
     reset: function () {
@@ -465,6 +466,7 @@ var Tabs = {
         Tabs.searchText = Preview.word('search') || '';
         Tabs.zones = {};
         Tabs.views = {};
+        Tabs.stale = {};
     },
 
     tab: function (index) { return Tabs.bar && Tabs.bar.children[index]; },
@@ -473,6 +475,7 @@ var Tabs = {
         Tabs.el = h('div.tabs-view');
         Tabs.zones = {};
         Tabs.views = {};
+        Tabs.stale = {};
         Tabs.names.forEach(function (name) {
             var zone = h('div.tab-content', { attrs: { 'data-zone': '', 'data-key': 'zone-' + name[0] } });
             zone._enter = function () { return Nav.remembered(zone) || Nav.first(zone); };
@@ -514,6 +517,8 @@ var Tabs = {
         if (!Tabs.views[name]) {
             Tabs.views[name] = Tabs.make(name);
             Tabs.zones[name].appendChild(Tabs.views[name]);
+        } else if (Tabs.stale[name]) {
+            Tabs.remake(name);
         }
         Tabs.updateAway();
     },
@@ -536,15 +541,24 @@ var Tabs = {
         return view;
     },
 
+    /** The tab showing, drawn again in its place; the others when they next show, as a hidden tab's scrollers have no
+     *  place to keep until then. */
     redraw: function () {
+        var shown = Tabs.names[Tabs.selected][0];
         Object.keys(Tabs.views).forEach(function (name) {
-            var old = Tabs.views[name];
-            var fresh = Tabs.make(name);
-            Tabs.views[name] = fresh;
-            App.swap(old, fresh);
+            if (name === shown) Tabs.remake(name);
+            else Tabs.stale[name] = true;
         });
         Tabs.showBooks();
         Tabs.updateAway();
+    },
+
+    remake: function (name) {
+        var old = Tabs.views[name];
+        var fresh = Tabs.make(name);
+        Tabs.views[name] = fresh;
+        Tabs.stale[name] = false;
+        App.swap(old, fresh);
     },
 
     scroller: function () {

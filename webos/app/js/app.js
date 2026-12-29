@@ -130,11 +130,11 @@ var App = {
     swap: function (old, fresh) {
         var had = Nav.current && old.contains(Nav.current) ? Nav.current.getAttribute('data-key') : null;
         var scrolled = {};
-        Array.prototype.forEach.call(old.querySelectorAll('[data-scroll][data-key]'), function (scroller) {
+        App.scrollers(old).forEach(function (scroller) {
             scrolled[scroller.getAttribute('data-key')] = [scroller.scrollLeft, scroller.scrollTop, scroller._left, scroller._top];
         });
         old.replaceWith(fresh);
-        Array.prototype.forEach.call(fresh.querySelectorAll('[data-scroll][data-key]'), function (scroller) {
+        App.scrollers(fresh).forEach(function (scroller) {
             var was = scrolled[scroller.getAttribute('data-key')];
             if (!was) return;
             // Where it was going, if it was on its way: a redraw mid-scroll doesn't stop it short.
@@ -146,6 +146,13 @@ var App = {
             if (again && Nav.visible(again)) Nav.focus(again, { noScroll: true });
             else if (fresh.contains(App.layer()) || App.layer() === fresh) Nav.enter(App.layer());
         }
+    },
+
+    /** The scrollers in `el`, and `el` itself when it is one, as a tab is (Home, Discover): each keeps its place. */
+    scrollers: function (el) {
+        var list = Array.prototype.slice.call(el.querySelectorAll('[data-scroll][data-key]'));
+        if (el.hasAttribute('data-scroll') && el.hasAttribute('data-key')) list.unshift(el);
+        return list;
     },
 
     /** A page over the tabs; Back closes it, and the highlight goes back to what opened it. */

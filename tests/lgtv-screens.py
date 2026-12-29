@@ -284,6 +284,32 @@ def walk(page):
             time.sleep(0.6)
         time.sleep(wait)
         page.picture(OUT / f'remote-{name}.png')
+    kept_place(page)
+
+
+def kept_place(page):
+    """Down Discover, the trending title at its top moves on by itself, and the page stays where the remote took it
+    (each move used to draw the tab again from its top)."""
+    page.open('tab:discover')
+    time.sleep(7)
+    for _ in range(4):
+        page.key('down')
+        time.sleep(0.8)
+    time.sleep(2)
+    where = "[document.querySelector('.scroller.discover').scrollTop, Discover.featured]"
+    before = page.evaluate(where)
+    if not before:
+        raise SystemExit('Discover: its page didn’t load.')
+    for _ in range(12):
+        time.sleep(1)
+        after = page.evaluate(where)
+        if after[1] != before[1]:
+            break
+    page.picture(OUT / 'remote-43-discover-kept-place.png')
+    if after[1] == before[1]:
+        raise SystemExit('Discover: the trending title at the top did not move on by itself.')
+    if before[0] < 200 or abs(after[0] - before[0]) > 1:
+        raise SystemExit(f'Discover: the page was {before[0]} px down, and {after[0]} after the trending title moved on.')
 
 
 def main():

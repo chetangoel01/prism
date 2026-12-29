@@ -1743,6 +1743,10 @@ def docker_checks(downloads):
                  'setup again.')
     if downloads and answering(8080) and 'gluetun' not in projects:
         stop('Another program is using port 8080, which qBittorrent needs. Quit or remove it, then run setup again.')
+    # Gluetun's proxy for search sites. A Gluetun from before it publishes no 8888, and compose couldn't start it again.
+    if downloads and answering(8888) and not output('docker', 'port', 'gluetun', '8888/tcp'):
+        stop('Another program is using port 8888, which the VPN’s proxy for search sites needs. Quit or remove it, then '
+             'run setup again.')
 
 
 def time_zone():

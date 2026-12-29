@@ -1647,7 +1647,7 @@ def missing():
         theirs = {} if SELECTOR else {app: pool.submit(arr, app, 'indexer') for app in MANAGERS}
         port = pool.submit(forwarding) if VPN else None
         clients = {} if SELECTOR or not VPN else {app: pool.submit(arr, app, 'downloadclient') for app in MANAGERS}
-        tagged = pool.submit(vpn_tag) if SITE_PROXY else None
+        tagged = pool.submit(vpn_tag)
         proxy = pool.submit(proxy_answers) if SITE_PROXY else None
     rows, found = [], read(sites)
     try:
@@ -1662,12 +1662,14 @@ def missing():
             rows += unsynced(on, listed, {app: read(job) for app, job in theirs.items()})
     tag = read(tagged)
     through = [site for site in on or [] if type(tag) is int and tag in (site.get('tags') or [])]
-    if through and read(proxy) is False:
+    if through and (not SITE_PROXY or read(proxy) is False):
         one = len(through) == 1
-        rows.append(lack('site-vpn', 'repair', 'Search Sites', 'VPN proxy not answering',
+        rows.append(lack('site-vpn', 'repair', 'Search Sites', 'VPN proxy not answering' if SITE_PROXY else 'No VPN proxy',
                          f'{safe(through[0].get("name"))[:80] if one else f"{len(through)} sites"} '
-                         f'{"goes" if one else "go"} through the VPN, and its proxy isn’t answering, so Prowlarr can’t '
-                         f'search {"it" if one else "them"}. Repair puts it back.'))
+                         f'{"goes" if one else "go"} through the VPN, and its proxy '
+                         f'{"isn’t answering" if SITE_PROXY else "isn’t set up here"}, so Prowlarr can’t search '
+                         f'{"it" if one else "them"}. Repair puts it back, or Stop Using the VPN in Check a Site takes '
+                         f'{"it" if one else "them"} off.'))
     if not VPN:
         rows.append(lack('vpn', 'vpn', 'Downloads', 'Off',
                          'Downloads are off: this server has no VPN. Choose your VPN’s WireGuard file to turn them on.'))
@@ -1716,7 +1718,7 @@ def site_address(address, indexer):
     name. None for anything that isn't a site on the internet by its name."""
     if indexer:
         try:
-            found = next((i for i in prowlarr('indexer') if i.get('name') == indexer), None)
+            found = site_named(prowlarr('indexer'), indexer)
         except Exception:
             raise Refused('Prowlarr isn’t answering.') from None
         if not found:
@@ -1996,6 +1998,16 @@ def prowlarr_test(site, timeout=40):
     return safe(words)[:300] or 'It failed without saying why.'
 
 
+def site_named(listed, name):
+    """One of Prowlarr's sites by the name the apps have for it: its own, or as indexers() gives it, made safe and cut
+    to 80 characters, where only one site has that. None for none."""
+    exact = next((i for i in listed if i.get('name') == name), None)
+    if exact or not name:
+        return exact
+    alike = [i for i in listed if safe(i.get('name') or 'Indexer')[:80] == name]
+    return alike[0] if len(alike) == 1 else None
+
+
 def prowlarr_site(host, indexer):
     """The Prowlarr site checked: by name, or the one whose address has the host typed. None for none."""
     try:
@@ -2003,7 +2015,7 @@ def prowlarr_site(host, indexer):
     except Exception:
         return None
     if indexer:
-        return next((i for i in listed if i.get('name') == indexer), None)
+        return site_named(listed, indexer)
     for site in listed:
         fields = {f.get('name'): f.get('value') for f in site.get('fields') or []}
         address = str(fields.get('baseUrl') or next(iter(site.get('indexerUrls') or []), '') or '')
@@ -2047,7 +2059,11 @@ def check_site(address, indexer):
                       'words': 'Passed.' if failed is None else failed})
     elif site:
         steps.append({'name': 'Prowlarr’s test', 'ok': False, 'words': 'Prowlarr didn’t answer.'})
-    if on and asked:
+    if on and not SITE_PROXY:
+        verdict, words = 'vpn-failing', (f'{name} is set to go through the VPN, but this server has no proxy for it '
+                                         'now, so Prowlarr can’t search it. Repair puts the proxy back, or Stop Using '
+                                         'the VPN takes the site off it.')
+    elif on and asked:
         if failed is None:
             verdict, words = 'vpn', (f'This network blocks {host}, so Prowlarr reaches it through the VPN, and its test '
                                      'passes.' if verdict in VPN_HELPS else f'Prowlarr reaches {host} through the VPN, and '
@@ -2069,7 +2085,7 @@ def check_site(address, indexer):
     elif not SITE_PROXY and VPN and VPN['kind'] == 'wireguard' and verdict in VPN_HELPS:
         words += ' Repair, in Server Details on the server’s Mac, lets Prowlarr reach a site like this through the VPN.'
     return {'host': host, 'verdict': verdict, 'words': words, 'steps': steps,
-            'vpn': {'can': bool(SITE_PROXY), 'on': on, 'offer': offer, 'site': name if site else None}}
+            'vpn': {'can': bool(SITE_PROXY) or on, 'on': on, 'offer': offer, 'site': name if site else None}}
 
 
 def site_vpn(indexer, on):
@@ -2077,7 +2093,7 @@ def site_vpn(indexer, on):
     prism-vpn tag only once Prowlarr's own test of it, with the tag, passes, so a site that fails stays as it was. With
     no name, for a site to add in Prowlarr: the tag and the proxy are made, so the site can be given the tag as it's
     added. Off: the tag taken off; the proxy stays, for other sites."""
-    if not SITE_PROXY:
+    if not SITE_PROXY and on:
         raise Refused(f'{server_name()}’s VPN can’t carry Prowlarr’s searches yet.' +
                       (' Repair, in Server Details on the server’s Mac, adds that.' if VPN and VPN['kind'] == 'wireguard'
                        else '' if VPN else ' It has no VPN.'))
@@ -2085,7 +2101,7 @@ def site_vpn(indexer, on):
         listed = prowlarr('indexer')
     except Exception:
         raise Refused('Prowlarr isn’t answering. Nothing was changed.') from None
-    site = next((i for i in listed if i.get('name') == indexer), None) if indexer else None
+    site = site_named(listed, indexer) if indexer else None
     if indexer and not site:
         raise Refused(f'Prowlarr has no site named {safe(indexer)[:80]}.')
     name = safe(site.get('name'))[:80] if site else ''

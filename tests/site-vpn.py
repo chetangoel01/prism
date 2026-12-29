@@ -30,7 +30,13 @@ keeps what it's sent:
   to add with them.
 - The site then shows as going through the VPN, Check a Site says Prowlarr reaches it that way, What's Missing names
   it when the proxy stops answering, and the warm run puts back a proxy deleted or changed in Prowlarr.
-- A server without the proxy is told what adds it, and the request's values are checked.
+- A site is found by the name the apps have for it, made safe as Server Details shows it, for both the check and the
+  switch.
+- A server without the proxy is told what adds it, and the request's values are checked. A site still on the VPN there
+  is named by Check a Site and What's Missing, and Stop Using the VPN still takes it off.
+
+setup.py's Docker checks stop setup before it changes anything when another program holds 127.0.0.1:8888, where
+Gluetun's proxy is published, and go ahead when Gluetun holds it.
 
 Each check is printed with PASS or FAIL, and all are saved in results/site-vpn.json; it exits 1 if any fails.
 """
@@ -263,7 +269,8 @@ class Prowlarr:
              'fields': [{'name': 'baseUrl', 'value': 'https://blocked.example/'}, {'name': 'apiKey', 'value': '********'}]},
             {'id': 2, 'name': 'Open Site', 'enable': True, 'tags': [], 'fields': [{'name': 'baseUrl', 'value': 'https://open.example/'}]},
             {'id': 3, 'name': 'Proxied Site', 'enable': True, 'tags': [9], 'fields': [{'name': 'baseUrl', 'value': 'https://proxied.example/'}]},
-            {'id': 4, 'name': 'Down Site', 'enable': True, 'tags': [], 'fields': [{'name': 'baseUrl', 'value': 'https://down.example/'}]}]
+            {'id': 4, 'name': 'Down Site', 'enable': True, 'tags': [], 'fields': [{'name': 'baseUrl', 'value': 'https://down.example/'}]},
+            {'id': 5, 'name': 'Piped |  Site', 'enable': True, 'tags': [], 'fields': [{'name': 'baseUrl', 'value': 'https://piped.example/'}]}]
         self.tags = [{'id': 9, 'label': 'their-proxy'}]
         self.proxies = [{'id': 1, 'name': 'Their Proxy', 'implementation': 'Socks5', 'tags': [9], 'fields': []}]
         self.calls, self.vpn_works = [], True
@@ -488,6 +495,17 @@ def helper_checks(home):
     mine = next((p for p in prowlarr.proxies if p['name'] == 'Prism VPN'), {})
     check('…and its port, changed by hand', {f['name']: f['value'] for f in mine['fields']}['port'] == port)
 
+    shown = next(row['name'] for row in h.indexers() if row['name'].startswith('Piped'))
+    found = h.check_site('', shown)
+    check('A site whose name the apps get made safe is found by that name', found['vpn']['site'] == shown
+          and not found['vpn']['on'], f'{shown!r} {found["vpn"]}')
+    found = h.check_site('piped.example', '')
+    done = h.site_vpn(found['vpn']['site'], True)
+    check('…and Use the VPN for This Site works with the name Check a Site gives',
+          done['on'] and tag in prowlarr.sites[4]['tags'], str(prowlarr.sites[4]))
+    h.site_vpn(shown, False)
+    check('…as does Stop Using the VPN', tag not in prowlarr.sites[4]['tags'], str(prowlarr.sites[4]))
+
     since = len(prowlarr.calls)
     done = h.site_vpn('Blocked Site', False)
     check('Stop Using the VPN takes the tag off, and leaves the proxy',
@@ -503,7 +521,18 @@ def helper_checks(home):
     said = refused(lambda: h.answer(raw({'indexer': 'x' * 81, 'on': True})))
     check('…and one with too long a name', said and 'not allowed' in said, said or '')
 
+    h.site_vpn('Blocked Site', True)
     h.SITE_PROXY = None
+    found = h.check_site('', 'Blocked Site')
+    check('A site still on the VPN after the server lost its proxy: Check a Site says so, and keeps Stop',
+          found['verdict'] == 'vpn-failing' and found['vpn']['can'] and found['vpn']['on'] and 'no proxy' in found['words'],
+          f'{found["vpn"]} {found["words"]}')
+    row = next((row for row in h.missing() if row['id'] == 'site-vpn'), {})
+    check('…What’s Missing names it, with Repair', row.get('fix') == 'repair' and 'Blocked Site' in row.get('words', ''),
+          str(row))
+    done = h.site_vpn('Blocked Site', False)
+    check('…and Stop Using the VPN still takes it off', not done['on'] and prowlarr.sites[0]['tags'] == [], done['words'])
+    check('…after which What’s Missing is quiet', not [row for row in h.missing() if row['id'] == 'site-vpn'])
     said = refused(lambda: h.site_vpn('Blocked Site', True))
     check('A server without the proxy is told Repair adds it', said and 'Repair' in said, said or '')
     found = h.check_site('', 'Blocked Site')
@@ -517,11 +546,42 @@ def helper_checks(home):
     listening.close()
 
 
+def setup_checks(home):
+    """Linux setup again on a server where another program holds the port Gluetun's proxy is published on."""
+    os.environ['HOME'] = home
+    setup = load('setup_under_test', ROOT / 'server/setup.py')
+
+    class Stopped(Exception):
+        pass
+
+    def stop(words):
+        raise Stopped(words)
+    holding, published = set(), {'out': ''}
+    setup.stop, setup.answering = stop, lambda port: port in holding
+    setup.output = lambda *command: ('gluetun\tmedia-server' if command[:2] == ('docker', 'ps')
+                                     else published['out'] if command[:2] == ('docker', 'port') else '')
+    setup.PROJECT = 'media-server'
+
+    def said():
+        try:
+            setup.docker_checks(True)
+        except Stopped as words:
+            return str(words)
+        return None
+    check('Setup goes ahead with port 8888 free', said() is None)
+    holding.add(8888)
+    words = said()
+    check('…stops, before changing anything, when another program holds it', words and '8888' in words, words or '')
+    published['out'] = '127.0.0.1:8888'
+    check('…and goes ahead when it’s Gluetun’s own', said() is None)
+
+
 def main():
     home = tempfile.mkdtemp(prefix='site-vpn-')
     try:
         proxy_checks(home)
         helper_checks(home)
+        setup_checks(home)
     finally:
         shutil.rmtree(home, ignore_errors=True)
     failed = [r for r in RESULTS if not r['ok']]

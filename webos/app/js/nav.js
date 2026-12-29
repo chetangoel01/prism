@@ -257,6 +257,21 @@ var Keys = {
         document.addEventListener('mousemove', function (event) {
             if (event.movementX || event.movementY) Nav.moved = Date.now();
         }, true);
+        // Where a scroller was sent is forgotten once it is there, or when the Magic Remote's wheel moves it: a redraw
+        // then keeps it where it is, not where the highlight last sent it.
+        document.addEventListener('scroll', function (event) {
+            var scroller = event.target;
+            if (!scroller || scroller.nodeType !== 1) return;
+            if (scroller._top !== undefined && Math.abs(scroller.scrollTop - scroller._top) < 1) scroller._top = undefined;
+            if (scroller._left !== undefined && Math.abs(scroller.scrollLeft - scroller._left) < 1) scroller._left = undefined;
+        }, true);
+        document.addEventListener('wheel', function (event) {
+            for (var node = event.target; node && node.nodeType === 1; node = node.parentElement) {
+                var axis = node.getAttribute('data-scroll');
+                if (axis === 'y' && event.deltaY) node._top = undefined;
+                if (axis === 'x' && event.deltaX) node._left = undefined;
+            }
+        }, { capture: true, passive: true });
         document.addEventListener('mouseover', function (event) {
             if (Date.now() - Nav.moved > 400) return;     // A page scrolled under a pointer that stayed still.
             var el = event.target.closest && event.target.closest('.f');

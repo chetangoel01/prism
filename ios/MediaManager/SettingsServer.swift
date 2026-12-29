@@ -114,10 +114,10 @@ struct QualityPage: View {
         ScrollViewReader { proxy in
             page
                 .task(id: quality != nil) {
-                    // "scroll:end" shows Remux, for tests/phone-screens.py.
+                    // "scroll:end" shows Remux and what it says, for tests/phone-screens.py.
                     guard quality != nil, Preview.word("scroll") == "end" else { return }
                     try? await Task.sleep(for: .seconds(1))
-                    proxy.scrollTo("end", anchor: .bottom)
+                    proxy.scrollTo("end", anchor: .top)
                 }
         }
     }
@@ -193,7 +193,7 @@ struct QualityPage: View {
                 Text(now.hdrExplanation)
             }
         }
-        if let remux = now.remux {
+        if let remux = now.remux, choice != 0 {     // A profile set up by hand has its own remuxes, if any.
             Section {
                 Toggle("Remux", isOn: Binding(get: { asked?.option == "remux" ? asked?.value == "true" : remux },
                                               set: { save("remux", $0 ? "true" : "false") }))

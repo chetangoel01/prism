@@ -652,7 +652,7 @@ nonisolated struct DownloadQuality: Codable, Equatable {
 
         var hdrExplanation: String {
             "A copy in HDR comes before one without, either way. Dolby Vision looks best where it plays; HDR10 plays on "
-                + "more TVs." + (hdr == "custom" ? " Custom is scores set in \(app ?? "Radarr")." : "")
+                + "more TVs." + (hdr == "custom" ? " Custom is format scores set by hand in \(app ?? "Radarr")." : "")
         }
 
         var remuxExplanation: String {
@@ -664,13 +664,14 @@ nonisolated struct DownloadQuality: Codable, Equatable {
             }
         }
 
-        /// "About 16 GB a movie", for a File Size at this quality; nil for Custom, or a quality set up by hand.
+        /// "About 16 GB a movie", for a File Size at this quality; nil for Custom, or under a quality set up by hand.
         func sizeHint(_ size: String) -> String? {
+            guard let choice, choice != 0 else { return nil }
             let ofOne = app == "Sonarr" ? "an episode" : "a movie"
             if size == "largest" { return "The biggest copy shared" }
             // MB a minute, as helper.py QUALITY_SIZES, over a two-hour movie or an hour-long episode.
             let perMinute = ["smaller": [2160: 50.0, 1080: 15, 720: 8], "balanced": [2160: 130.0, 1080: 45, 720: 20]]
-            guard let choice, let rate = perMinute[size]?[choice] else { return nil }
+            guard let rate = perMinute[size]?[choice] else { return nil }
             let gigabytes = rate * (app == "Sonarr" ? 60 : 120) / 1000
             return "About " + (gigabytes < 3 ? gigabytes.formatted(.number.precision(.fractionLength(1))) : "\(Int(gigabytes.rounded()))")
                 + " GB " + ofOne

@@ -213,7 +213,7 @@ private struct QualitySettings: View {
                 }
                 .disabled(asked != nil)
             }
-            if let remux = now.remux {
+            if let remux = now.remux, choice != 0 {     // A profile set up by hand has its own remuxes, if any.
                 Toggle(isOn: Binding(get: { remuxAsked(kind) ?? remux }, set: { save(kind, "remux", $0 ? "true" : "false") })) {
                     Text("Remux")
                     Text(now.remuxExplanation)

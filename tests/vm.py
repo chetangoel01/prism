@@ -2210,13 +2210,14 @@ def shelfmark_checks(when):
     sources = found.get('sources')
     names = sorted(s.get('name') for s in sources if s.get('enabled', s.get('available', True))) \
         if isinstance(sources, list) else sources
-    passed[f'{when}: Shelfmark’s sources are'] = str(names)
+    check(f'{when}: Prowlarr is Shelfmark’s only source', names == ['prowlarr'])
     check(f'{when}: Shelfmark can write the book folder', (found.get('writes') or {}).get('success') is True)
     check(f'{when}: Open Library finds books through Shelfmark', (found.get('books') or 0) > 0)
     releases = found.get('releases') or {}
     check(f'{when}: and Shelfmark asks Prowlarr for copies without an error', isinstance(releases, dict)
           and not releases.get('error') and 'releases' in releases)
-    if (found.get('writes') or {}).get('success') is not True or not found.get('books') or releases.get('error'):
+    if names != ['prowlarr'] or (found.get('writes') or {}).get('success') is not True or not found.get('books') \
+            or releases.get('error'):
         print(f'      {json.dumps({**found, "sources": names})[:600]}')     # The sources by name: their list is long.
 
 

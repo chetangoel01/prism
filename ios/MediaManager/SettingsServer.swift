@@ -59,10 +59,16 @@ struct ServerSettings: View {
 
     private func load() async {
         async let services: Void = store.loadServices()
-        async let qualities: DownloadQuality? = ServerParts.shared.release >= 17 ? try? await Helper.call("quality", timeout: 20) : nil
+        async let qualities: DownloadQuality? = readQuality()
         if ServerParts.shared.has("vpn"), let read: Settings = try? await Helper.call("settings") { settings = read }
         if let read = await qualities { quality = read }
         await services
+    }
+
+    /// Nil from a helper older than release 17, which has no quality to read.
+    private func readQuality() async -> DownloadQuality? {
+        guard ServerParts.shared.release >= 17 else { return nil }
+        return try? await Helper.call("quality", timeout: 20)
     }
 }
 

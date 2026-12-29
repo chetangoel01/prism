@@ -195,6 +195,17 @@ def run(h, selector):
     check('copies: guid and indexer kept for Choose a Copy, privately', stat.S_IMODE(kept.stat().st_mode) == 0o600
           and record['copies'][2]['guid'] == DE_DANA_DAN[2]['guid'] and record['copies'][2]['episodes'] == ['movie:102']
           and 'SECRET' not in kept.read_text())
+    allowed = {**DE_DANA_DAN[-2], 'rejections': [], 'rejected': False, 'title': 'De Dana Dan 2009 720p WEB-DL x264-Allowed', 'guid': 'allowed'}
+    def policy(**more):
+        (selector / 'policy.json').write_text(json.dumps({**POLICY, **more}))
+        return h.selector_policy({'allows': True})
+    title = {'app': 'radarr', 'kind': 'movie', 'language': 'Hindi', 'owned': False}
+    check('720p Radarr allows (a 720p setting), with a selector of before: left out by the selector',
+          {'rule': 'quality', 'words': 'Bluray-720p, which the selector leaves out'} in h.copy_blocks(allowed, title, policy()))
+    check('720p Radarr allows, with a selector that follows the profile: not turned down for its quality',
+          not any(b['rule'] == 'quality' or 'Bluray-720p' in b['words'] for b in h.copy_blocks(allowed, title, policy(profile=True))))
+    check('DVD Radarr allows, with a selector that follows the profile: still never taken',
+          {'rule': 'other', 'words': 'DVD, which the selector never takes'} in h.copy_blocks({**DE_DANA_DAN[-1], 'rejections': []}, title, policy(profile=True)))
     (selector / 'policy.json').write_text(json.dumps({**POLICY, 'audio': 'original'}))
     reply = ask(movie)
     check('Selector set to the original language: Hindi copies pass the audio rule',

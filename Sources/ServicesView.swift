@@ -18,7 +18,7 @@ nonisolated struct ServiceStatus: Codable {
         let enabled: Bool
         /// Set while Prowlarr has it off after failures.
         let disabledUntil: Double?
-        /// Prowlarr reaches it through the server's VPN. Nil from a server before release 14.
+        /// Prowlarr reaches it through the server's VPN. Nil from a server before release 15.
         let vpn: Bool?
         var id: String { name }
         var isFailing: Bool { enabled && disabledUntil != nil }

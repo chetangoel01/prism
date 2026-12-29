@@ -1320,21 +1320,149 @@ func seasonsName(_ ticked: Set<Int>, of all: Set<Int>) -> String {
     }
 }
 
-/// In Books' Discover on a server without a Hardcover token, which nearly all of the page comes from: what would fill it.
+/// In Books' Discover on a server without a Hardcover token, which nearly all of the page comes from: what would fill it,
+/// and Add Hardcover Token….
 struct NeedsHardcover: View {
     // README's own address, which local/scan.sh allows.
     static let how = URL(string: "https://github.com/chetangoel01/prism/blob/main/README.md#optional-parts")!
 
     /// Whether the server has none.
     static var applies: Bool { !ServerParts.shared.has("hardcover") }
+    static var words: String {
+        "What other readers are adding, top lists and genres come from Hardcover. They show here once \(Helper.serverName) has a Hardcover token."
+    }
 
     var body: some View {
-        Text("What other readers are adding, top lists and genres come from Hardcover. They show here once \(Helper.serverName) has a Hardcover token.")
+        Text(Self.words)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-        Link("How to Add One", destination: Self.how)
+        AddHardcoverToken()
+            #if os(iOS)
+            .buttonStyle(.glass)
+            #endif
     }
 }
+
+/// Add Hardcover Token…, which opens HardcoverTokenSheet; from a server too old to take one from the apps (before
+/// release 14), the README's way. None on the TV, which nobody pastes a token into. In the style of where it is.
+struct AddHardcoverToken: View {
+    var title = "Add Hardcover Token…"
+    /// tests/screens.py's "hardcover:add" opens the sheet, and "hardcover:wrong" one Hardcover turned down.
+    @State private var isAdding = Preview.word("hardcover") != nil
+
+    var body: some View {
+        #if os(tvOS)
+        EmptyView()
+        #else
+        if ServerParts.shared.release >= 14 {
+            Button(title) { isAdding = true }
+                .sheet(isPresented: $isAdding) { HardcoverTokenSheet() }
+        } else {
+            Link("How to Add One", destination: NeedsHardcover.how)
+        }
+        #endif
+    }
+}
+
+#if !os(tvOS)
+/// A Hardcover token pasted from Hardcover's API page, sent to the server (setHardcover), which asks Hardcover whose it
+/// is before keeping it: one copied wrong is turned down here, and nothing changes. The device never keeps it.
+struct HardcoverTokenSheet: View {
+    static let page = URL(string: "https://hardcover.app/account/api")!
+    @Environment(\.dismiss) private var dismiss
+    @State private var token = Preview.word("hardcover") == "wrong" ? "made-up-token" : ""
+    @State private var failure: String?
+    @State private var isAdding = false
+    /// Whether it replaces one, such as a token Hardcover stopped taking.
+    @State private var replacing = ServerParts.shared.has("hardcover")
+
+    private var typed: String { token.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var words: String {
+        "Ratings, reviews, and Discover’s trending books, top lists and genres come from Hardcover. A token is free: sign in "
+            + "at hardcover.app and copy the one on its API page. It’s kept on \(Helper.serverName), not on this \(Helper.device)."
+    }
+
+    var body: some View {
+        #if os(macOS)
+        VStack(alignment: .leading, spacing: 14) {
+            Text(replacing ? "Replace the Hardcover Token" : "Add a Hardcover Token").font(.title2.weight(.semibold))
+            Text(words).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Link("Open Hardcover’s API Page", destination: Self.page)
+            SecureField("Token", text: $token, prompt: Text("Paste the token"))
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(add)
+                .disabled(isAdding)
+            if isAdding {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Asking Hardcover…").foregroundStyle(.secondary)
+                }
+            }
+            if let failure { Outcome(failure).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(replacing ? "Replace" : "Add", action: add)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(typed.isEmpty || isAdding)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .task { if Preview.word("hardcover") == "wrong" { add() } }
+        #else
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("Token", text: $token, prompt: Text("Paste the token"))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit(add)
+                        .disabled(isAdding)
+                } footer: {
+                    Text(words)
+                }
+                Section { Link("Open Hardcover’s API Page", destination: Self.page) }
+                if isAdding {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Asking Hardcover…").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let failure { Section { Outcome(failure) } }
+            }
+            .navigationTitle("Hardcover Token")
+            .navigationBarTitleDisplayMode(.inline)
+            .task { if Preview.word("hardcover") == "wrong" { add() } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(replacing ? "Replace" : "Add", action: add).disabled(typed.isEmpty || isAdding)
+                }
+            }
+        }
+        #endif
+    }
+
+    private func add() {
+        let typed = typed
+        guard !typed.isEmpty, !isAdding else { return }
+        (isAdding, failure) = (true, nil)
+        Task {
+            do {
+                try await ServerParts.shared.addHardcover(typed)
+                dismiss()
+            } catch {
+                failure = error.localizedDescription
+            }
+            isAdding = false
+        }
+    }
+}
+#endif
 
 /// What Books says on a server that can't get books: where they come from meanwhile, and what getting them from Prism
 /// takes. The Mac's under its "No Books Yet"; the phone's and iPad's say it in their own words, with the link as a

@@ -16,17 +16,18 @@ enum BookPlace: Hashable {
     private(set) var browse: BookBrowse?
     private(set) var failure: String?
     @ObservationIgnored private var readAt = Date.distantPast
-    @ObservationIgnored private var readFor = (reloads: -1, sent: -1)
+    @ObservationIgnored private var readFor = (reloads: -1, sent: -1, hardcover: false)
 
+    /// Read again for a reload, a Get, a Hardcover token added, or once `fresh` seconds old.
     func load(reloads: Int, fresh: TimeInterval = 300) async {
-        let sent = BookGets.shared.sent
-        guard browse == nil || readFor != (reloads, sent) || readAt.timeIntervalSinceNow < -fresh else { return }
+        let sent = BookGets.shared.sent, hardcover = ServerParts.shared.has("hardcover")
+        guard browse == nil || readFor != (reloads, sent, hardcover) || readAt.timeIntervalSinceNow < -fresh else { return }
         do {
             let found: BookBrowse = try await Helper.call("bookBrowse", timeout: 60)
             withAnimation(browse == nil ? Motion.appear : nil) { browse = found }
             // The first screenful's pages, so a book opens filled in.
             Screens.shared.readAhead("bookDetails", "hardcover", (found.featured.map(\.card) + found.trending.prefix(6) + found.next.prefix(6)).map(\.hardcover))
-            (failure, readAt, readFor) = (nil, .now, (reloads, sent))
+            (failure, readAt, readFor) = (nil, .now, (reloads, sent, hardcover))
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
         }

@@ -38,7 +38,7 @@ import Foundation
     /// Calls that change what the screens show.
     private static let changes: Set<String> = ["request", "delete", "played", "place", "bookPlace", "setPreferences",
                                                "bookDownload", "bookGet", "bookRetry", "bookRemove", "allow", "deny",
-                                               "markWatched", "leaveWatching"]
+                                               "markWatched", "leaveWatching", "setHardcover"]
 
     private var arrived: [String: (reply: Data, at: Date)] = [:]
     private var copies: [String: (reply: Data, at: Date)] = [:]

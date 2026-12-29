@@ -178,7 +178,7 @@ struct BookDiscover: View {
             if let results = search.results {
                 found(results)
             } else if let browse = discovery.browse {
-                rows(browse)
+                if browse.isEmpty, NeedsHardcover.applies { nothingYet } else { rows(browse) }
             } else if let failure = discovery.failure {
                 EmptyScreen(title: "Couldn’t Load Discover", symbol: "exclamationmark.triangle", message: failure,
                             action: ("Try Again", { Task { await discovery.load(again: true) } }))
@@ -189,6 +189,8 @@ struct BookDiscover: View {
         .opacity(search.searching == nil ? 1 : 0.3)
         .overlay(alignment: .top) { if search.searching != nil { ProgressView().controlSize(.large).padding(.top, 80) } }
         .onChange(of: gets.sent) { Task { await discovery.load() } }
+        // A Hardcover token just added (Add Hardcover Token…) fills the page in at once.
+        .onChange(of: ServerParts.shared.has("hardcover")) { Task { await discovery.load(again: true) } }
         .task {
             // Often while Shelfmark is getting something, for its progress.
             while !Task.isCancelled {
@@ -199,6 +201,20 @@ struct BookDiscover: View {
         }
         .task { if search.results == nil, !search.words.isEmpty { await search.run() } }
         .sheet(item: $chosen) { BookCopiesSheet(book: $0.book, opening: $0.format) }
+    }
+
+    /// A server without Hardcover, with nothing asked for: what would fill the page, and Add Hardcover Token….
+    private var nothingYet: some View {
+        ContentUnavailableView {
+            Label("Nothing to Discover Yet", systemImage: "sparkles")
+        } description: {
+            Text(NeedsHardcover.words)
+        } actions: {
+            AddHardcoverToken().buttonStyle(.glass)
+        }
+        .frame(maxWidth: 480)     // On the iPad its words would run the page's width in one line.
+        .frame(maxWidth: .infinity)
+        .containerRelativeFrame(.vertical) { length, _ in length * 0.75 }
     }
 
     @ViewBuilder private func found(_ results: [BookResults.Book]) -> some View {

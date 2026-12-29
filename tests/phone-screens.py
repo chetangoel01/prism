@@ -123,6 +123,11 @@ SHOTS = {
     'book-copies-sent': 'tab:books books:discover book:446681 copies:1 pick:1',
     'book-list': 'tab:books books:discover list:hugo',
     'book-genre': 'tab:books books:discover genre:Fantasy',
+    # Add Hardcover Token…'s sheet, and one Hardcover turned down. With MEDIA_MANAGER_FIXTURE=new and
+    # MEDIA_MANAGER_STAND_IN_PARTS=books,vpn,smallerCopies (no Hardcover token, no Shelfmark), "books-discover" is
+    # Nothing to Discover Yet, and "settings-books" has the token to add.
+    'books-token': 'tab:books books:discover hardcover:add',
+    'books-token-wrong': 'tab:books books:discover hardcover:wrong',
     # Settings, and each of its pages. "-offline" ones are taken with the front door
     # stopped, so the server doesn't answer.
     'settings': 'tab:home settings:root',
@@ -327,6 +332,7 @@ def front_door(home=None, log=None, home_network=False):
     STAND_IN_STATE.unlink(missing_ok=True)     # So a run with other MEDIA_MANAGER_STAND_IN_ words doesn't read the last one's.
     # And the preferences saved beside it (a book's speed, Skip Intros), which another run's walk may have changed.
     STAND_IN_STATE.with_name(STAND_IN_STATE.stem + '-preferences.json').unlink(missing_ok=True)
+    STAND_IN_STATE.with_name(STAND_IN_STATE.stem + '-hardcover').unlink(missing_ok=True)     # A token a walk added.
     env = dict({'MEDIA_MANAGER_FIXTURE': 'busy'} | dict(os.environ), PATH='/opt/homebrew/bin:' + os.environ.get('PATH', ''),
                MEDIA_MANAGER_FIXTURE_HLS=str(STREAM), MEDIA_MANAGER_STAND_IN_NEARBY='1',
                MEDIA_MANAGER_FIXTURE_STATE=str(STAND_IN_STATE), **({'MEDIA_MANAGER_HOME': str(home)} if home else {}))

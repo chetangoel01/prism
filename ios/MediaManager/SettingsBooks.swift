@@ -45,6 +45,14 @@ struct BookSettings: View {
                 } footer: {
                     Text("The reader’s Aa menu and the player’s speed button change these too.")
                 }
+                Section {
+                    LabeledContent("Token", value: ServerParts.shared.has("hardcover") ? "Added" : "None")
+                    AddHardcoverToken(title: ServerParts.shared.has("hardcover") ? "Replace Token…" : "Add Token…")
+                } header: {
+                    Text("Hardcover")
+                } footer: {
+                    Text("Ratings, reviews, and Discover’s trending books, top lists and genres. Kept on \(Helper.serverName).")
+                }
                 if ServerParts.shared.has("koreaderSync") {
                     Section {
                         if let sync {

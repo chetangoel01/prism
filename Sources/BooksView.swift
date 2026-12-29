@@ -257,9 +257,8 @@ struct BooksView: View {
     private var library: [BookLibrary.Book]? { shelf.books }
     private var libraryFailure: String? { shelf.failure }
 
-    /// Discover needs Hardcover or Shelfmark on the server.
-    private var canDiscover: Bool { ServerParts.shared.has("hardcover") || ServerParts.shared.has("bookDownloads") }
-    private var showing: Shown { canDiscover ? previewShown ?? savedShown : .library }
+    /// Discover shows on every server with books: without Hardcover, it says what would fill it, with Add Hardcover Token….
+    private var showing: Shown { previewShown ?? savedShown }
     private var choice: Binding<Shown> {
         Binding(get: { showing }, set: { if previewShown != nil { previewShown = $0 } else { savedShown = $0 } })
     }
@@ -303,7 +302,7 @@ struct BooksView: View {
         let heroed = featured != nil
         ScrollView {
             VStack(alignment: .leading, spacing: Look.section) {
-                if library?.isEmpty == false || canDiscover { titleRow }
+                titleRow
                 ForEach(failures, id: \.self) { failure in
                     Outcome(failure)
                         .padding(.horizontal, Look.page)
@@ -367,7 +366,9 @@ struct BooksView: View {
         }
         // Read again at once when a book stops, for where the person got to. The library not on show again within half
         // a minute: going between tabs reads only the downloads.
-        .whileOnShow(id: [store.reloads, Player.shared.reported, gets.sent, showing == .discover ? 1 : 0]) {
+        // A Hardcover token just added (Add Hardcover Token…) fills Discover in at once.
+        .whileOnShow(id: [store.reloads, Player.shared.reported, gets.sent, showing == .discover ? 1 : 0,
+                          ServerParts.shared.has("hardcover") ? 1 : 0]) {
             var first = true
             while !Task.isCancelled {
                 if library == nil || Store.isOnShow { await load(libraryUnlessReadIn: first ? 30 : 0) }
@@ -406,14 +407,12 @@ struct BooksView: View {
                     .pickerStyle(.inline)
                 }
             }
-            if canDiscover {
-                Picker("Show", selection: choice) {
-                    ForEach(Shown.allCases, id: \.self) { Text($0.rawValue) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+            Picker("Show", selection: choice) {
+                ForEach(Shown.allCases, id: \.self) { Text($0.rawValue) }
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
         }
         .padding(.horizontal, Look.page)
     }
@@ -549,6 +548,14 @@ struct BooksView: View {
                                        description: Text("Press Return to look for “\(query)”."))
             } else if query.isEmpty, discovery.browse == nil {
                 Placeholder(isLoading: discovery.failure == nil, failure: discovery.failure)
+            } else if query.isEmpty, discovery.browse?.isEmpty == true, NeedsHardcover.applies {
+                ContentUnavailableView {
+                    Label("Nothing to Discover Yet", systemImage: "sparkles")
+                } description: {
+                    Text(NeedsHardcover.words)
+                } actions: {
+                    AddHardcoverToken()
+                }
             } else if query.isEmpty, let browse = discovery.browse, browse.requests.isEmpty, browse.trending.isEmpty,
                       browse.next.isEmpty, browse.lists.isEmpty {
                 ContentUnavailableView {
@@ -559,7 +566,6 @@ struct BooksView: View {
                     } else {
                         Text("Search by title or author to get a book.")
                     }
-                    if NeedsHardcover.applies { NeedsHardcover().padding(.top, 8).frame(maxWidth: 420) }
                 }
             }
         } else if searching != nil || (library == nil && tasks == nil && libraryFailure == nil && tasksFailure == nil) {

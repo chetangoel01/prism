@@ -301,8 +301,8 @@ def helper_environment(kind='phone', peer='', device=''):
 
 class Kept:
     """The helper kept loaded (helper.py --serve), which answers a call in a few hundredths of a second where starting
-    the helper takes a fifth. Started with the front door and again whenever it ended (it ends once helper.py or
-    settings.json changes); until it says it's ready, calls run the helper as before. Not over ssh, where calls need
+    the helper takes a fifth. Started with the front door and again whenever it ended (it ends once helper.py,
+    settings.json or a Hardcover token added from the apps changes); until it says it's ready, calls run the helper as before. Not over ssh, where calls need
     sshd for the drive, nor for a stand-in."""
     def __init__(self, path=None):
         self.path = path or STATE / 'helper.sock'

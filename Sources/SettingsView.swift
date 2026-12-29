@@ -91,14 +91,15 @@ enum Appearance {
     }
 }
 
-/// The server's queue, what happens when a download finishes and when finished ones leave the list, as before; then
-/// this Mac's own downloads.
+/// The quality the server downloads at, its queue, what happens when a download finishes and when finished ones leave
+/// the list; then this Mac's own downloads.
 private struct DownloadSettings: View {
     @Environment(Store.self) private var store
     @State private var failure: String?
 
     var body: some View {
         Form {
+            if ServerParts.shared.release >= 17 { QualitySettings() }
             if ServerParts.shared.has("vpn") {     // qBittorrent runs only behind the VPN: without one, nothing downloads.
                 if let away = store.away {     // Nothing here can change now, and what it last was would look as if it could.
                     Section("Downloads") { Outcome(away) }
@@ -126,6 +127,66 @@ private struct DownloadSettings: View {
             } catch {
                 failure = error.localizedDescription
             }
+        }
+    }
+}
+
+/// The quality the server downloads movies and shows at, which Radarr and Sonarr take from the profile Seerr requests
+/// with: the same on every device. "Custom" stands for a profile set up some other way, until a choice is made. Left out
+/// on a server that downloads neither.
+private struct QualitySettings: View {
+    @Environment(Store.self) private var store
+    @State private var quality: DownloadQuality?
+    @State private var failure: String?
+    /// The change on its way, shown at once.
+    @State private var asked: (kind: String, choice: Int)?
+
+    var body: some View {
+        Group {
+            if let away = store.away {
+                Section("Download Quality") { Outcome(away) }
+            } else if let quality {
+                if quality.hasAny {
+                    Section("Download Quality") {
+                        if let movies = quality.movies { row("Movies", kind: "movies", movies) }
+                        if let shows = quality.shows { row("TV Shows", kind: "shows", shows) }
+                        Text(quality.explanation).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            } else if let failure {
+                Section("Download Quality") { Outcome(failure) }
+            } else {
+                Section("Download Quality") { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
+            }
+        }
+        .task(id: store.reloads) {
+            do {
+                quality = try await Helper.call("quality", timeout: 20)
+                failure = nil
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ title: String, kind: String, _ now: DownloadQuality.Kind) -> some View {
+        if let choice = now.choice {
+            Picker(title, selection: Binding(get: { asked.flatMap { $0.kind == kind ? $0.choice : nil } ?? choice }, set: { save(kind, $0) })) {
+                if choice == 0 { Text(DownloadQuality.name(0)).tag(0) }
+                ForEach(DownloadQuality.choices, id: \.self) { Text(DownloadQuality.name($0)).tag($0) }
+            }
+            .disabled(asked != nil)
+        } else {
+            LabeledContent(title, value: "Unknown")
+            if let problem = now.problem { Outcome(problem) }
+        }
+    }
+
+    private func save(_ kind: String, _ choice: Int) {
+        asked = (kind, choice)
+        Task {
+            do { quality = try await Helper.call("setQuality", ["kind": kind, "choice": choice], timeout: 30) } catch { store.alert = changeProblem(error) }
+            asked = nil
         }
     }
 }

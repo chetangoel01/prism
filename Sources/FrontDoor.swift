@@ -120,7 +120,7 @@ nonisolated extension Helper {
     private static let reads = forPages.union([
         "screen", "abouts", "bookDetailsAhead", "library", "bookLibrary", "episodes", "episodeStill", "requests", "downloads",
         "pictures", "joining", "services", "settings", "vpn", "serverInfo", "devices", "preferences", "deletePlan", "bookSyncPlace",
-        "bookSyncState", "videoPicture", "checkSite",
+        "bookSyncState", "videoPicture", "checkSite", "quality",
     ])
 
     @MainActor static func call<Value: Decodable>(_ action: String, _ fields: [String: Any] = [:],

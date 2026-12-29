@@ -2217,7 +2217,7 @@ def shelfmark_checks(when):
     check(f'{when}: and Shelfmark asks Prowlarr for copies without an error', isinstance(releases, dict)
           and not releases.get('error') and 'releases' in releases)
     if (found.get('writes') or {}).get('success') is not True or not found.get('books') or releases.get('error'):
-        print(f'      {json.dumps(found)[:600]}')
+        print(f'      {json.dumps({**found, "sources": names})[:600]}')     # The sources by name: their list is long.
 
 
 def kinds():

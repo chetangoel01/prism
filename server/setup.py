@@ -1312,12 +1312,14 @@ SHELFMARK_SOURCES = {'ebook': 'prowlarr', 'audiobook': 'prowlarr'}
 
 def shelfmark_environment(key, prowlarr_key, password, books, data):
     """Shelfmark's settings, in its environment, which its own settings page then shows but can't change: on
-    127.0.0.1, its accounts its own (builtin) with the key letting setup make the admin, searching Prowlarr's sites and
-    no direct downloads, qBittorrent getting what's chosen, and each book renamed into a folder of its author in books,
-    as Audiobookshelf reads them. Either install: data and books as Shelfmark sees them."""
+    127.0.0.1, its accounts its own (builtin) with the key letting setup make the admin, finding books on Open Library
+    (named and enabled, or it finds none), searching Prowlarr's sites and no direct downloads, qBittorrent getting
+    what's chosen, and each book renamed into a folder of its author in books, as Audiobookshelf reads them. Either
+    install: data and books as Shelfmark sees them."""
     return {'CONFIG_DIR': str(data), 'TMP_DIR': str(data / 'tmp'), 'ENABLE_LOGGING': 'false', 'INGEST_DIR': str(books),
             'FLASK_HOST': '127.0.0.1', 'FLASK_PORT': '8084', 'AUTH_METHOD': 'builtin', 'SHELFMARK_API_KEY': key,
-            'ONBOARDING': 'false', 'SEARCH_MODE': 'universal', 'METADATA_PROVIDER': 'openlibrary', 'BOOK_LANGUAGE': 'en',
+            'ONBOARDING': 'false', 'SEARCH_MODE': 'universal', 'METADATA_PROVIDER': 'openlibrary',
+            'OPENLIBRARY_ENABLED': 'true', 'BOOK_LANGUAGE': 'en',
             'PROWLARR_ENABLED': 'true', 'PROWLARR_URL': 'http://127.0.0.1:9696', 'PROWLARR_API_KEY': prowlarr_key,
             'PROWLARR_TORRENT_CLIENT': 'qbittorrent', 'QBITTORRENT_URL': QBITTORRENT, 'QBITTORRENT_USERNAME': 'admin',
             'QBITTORRENT_PASSWORD': password, 'QBITTORRENT_CATEGORY': 'books', 'DIRECT_DOWNLOAD_ENABLED': 'false',

@@ -3,6 +3,8 @@
 
     tests/vm.py drive          whether programs started by launchd can read and write the media where it might be
     tests/vm.py vpn CONFIG     the native VPN tunnel, with a Proton WireGuard config that has NAT-PMP on
+    tests/vm.py sites CONFIG   the proxy that sends Prowlarr's VPN sites through that tunnel, with the same config
+    tests/vm.py base           only the base VM that drive, vpn and sites copy, made if it isn't there yet
     tests/vm.py setup [CONFIG] setup.sh from the one line on a clean macOS 15, again (with the VPN config), and after a
                                restart
     tests/vm.py tailscale      setup with the real Tailscale, up to its sign-in link and no further
@@ -47,6 +49,15 @@ time, while it did on the tunnel (tcpdump's per-process filter), with its packet
 log has no private key; and after a restart the tunnel and qBittorrent's bind come back by themselves (the capture
 stops before it). Torrents are handed over as Radarr and Sonarr do, as files. The config goes into the VM only, on
 stdin; the file named here is left as it is.
+
+sites: the tunnel as vpn has it, and server/vpn-proxy.py as setup starts it, a LaunchAgent on Apple's Python, listening
+on 127.0.0.1:4175. It checks, in order: before the tunnel is up, the proxy answers 503; once it is, the daemon's status
+names the VPN's DNS server, and the proxy listens on 127.0.0.1 only; an https site (CONNECT) and an http:// one fetched
+through it see an address that isn't the VM's own; a name the VPN's DNS doesn't know gets 502; a private address and
+the Mac's own services get 403; with the tunnel's daemon booted out, it answers 503 within 45 seconds, and carries
+sites again once the daemon is back; and through all of it, the proxy sent nothing on any interface but the tunnel's
+utuns and the loopback, while it did on the tunnel (tcpdump's per-process filter, by its pid). The config goes into the
+VM only, on stdin, and is deleted with it.
 
 setup: the checkout is served inside the VM as the one line fetches it, and the real `curl … | sh` runs in a terminal
 the test types the answers into once each question shows. A stand-in at Homebrew's path answers as Tailscale signed in
@@ -662,6 +673,86 @@ def vpn(config_path):
         check('the VM’s default route is still its own after all of it', default_route() == lan)
     finally:
         finish(name, ROOT / 'results/vm-vpn.json')     # Deleting the VM deletes its copy of the config.
+
+
+# sites
+
+SITE_PROXY_PORT = 4175     # setup.py's
+ECHO = 'https://api.ipify.org'     # Answers with the address a connection came from.
+
+
+def proxied(url):
+    """What the proxy in the VM answers for url, as Prowlarr asks it: its own code (CONNECT's, for https), and the
+    page."""
+    out = vm(f"curl -s -m 30 -x http://127.0.0.1:{SITE_PROXY_PORT} -w '\\n%{{http_connect}} %{{http_code}}' "
+             f"{shlex.quote(url)}", check=False, timeout=90)
+    page, _, codes = out.rstrip('\n').rpartition('\n')
+    connect, code = (codes.split() + ['000', '000'])[:2]
+    return (connect if url.startswith('https:') else code), page.strip()
+
+
+def sites(config_path):
+    config = Path(config_path).read_text()
+    name = 'media-manager-sites'
+    try:
+        start(name)
+        for file in ('vpn.py', 'install-vpn.sh', 'vpn-proxy.py'):
+            vm(f'mkdir -p ~/server && cat > ~/server/{file}', input=(ROOT / 'server' / file).read_text())
+        if not until(lambda: bound() == NOWHERE, 60):
+            raise SystemExit('qBittorrent was not running bound to nowhere within a minute.')
+        vm(f'mkdir -p {STATE}')
+        lan = default_route()
+        vm('cat > /tmp/public.py', input=PUBLIC_ADDRESS)
+        own = vm('/usr/bin/python3 /tmp/public.py').strip()
+        agent('vpn-proxy', ['/usr/bin/python3', '-I', f'{HOME}/server/vpn-proxy.py', f'{FOLDER}/status.json',
+                            str(SITE_PROXY_PORT)], keep_alive=True)
+        check('before the tunnel is up, the proxy answers 503', until(lambda: proxied(ECHO)[0] == '503', 30))
+        # Its process, or processes, should /usr/bin/python3 start the real one as a second: the capture follows them.
+        pids = sorted(vm("pgrep -f 'server/vpn-proxy.py'", check=False).split())
+        which = ' or '.join(f'pid={pid}' for pid in pids)
+        vm(f"sudo sh -c 'nohup tcpdump -i pktap,all -Q \"{which}\" -U -w /tmp/sites.pcap >/dev/null 2>&1 &'; sleep 2")
+
+        vm('cat > /tmp/wg.conf', input=config)
+        print(vm(f'sudo sh ~/server/install-vpn.sh /tmp/wg.conf {STATE} {QBITTORRENT} {INI}; rm -f /tmp/wg.conf',
+                 check=False, timeout=180).strip())
+        check('the tunnel comes up', until(tunnel_up, 120))
+        check('the daemon’s status names the VPN’s DNS server', until(lambda: bool(status().get('dns')), 15))
+        listening = vm(f'lsof -nP -iTCP:{SITE_PROXY_PORT} -sTCP:LISTEN', check=False)
+        check('the proxy listens on 127.0.0.1 only', f'127.0.0.1:{SITE_PROXY_PORT}' in listening
+              and f'*:{SITE_PROXY_PORT}' not in listening)
+
+        through = vm(f'/usr/bin/python3 /tmp/public.py {status()["interface"]}').strip()
+        code, page = proxied(ECHO)
+        check('an https site through the proxy sees an address that isn’t the Mac’s own',
+              code == '200' and re.fullmatch(r'[0-9.]+', page) is not None and page != own)
+        passed['the address an https site saw is the tunnel’s own, as a bound socket sees it, is'] = page == through
+        code, page = proxied('http://api.ipify.org/')
+        check('and an http:// site too', code == '200' and re.fullmatch(r'[0-9.]+', page) is not None and page != own)
+        check('a name the VPN’s DNS doesn’t know gets 502', proxied('https://no-such-site.invalid/')[0] == '502')
+        check('a private address gets 403', proxied('http://192.168.64.1/')[0] == '403')
+        check('and so do the Mac’s own services', proxied('http://127.0.0.1:8080/')[0] == '403')
+
+        vm('sudo launchctl bootout system/local.media-manager.vpn', check=False, timeout=60)
+        check('with the tunnel’s daemon booted out, the proxy answers 503 within 45 seconds',
+              until(lambda: proxied(ECHO)[0] == '503', 45))
+        check('and still does a little later', proxied(ECHO)[0] == '503' and proxied('http://api.ipify.org/')[0] == '503')
+        vm(f'sudo launchctl bootstrap system {DAEMON_PLIST}', check=False, timeout=60)
+        check('with the daemon back, the proxy carries sites again',
+              until(lambda: tunnel_up() and proxied(ECHO)[0] == '200', 180))
+
+        check('the proxy ran as the same process the whole time, so the capture saw all it sent',
+              bool(pids) and sorted(vm("pgrep -f 'server/vpn-proxy.py'", check=False).split()) == pids)
+        vm("sudo pkill -f 'tcpdump.*sites.pcap'; sleep 2", check=False)
+        lines = vm('sudo tcpdump -r /tmp/sites.pcap -n -k I 2>/dev/null').splitlines()
+        per, outside = traffic(lines, tunnels | {'lo0'})
+        passed['what the proxy sent, per interface (packets, bytes), is'] = json.dumps(per)
+        check('the proxy sent nothing outside the tunnel and the loopback, the whole time',
+              not outside and any(interface.startswith('utun') for interface in per))
+        for flow, count in outside:
+            print(f'      outside: {flow} ({count})')
+        check('the VM’s default route is still its own', default_route() == lan)
+    finally:
+        finish(name, ROOT / 'results/vm-sites.json')     # Deleting the VM deletes its copy of the config.
 
 
 def tunnel_checks(state, ini, lan, key):
@@ -3013,6 +3104,11 @@ def main():
         drive()
     elif sys.argv[1:2] == ['vpn'] and len(sys.argv) == 3:
         vpn(sys.argv[2])
+    elif sys.argv[1:2] == ['sites'] and len(sys.argv) == 3:
+        sites(sys.argv[2])
+    elif sys.argv[1:] == ['base']:     # Made ahead, so a test that needs a VPN connection holds it only as it runs.
+        if BASE not in subprocess.run(['tart', 'list', '--quiet'], capture_output=True, text=True).stdout.split():
+            make_base()
     elif sys.argv[1:2] == ['setup'] and len(sys.argv) <= 3:
         setup(*sys.argv[2:])
     elif sys.argv[1:] == ['tailscale']:

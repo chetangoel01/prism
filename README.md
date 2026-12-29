@@ -649,7 +649,8 @@ installed that one of yours needs stays too, and the uninstall says which.
 The media stays unless you ask: in the app, Also delete my media, which is off; in Terminal, a second question,
 `[y/N]`, or `--media` (`--keep-media` to keep it without asking, `--yes` to ask nothing). It deletes only the
 `movies`, `shows`, `books` and `downloads` folders setup made in the media folder, and that folder if nothing else is
-left in it.
+left in it. macOS keeps its own record that Apple's command line tools were installed (in `/Library/Apple`, which
+System Integrity Protection guards), so Software Update may still offer them after they're gone.
 
 Setup knows what it installed because it writes it down: `~/media-server/state/setup-added.txt`, made at its first run,
 gets a line for each thing it installs outside `~/media-server` (`clt`, `homebrew`, `formula NAME` for each formula

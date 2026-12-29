@@ -2185,10 +2185,10 @@ def uninstall_checks(label, before, media):
         'ls ~/Library/LaunchAgents/local.media-manager.* /Library/LaunchDaemons/local.media-manager.* 2>/dev/null; '
         'launchctl list | grep media-manager; sudo launchctl list | grep media-manager; '
         "sudo test -e '/Library/Application Support/Media Manager' && echo vpn; true", check=False).strip() == '')
-    check(f'{label}: Homebrew and Apple’s command line tools, which setup installed, are gone, receipts and all', vm(
-        'test -e /opt/homebrew && echo homebrew; test -e /etc/paths.d/homebrew && echo path; '
-        'test -e /Library/Developer/CommandLineTools && echo tools; pkgutil --pkgs | grep -e sh.brew -e CLTools; true',
-        check=False).strip() == '')
+    # The tools' receipts stay: macOS keeps them in /Library/Apple, which System Integrity Protection guards.
+    check(f'{label}: Homebrew and Apple’s command line tools, which setup installed, are gone, Homebrew’s receipt too',
+          vm('test -e /opt/homebrew && echo homebrew; test -e /etc/paths.d/homebrew && echo path; '
+             'test -e /Library/Developer && echo tools; pkgutil --pkgs | grep sh.brew; true', check=False).strip() == '')
     check(f'{label}: the Mac sleeps on power again, as it did before setup', vm(AC_SLEEP, check=False).strip() == '10')
     check(f'{label}: the server’s passwords and its signing keychain are gone from the Keychain', vm(
         "security dump-keychain | grep -c -e '\"svce\"<blob>=\"Prism\"' -e '\"svce\"<blob>=\"Media Manager' "
@@ -2213,7 +2213,10 @@ def uninstall_checks(label, before, media):
     (ROOT / 'results' / f'uninstall-{name}.txt').write_text(
         f'Added since before Prism ({len(added)}):\n' + ''.join(f'{line}\n' for line in added)
         + f'\nGone since before Prism ({len(gone)}):\n' + ''.join(f'{line}\n' for line in gone))
-    found = [line for line in added if LEFTOVER.search(line)]
+    kept = [line for line in added if re.match(r'(package |file /Library/Apple/System/Library/Receipts/)'
+                                               r'com\.apple\.pkg\.CLTools_', line)]
+    check(f'{label}: macOS keeps its records of the command line tools', f'{len(kept)} lines')
+    found = [line for line in added if LEFTOVER.search(line) and line not in kept]
     check(f'{label}: nothing Prism or its setup added is left', not found)
     for line in found[:20]:
         print(f'      {line}')
@@ -2462,7 +2465,8 @@ def fresh(config_path=None):
         (ROOT / 'results/fresh-uninstall.txt').write_text(terminal.text())
         check(f'{label}: the uninstall’s one line says what goes and what stays, asks, and asks about the media apart',
               bool(media) and 'This removes from this Mac:' in terminal.text() and 'These stay:' in terminal.text())
-        check(f'{label}: and runs to the end', status == 0 and 'Prism is uninstalled.' in terminal.text())
+        check(f'{label}: and runs to the end, with nothing but its own words',
+              status == 0 and 'Prism is uninstalled.' in terminal.text() and 'Warning' not in terminal.text())
         uninstall_checks(f'{label}, uninstalled in Terminal', before, media=False)
     finally:
         if releases:

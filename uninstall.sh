@@ -214,6 +214,9 @@ if [ -n "$caches" ]; then
   # shellcheck disable=SC2088     # A tilde to read, not to expand.
   part "What setup and the server made outside ~/media-server: $(for cache in $caches; do printf '~/%s\n' "$cache"; done | commas)"
 fi
+if has clt; then
+  stay "macOS’s record of Apple’s command line tools, which macOS keeps, so Software Update may still offer them"
+fi
 if has power-kept; then
   stay "This Mac staying awake on power, which setup may have set: System Settings › Energy changes it"
 fi

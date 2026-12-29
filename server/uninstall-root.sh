@@ -419,19 +419,24 @@ if [ "$HOMEBREW" = goes ]; then
   fi
 fi
 
-# Apple's command line tools, once Homebrew, which needs them, is gone: their folder, their receipts and the path
-# xcode-select was switched to.
+# Apple's command line tools, once Homebrew, which needs them, is gone: their folder, their receipts where macOS lets
+# them go (it keeps those in /Library/Apple, which System Integrity Protection guards, so Software Update may still
+# offer the tools), and the path xcode-select was switched to.
 if [ -n "$CLT_GOES" ] && { [ ! -x "$BREW" ] || [ "$HOMEBREW" = goes ]; }; then
   if $ROOT; then
     step "Removing Apple’s command line tools."
-    rm -rf "$CLT"
+    said=$(rm -rf "$CLT" 2>&1) || detail "$said"
+    [ ! -e "$CLT" ] || left "Some of Apple’s command line tools are still in $CLT: macOS kept them from being removed."
     for receipt in $(pkgutil --pkgs 2>/dev/null | grep -E '^com\.apple\.pkg\.CLTools_' || true); do
-      pkgutil --forget "$receipt" >/dev/null 2>&1 || true
+      said=$(pkgutil --forget "$receipt" 2>&1) || [ "$PROGRESS" = - ] || detail "pkgutil --forget $receipt: $said"
     done
     xcode-select --reset 2>/dev/null || true
     link=$(readlink /var/db/xcode_select_link 2>/dev/null) || link=
     if [ -n "$link" ] && [ ! -e "$link" ]; then rm -f /var/db/xcode_select_link; fi
-    rmdir /Library/Developer 2>/dev/null || true
+    if [ -d /Library/Developer ] && [ -z "$(ls -A /Library/Developer)" ]; then
+      said=$(rmdir /Library/Developer 2>&1) || detail "$said
+$(ls -laO@ /Library/Developer 2>&1)"
+    fi
   else
     left "Apple’s command line tools need your Mac’s password to remove. Run the uninstall again in Terminal."
   fi
@@ -443,9 +448,10 @@ if [ -n "$POWER" ]; then
     step "Letting this Mac sleep on power again, as it did before setup."
     # shellcheck disable=SC2086     # Two words.
     set -- $POWER
-    case $1 in *[!0-9]* | '') ;; *) pmset -c sleep "$1" || left "pmset couldn’t set this Mac’s sleep back." ;; esac
+    # Quietly: pmset warns about the display's and disk's sleep, which are as they were.
+    case $1 in *[!0-9]* | '') ;; *) pmset -c sleep "$1" >/dev/null 2>&1 || left "pmset couldn’t set this Mac’s sleep back." ;; esac
     case $2 in
-      0 | 1) if [ "$(ac autorestart)" = 1 ]; then pmset -a autorestart "$2" || true; fi ;;
+      0 | 1) if [ "$(ac autorestart)" = 1 ]; then pmset -a autorestart "$2" >/dev/null 2>&1 || true; fi ;;
     esac
   else
     left "This Mac’s sleep needs your Mac’s password to set back, in System Settings › Energy."

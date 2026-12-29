@@ -144,9 +144,10 @@ function askedFrom(o) {
     });
     (o.looking || []).forEach(function (job) {
         if (job.upgrade !== false) return;
-        var type = String(job.id || '').indexOf('tv:') === 0 ? 'tv' : 'movie';
         var tmdb = Number(job.tmdbId) || null;
         var tvdb = Number(job.tvdbId) || null;
+        // A show's row the helper keys by its request ("request:12", one Sonarr wasn't given) still names its TVDB ID.
+        var type = String(job.id || '').indexOf('tv:') === 0 || tvdb ? 'tv' : 'movie';
         var title = String(job.title || '');
         if (!tmdb) title = title.replace(/ S\d+E\d+$/, '');
         var item = find(type, tmdb, tvdb, title);

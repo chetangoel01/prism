@@ -187,10 +187,10 @@ struct RequestsView: View {
         if !active.isEmpty || !upgrades.isEmpty {
             Shelf(title: "Your Requests") {
                 ForEach(active) { item in
-                    let status = item.looking.isEmpty ? item.status ?? "" : "Looking for a copy"
+                    let status = item.line
                     Button { open(item) } label: {
                         RequestRow(picture: item.picture, symbol: item.symbol, title: item.title, status: status,
-                                   problem: mark(status) == "nosign")
+                                   problem: isTrouble(status))
                     }
                     .buttonStyle(Pressable())
                     .help([item.title, item.note].filter { !$0.isEmpty }.joined(separator: "\n"))
@@ -397,9 +397,17 @@ func mark(_ status: String) -> String? {
     case "Requested", "Looking or downloading": "clock"
     case "Waiting for approval": "hourglass"
     case "Declined", "Blocked", "Failed": "nosign"
+    // What became of it on a server without a selector (ActiveRequest.brief).
+    case "Download failed", "Downloads are off", "No download client", "No search sites", "Search sites are off":
+        "exclamationmark.triangle"
+    case "No copy found yet", "Searching", "Not searched yet", "Not added yet", "Not out yet", "Not aired yet",
+         "Not downloading", "Not monitored", "Not downloading yet": "clock"
     default: nil
     }
 }
+
+/// Whether a row's state is one that needs the person: declined, or stopped by something on the server.
+func isTrouble(_ status: String) -> Bool { ["nosign", "exclamationmark.triangle"].contains(mark(status)) }
 
 /// Movies and shows to ask for, as Discover's posters.
 private struct TitleGrid: View {

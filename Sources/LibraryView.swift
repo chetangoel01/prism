@@ -31,6 +31,16 @@ nonisolated struct Library: Codable, Equatable {
         /// better was shared. Nil for any other, and from a helper older than release 10.
         var note: String?
     }
+    /// A video of the person's own that Jellyfin plays and Radarr doesn't know, by Jellyfin's ID. `picture` is one
+    /// Jellyfin made from the video ("video:" and its ID), if it made one.
+    struct Video: Codable, Identifiable, Hashable {
+        let id, title: String
+        let year, runtime: Int
+        let added: Double?
+        let viewing: Viewing?
+        let picture: String?
+        var playable: Playable { .video(id, picture: picture) }
+    }
     struct Show: Codable, Identifiable, Hashable {
         /// Episodes that have aired or are in the library. Season 0, the specials, only lists what is there.
         struct Season: Codable, Hashable, Identifiable {
@@ -51,6 +61,8 @@ nonisolated struct Library: Codable, Equatable {
     }
     let movies: [Movie]?
     let shows: [Show]?
+    /// Nil from a helper older than release 12, and when Jellyfin was never read.
+    var videos: [Video]?
     let errors: [String]
 }
 
@@ -91,6 +103,9 @@ struct LibraryView: View {
     private var isMissing: Bool { library?.errors.contains(kind.source) ?? false }
     /// How many this screen's app has. Nil until it has answered once.
     private var count: Int? { kind == .movies ? library?.movies?.count : library?.shows?.count }
+    /// The person's own videos that Jellyfin plays and Radarr doesn't know, under the movies, as the search leaves them.
+    private var videos: [Library.Video] { kind == .movies ? (library?.videos ?? []).filter { $0.matches(query) } : [] }
+    private var hasVideos: Bool { kind == .movies && !(library?.videos ?? []).isEmpty }
 
     private var all: [Item] {
         kind == .movies
@@ -129,10 +144,10 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        let items = items
+        let items = items, videos = videos
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                if (count ?? 0) > 0 {
+                if (count ?? 0) > 0 || hasVideos {
                     HStack(alignment: .firstTextBaseline, spacing: 22) {
                         Text(kind.title).font(.system(size: 30, weight: .bold)).accessibilityAddTraits(.isHeader)
                         Spacer(minLength: 12)
@@ -160,6 +175,7 @@ struct LibraryView: View {
                         .contextMenu { menu(item) }
                     }
                 }
+                if !videos.isEmpty { homeVideos(videos) }
             }
             .padding([.horizontal, .bottom], Look.page)
             .padding(.top, Look.page / 2)
@@ -168,7 +184,7 @@ struct LibraryView: View {
             .animation(search.isEmpty && !reduceMotion ? Motion.layout : nil, value: items.map(\.id))
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-        .overlay { placeholder(isEmpty: items.isEmpty) }
+        .overlay { placeholder(isEmpty: items.isEmpty && videos.isEmpty) }
         .findable($search, prompt: kind == .movies ? "Search movies" : "Search TV shows") { if isUnknown { lookInDiscover() } }
         .deletes($deleting)
         .onChange(of: genres, initial: true) { order.drop(unless: genres) }
@@ -249,7 +265,46 @@ struct LibraryView: View {
     }
 
     /// Whether the search is for something the library has under no filter, which Discover may know.
-    private var isUnknown: Bool { !query.isEmpty && count != nil && !all.contains(where: isFound) }
+    private var isUnknown: Bool { !query.isEmpty && count != nil && !all.contains(where: isFound) && videos.isEmpty }
+
+    // Home videos
+
+    /// Under the movies, wide as they are: each plays at once, as it has no page of its own.
+    private func homeVideos(_ videos: [Library.Video]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Home Videos").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            // Columns as wide as a card, from the page's edge: wider ones would set each card in the middle of its own.
+            let width = WideCard<EmptyView, EmptyView>.width
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: width, maximum: width), spacing: Look.gap, alignment: .top)],
+                      alignment: .leading, spacing: Look.rowGap) {
+                ForEach(videos) { video in
+                    Button { play(video, fromStart: false) } label: {
+                        WideCard(backdrop: video.picture, poster: nil, symbol: "video", title: video.title, note: video.note,
+                                 progress: video.progress) {
+                            if video.isWatched { WatchedTick() }
+                        } actions: {
+                            HoverCircle(title: "Play", symbol: "play.fill", playable: video.playable) { play(video, fromStart: false) }
+                        }
+                    }
+                    .buttonStyle(Pressable())
+                    .help(video.title)
+                    .contextMenu {
+                        Button("Play", systemImage: "play.fill") { play(video, fromStart: false) }
+                        if video.resume != nil {
+                            Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(video, fromStart: true) }
+                        }
+                        Divider()
+                        WatchedItems(playable: video.playable, viewing: video.viewing)
+                    }
+                }
+            }
+        }
+        .padding(.top, (count ?? 0) > 0 ? 12 : 0)
+    }
+
+    private func play(_ video: Library.Video, fromStart: Bool) {
+        Task { await Player.shared.play(video.playable, fromStart: fromStart, opening: openWindow) }
+    }
 
     private func lookInDiscover() {
         store.toDiscover = query
@@ -267,7 +322,7 @@ struct LibraryView: View {
             }
         } else if count == nil {
             Placeholder(isLoading: failure == nil, failure: failure)
-        } else if count == 0 {
+        } else if count == 0, !hasVideos {
             ContentUnavailableView {
                 Label(kind == .movies ? "No Movies Yet" : "No TV Shows Yet", systemImage: kind.symbol)
             } description: {

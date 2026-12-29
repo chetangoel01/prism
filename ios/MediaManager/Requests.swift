@@ -98,16 +98,17 @@ struct RequestsScreen: View {
                 Shelf {
                     ForEach(active) { item in
                         // A short state, as the iPad's and the Mac's rows say it: the selector's reason is on its page.
-                        let status = item.looking.isEmpty ? item.status ?? "" : "Looking for a copy"
+                        let status = item.line
                         Button { selected = item } label: {
                             Tile(picture: item.picture, symbol: item.symbol, title: item.title, note: status,
-                                 badge: mark(item.looking.isEmpty ? status : "Looking or downloading"))
+                                 badge: mark(item.looking.isEmpty || item.brief != nil ? status : "Looking or downloading"))
                         }
                         .buttonStyle(.plain)
                         .posterWidth(128)
                     }
                 }
             }
+            .id("asked")
         }
         if !upgrades.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
@@ -345,9 +346,17 @@ func mark(_ status: String) -> String? {
     case "Requested", "Looking or downloading": "clock"
     case "Waiting for approval": "hourglass"
     case "Declined", "Blocked", "Failed": "nosign"
+    // What became of it on a server without a selector (ActiveRequest.brief).
+    case "Download failed", "Downloads are off", "No download client", "No search sites", "Search sites are off":
+        "exclamationmark.triangle"
+    case "No copy found yet", "Searching", "Not searched yet", "Not added yet", "Not out yet", "Not aired yet",
+         "Not downloading", "Not monitored", "Not downloading yet": "clock"
     default: nil
     }
 }
+
+/// Whether a row's state is one that needs the person: declined, or stopped by something on the server.
+func isTrouble(_ status: String) -> Bool { ["nosign", "exclamationmark.triangle"].contains(mark(status)) }
 
 /// A poster with its state in the corner and on the lines under it.
 struct Tile: View {
@@ -632,9 +641,10 @@ private struct RequestDetail: View {
                 Section {
                     DetailHeader(picture: item.picture, title: item.title, symbol: item.symbol,
                                  facts: [subtitle(item.type, item.year)], stretches: false) {
-                        let isLooking = !item.looking.isEmpty
+                        // On a server without a selector, what became of it, in Radarr's or Sonarr's words.
+                        let isLooking = !item.looking.isEmpty && item.brief == nil
                         let words = isLooking ? "Looking for a copy" : item.note
-                        let symbol = mark(isLooking ? "Looking or downloading" : item.note) ?? "clock"
+                        let symbol = mark(isLooking ? "Looking or downloading" : item.brief ?? item.note) ?? "clock"
                         // In one text with its symbol, which a second line then stays centred under.
                         Text("\(Image(systemName: symbol)) \(words)")
                             .multilineTextAlignment(.center)

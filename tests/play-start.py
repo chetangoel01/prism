@@ -18,6 +18,10 @@ What is checked:
 - Each play leaves a line in play-times.log with its steps; a failed one too; the log is kept short.
 - A download comes at the height asked for, else at the nearest below it, else as the original, which is what an original
   no larger than that is.
+- What streams says "Original" only for the file's own picture sent as it is: a picture Jellyfin converts (VP9, AV1,
+  10-bit H.264, burned-in subtitles) says its stream's bitrate, from Jellyfin's list of streams, and that is the
+  bitrate the apps get, with what a stream with no cap carries beside it for Automatic; a converted sound says
+  "Original picture".
 """
 import http.server
 import importlib.util
@@ -211,6 +215,74 @@ def run(h):
     check('the log is kept to the last few hundred plays', len(kept) == 400 and json.loads(kept[-1]).get('what') == 'movie',
           f'{len(kept)} lines')
     sizes(h)
+    labels(h)
+
+
+def labels(h):
+    """What streams, in words and bits a second, for files Jellyfin sends as they are and files it converts."""
+    def own(codec, bitrate, profile='Main 10', kind='SDR', depth=10, sound=('eac3', 6, 640_000), wide=3840, high=2160):
+        return {'Id': ID, 'Bitrate': bitrate + sound[2], 'MediaStreams': [
+            {'Type': 'Video', 'Index': 0, 'Codec': codec, 'Profile': profile, 'VideoRangeType': kind, 'BitDepth': depth,
+             'Width': wide, 'Height': high, 'BitRate': bitrate},
+            {'Type': 'Audio', 'Index': 1, 'Codec': sound[0], 'Channels': sound[1], 'BitRate': sound[2], 'IsDefault': True}]}
+
+    def plays(source, reasons='', bandwidth=None, cap=0, burn=-1, network=None):
+        item = {'Id': ID, 'Type': 'Movie', 'Name': 'Made up', 'RunTimeTicks': 6_000 * h.TICKS, 'ProviderIds': {'Tmdb': '603'},
+                'UserData': {}, 'MediaSources': [source]}
+        caps = []
+
+        def jellyfin(path, body=None, token=None, device=None, method=None, raw=False, timeout=20):
+            if '/PlaybackInfo' in path:
+                caps.append(body['MaxStreamingBitrate'])
+                return {'PlaySessionId': 'd' * 32, 'MediaSources': [{'Id': ID, 'Bitrate': source['Bitrate'],
+                        'TranscodingUrl': f'/videos/{ID}/master.m3u8?x=1&VideoBitrate=1&TranscodeReasons={reasons}'}]}
+            if path.startswith(f'/videos/{ID}/master.m3u8'):
+                return f'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH={bandwidth or source["Bitrate"]},AVERAGE-BANDWIDTH=1\nmain.m3u8?x=1\n'
+            return {}
+        h.jellyfin = jellyfin
+        h.video = lambda *args: ('user', ('Test', 'test-id'), 'made-up', item, source)
+        h.away_plan = lambda *args: None
+        if network:
+            h.network_of, h.link_speed = (lambda address: network[0]), (lambda kind: network[1])
+        reply = h.play('movie', 603, 'Test', True, cap, burn, -1)
+        return reply['stream'], reply['bitrate'], reply['sourceBitrate'], caps
+
+    hevc = own('hevc', 20_000_000, kind='HDR10')
+    words, rate, full, _ = plays(hevc)
+    check('A file Jellyfin sends as it is says Original, at its own bitrate', (words, rate, full) == ('4K HDR · Original', 20_640_000, 20_640_000),
+          str((words, rate, full)))
+    vp9 = own('vp9', 11_200_000, profile='Profile 0', depth=8, sound=('aac', 2, 192_000), wide=3840, high=1608)
+    expected = h.converted_rate(vp9, vp9['MediaStreams'][1])
+    words, rate, full, _ = plays(vp9, 'ContainerNotSupported,VideoCodecNotSupported', bandwidth=18_860_000)
+    check('A VP9 file Jellyfin converts says its stream\'s bitrate, not Original', words == '4K · 19 Mbps', words)
+    check('…and the apps get the stream\'s bitrate, from Jellyfin\'s list of streams, not the file\'s', rate == 18_860_000, str(rate))
+    check('…with a stream with no cap at the conversion\'s, by Jellyfin\'s own sum (11.2 Mbps VP9 comes to 18.9)',
+          18_500_000 < full == expected < 19_200_000, str(full))
+    words, rate, full, _ = plays(vp9, 'VideoCodecNotSupported', bandwidth=None)
+    check('…the same without a reason named, as a VP9 picture is never sent as it is', words.endswith('Mbps') and full == expected, words)
+    av1 = own('av1', 8_000_000, profile='Main', kind='HDR10', depth=10)
+    check('An AV1 file is converted too, its HDR mapped to SDR', plays(av1, bandwidth=17_600_000)[0] == '4K · 18 Mbps',
+          plays(av1, bandwidth=17_600_000)[0])
+    high10 = own('h264', 30_000_000, profile='High 10', depth=10, wide=1920, high=1080)
+    check('A 10-bit H.264 file is converted, which Jellyfin\'s reasons don\'t say', plays(high10, bandwidth=31_000_000)[0] == '1080p · 31 Mbps',
+          plays(high10, bandwidth=31_000_000)[0])
+    interlaced = own('h264', 12_000_000, profile='High', depth=8, wide=1920, high=1080)
+    check('A picture Jellyfin names a reason for is converted', plays(interlaced, 'InterlacedVideoNotSupported', 13_000_000)[0] == '1080p · 13 Mbps')
+    check('…and one it names none for is sent as it is', plays(interlaced)[0] == '1080p · Original', plays(interlaced)[0])
+    truehd = own('hevc', 40_000_000, kind='DOVIWithHDR10', sound=('truehd', 8, 4_000_000))
+    check('The original picture with its sound converted says so', plays(truehd)[0] == '4K Dolby Vision · Original picture', plays(truehd)[0])
+    seven = own('hevc', 20_000_000, sound=('eac3', 8, 1_024_000))
+    check('…as does 7.1 mixed down to 5.1', plays(seven)[0] == '4K · Original picture', plays(seven)[0])
+    pgs = {**hevc, 'MediaStreams': hevc['MediaStreams'] + [{'Type': 'Subtitle', 'Index': 3, 'Codec': 'PGSSUB', 'IsTextSubtitleStream': False}]}
+    words, rate, _, _ = plays(pgs, 'SubtitleCodecNotSupported', bandwidth=20_640_000, burn=3)
+    check('Burned-in subtitles say the converted stream\'s bitrate', words == '4K · 21 Mbps' and rate == 20_640_000, words)
+    words, rate, _, _ = plays(vp9, 'VideoCodecNotSupported', bandwidth=9_000_000, cap=9_000_000)
+    check('A converted stream under a cap says the cap\'s bitrate, and no size', (words, rate) == ('9 Mbps', 9_000_000), str((words, rate)))
+    # Automatic away, on a link of 16 Mbps: the file's 11.4 would fit, its 18.9 conversion doesn't.
+    _, _, _, caps = plays(vp9, 'VideoCodecNotSupported', bandwidth=11_000_000, cap=-1, network=('away 1.2.3.0', 16_000_000))
+    check('Automatic starts below the conversion\'s bitrate, not the file\'s', caps and caps[0] == 11_200_000, str(caps))
+    _, _, _, caps = plays(hevc, cap=-1, network=('away 1.2.3.0', 30_000_000))
+    check('…and with the original for a file sent as it is that fits', caps == [h.VIDEO_PROFILE['MaxStreamingBitrate']], str(caps))
 
 
 def sizes(h):

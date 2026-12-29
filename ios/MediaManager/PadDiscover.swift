@@ -92,12 +92,12 @@ struct PadDiscover: View {
                 SectionTitle("Your Requests")
                 Shelf(spacing: 24, margin: PadLook.page) {
                     ForEach(active) { item in
-                        let status = item.looking.isEmpty ? item.status ?? "" : "Looking for a copy"
+                        let status = item.line
                         let deletable = item.type == "movie" ? item.tmdbId.map { Deletable.movie(tmdb: $0) }
                             : item.tvdbId.map { Deletable.show(tvdb: $0) }
                         Button { open(item) } label: {
                             PadRequestRow(picture: item.picture, symbol: item.symbol, title: item.title, status: status,
-                                          problem: mark(status) == "nosign")
+                                          problem: isTrouble(status))
                         }
                         .buttonStyle(Pressable())
                         .contextMenu(deleting: deletable) {}

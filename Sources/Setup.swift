@@ -287,17 +287,31 @@ import SwiftUI
         try await launch()
     }
 
-    /// Choose VPN File… after a run without one: the same answers with this file, and setup again, which carries on
-    /// and does only the VPN. A server set up in Terminal has its answers only in setup.json.
+    /// Choose VPN File… after a run without one, or Change VPN File… in Server Details: the same answers with this file,
+    /// and setup again, which carries on, puts the new file in the tunnel's place and does only what's missing.
     func addVPN(_ vpn: URL) async throws {
+        let (media, name, tvs) = try given("Run setup again in Terminal with the VPN file.")
+        try await start(media: URL(filePath: media), name: name, vpn: vpn, tvs: tvs)
+    }
+
+    /// Repair… in Server Details: setup again with the answers it was given and no new VPN file, which keeps the
+    /// tunnel's, or the copy still waiting from a run that stopped before the tunnel took it. Each step does only
+    /// what's missing, so it puts back whatever went.
+    func repair() async throws {
+        let (media, name, tvs) = try given("Run setup again in Terminal.")
+        let waiting = FileManager.default.fileExists(atPath: Self.vpnCopy.path) ? Self.vpnCopy : nil
+        try await start(media: URL(filePath: media), name: name, vpn: waiting, tvs: tvs)
+    }
+
+    /// The answers setup was given: this app's, or for a server set up in Terminal, setup.json's.
+    private func given(_ otherwise: String) throws -> (media: String, name: String, tvs: Bool) {
         let saved = (try? Data(contentsOf: Self.state.appending(path: "setup.json")))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
         guard let media = answers["media"] ?? saved["media"] as? String,
               let name = answers["name"] ?? saved["name"] as? String else {
-            throw Helper.Failure.refused("Setup’s answers are gone. Run setup again in Terminal with the VPN file.")
+            throw Helper.Failure.refused("Setup’s answers are gone. " + otherwise)
         }
-        try await start(media: URL(filePath: media), name: name, vpn: vpn,
-                        tvs: answers.isEmpty ? saved["tvs"] as? Bool ?? false : tvs)
+        return (media, name, answers.isEmpty ? saved["tvs"] as? Bool ?? false : tvs)
     }
 
     private func writeAnswers(media: String, name: String, vpn: String?, tvs: Bool) throws {

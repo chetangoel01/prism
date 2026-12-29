@@ -321,7 +321,7 @@ class Answer(http.server.BaseHTTPRequestHandler):
             return {}
         if method == 'GET' and parts[0] == 'Items' and len(parts) == 2 and query == {'userId': USER}:
             return Services.item(parts[1])
-        if asked == 'Items' and query.get('IncludeItemTypes') == 'Movie':
+        if asked == 'Items' and query.get('IncludeItemTypes') in ('Movie', 'Movie,Video'):
             # As the real one when it groups movies into collections: the collection comes instead, unless told otherwise.
             return {'Items': Services.items() if 'HasTmdbId' in query or query.get('CollapseBoxSetItems') == 'false' else []}
         if asked == 'Items' and query.get('IncludeItemTypes') == 'Series':
@@ -374,7 +374,7 @@ def run(h):
     S.down = {'radarr', 'sonarr', 'jellyfin'}
     reply = ask('library')
     check('nothing read yet and nothing answers: no lists, and all three named', reply == {'movies': None, 'shows': None,
-          'errors': ['radarr', 'sonarr', 'jellyfin']}, str(reply))
+          'videos': None, 'errors': ['radarr', 'sonarr', 'jellyfin']}, str(reply))
     S.down = set()
 
     # An ordinary library.

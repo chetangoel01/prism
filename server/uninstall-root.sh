@@ -375,6 +375,10 @@ if [ -x "$BREW" ] && [ -n "$FORMULAE$CASKS" ]; then
         left "Homebrew couldn’t remove $cask: $(why "$said")"
       fi
     fi
+    # What a zap that stopped half way keeps in /tmp ("Temporary files retained at").
+    for folder in /private/tmp/cask-"$cask"-*; do
+      [ ! -d "$folder" ] || [ "$(stat -f %Su "$folder")" != "$PERSON" ] || as_person rm -rf "$folder"
+    done
   done
   # shellcheck disable=SC2086     # One word each.
   if [ -n "$FORMULAE" ] && ! brew_ uninstall --formula $FORMULAE >/dev/null 2>&1; then
@@ -419,9 +423,9 @@ if [ "$HOMEBREW" = goes ]; then
   fi
 fi
 
-# Apple's command line tools, once Homebrew, which needs them, is gone: their folder, their receipts where macOS lets
-# them go (it keeps those in /Library/Apple, which System Integrity Protection guards, so Software Update may still
-# offer the tools), and the path xcode-select was switched to.
+# Apple's command line tools, once Homebrew, which needs them, is gone: their folder, their receipts, and the path
+# xcode-select was switched to. macOS keeps the receipts in /Library/Apple (pkgutil --forget says it forgot them), and
+# its system policy keeps the empty /Library/Developer, so Software Update may still offer the tools.
 if [ -n "$CLT_GOES" ] && { [ ! -x "$BREW" ] || [ "$HOMEBREW" = goes ]; }; then
   if $ROOT; then
     step "Removing Apple’s command line tools."
@@ -429,13 +433,13 @@ if [ -n "$CLT_GOES" ] && { [ ! -x "$BREW" ] || [ "$HOMEBREW" = goes ]; }; then
     [ ! -e "$CLT" ] || left "Some of Apple’s command line tools are still in $CLT: macOS kept them from being removed."
     for receipt in $(pkgutil --pkgs 2>/dev/null | grep -E '^com\.apple\.pkg\.CLTools_' || true); do
       said=$(pkgutil --forget "$receipt" 2>&1) || [ "$PROGRESS" = - ] || detail "pkgutil --forget $receipt: $said"
+      [ "$PROGRESS" = - ] || ! pkgutil --pkg-info "$receipt" >/dev/null 2>&1 || detail "macOS kept the receipt $receipt."
     done
     xcode-select --reset 2>/dev/null || true
     link=$(readlink /var/db/xcode_select_link 2>/dev/null) || link=
     if [ -n "$link" ] && [ ! -e "$link" ]; then rm -f /var/db/xcode_select_link; fi
     if [ -d /Library/Developer ] && [ -z "$(ls -A /Library/Developer)" ]; then
-      said=$(rmdir /Library/Developer 2>&1) || detail "$said
-$(ls -laO@ /Library/Developer 2>&1)"
+      said=$(rmdir /Library/Developer 2>&1) || [ "$PROGRESS" = - ] || detail "$said"
     fi
   else
     left "Apple’s command line tools need your Mac’s password to remove. Run the uninstall again in Terminal."

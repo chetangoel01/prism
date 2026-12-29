@@ -2162,7 +2162,7 @@ perl -e 'alarm 120; exec @ARGV' defaults domains | tr ',' '\n' | sed 's/^ */defa
 # Anything of Prism's or its setup's, by name: the app, the server and its services, what setup installs.
 LEFTOVER = re.compile(r'media.?manager|media-server|prism|jellyfin|radarr|sonarr|prowlarr|bazarr|seerr|audiobookshelf'
                       r'|qbittorrent|wireguard|homebrew|commandlinetools|cltools|node-gyp|/\.npm\b|pnpm|caches/pip\b'
-                      r'|nextjs|tailscale|xcode-select /library/developer|/\.aspnet\b', re.I)
+                      r'|nextjs|tailscale|xcode-select /library/developer|/\.aspnet\b|python entry points', re.I)
 
 
 def snapshot(label):
@@ -2185,10 +2185,12 @@ def uninstall_checks(label, before, media):
         'ls ~/Library/LaunchAgents/local.media-manager.* /Library/LaunchDaemons/local.media-manager.* 2>/dev/null; '
         'launchctl list | grep media-manager; sudo launchctl list | grep media-manager; '
         "sudo test -e '/Library/Application Support/Media Manager' && echo vpn; true", check=False).strip() == '')
-    # The tools' receipts stay: macOS keeps them in /Library/Apple, which System Integrity Protection guards.
+    # The tools' receipts stay, as macOS keeps them in /Library/Apple, and so does their folder's empty parent,
+    # /Library/Developer, which macOS's system policy won't let root remove.
     check(f'{label}: Homebrew and Apple’s command line tools, which setup installed, are gone, Homebrew’s receipt too',
           vm('test -e /opt/homebrew && echo homebrew; test -e /etc/paths.d/homebrew && echo path; '
-             'test -e /Library/Developer && echo tools; pkgutil --pkgs | grep sh.brew; true', check=False).strip() == '')
+             'ls -A /Library/Developer 2>/dev/null; pkgutil --pkgs | grep sh.brew; ls -d /private/tmp/cask-* 2>/dev/null; '
+             'true', check=False).strip() == '')
     check(f'{label}: the Mac sleeps on power again, as it did before setup', vm(AC_SLEEP, check=False).strip() == '10')
     check(f'{label}: the server’s passwords and its signing keychain are gone from the Keychain', vm(
         "security dump-keychain | grep -c -e '\"svce\"<blob>=\"Prism\"' -e '\"svce\"<blob>=\"Media Manager' "
@@ -2215,7 +2217,7 @@ def uninstall_checks(label, before, media):
         + f'\nGone since before Prism ({len(gone)}):\n' + ''.join(f'{line}\n' for line in gone))
     kept = [line for line in added if re.match(r'(package |file /Library/Apple/System/Library/Receipts/)'
                                                r'com\.apple\.pkg\.CLTools_', line)]
-    check(f'{label}: macOS keeps its records of the command line tools', f'{len(kept)} lines')
+    check(f'{label}: what macOS keeps of the command line tools is', f'{len(kept)} receipt lines')
     found = [line for line in added if LEFTOVER.search(line) and line not in kept]
     check(f'{label}: nothing Prism or its setup added is left', not found)
     for line in found[:20]:

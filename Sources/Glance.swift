@@ -137,6 +137,11 @@ struct Problem: Identifiable {
                                  detail: failing.map(\.name).formatted(.list(type: .and)), symbol: "magnifyingglass",
                                  place: .server, badges: false))
         }
+        // What setup left to do, or what went missing since: Server Details says how to put each right.
+        for missing in services.missing ?? [] {
+            found.append(Problem(id: "missing:" + missing.id, name: missing.name, state: missing.state, detail: missing.words,
+                                 symbol: missing.symbol, place: .server, badges: false))
+        }
         return found
     }
 }
@@ -212,6 +217,7 @@ nonisolated enum NoticeLink: Codable, Hashable {
             guard let picture = playable.picture else { return nil }
             self = .show(picture: picture)
         case .book: self = .audiobook(playable.id)
+        case .video: return nil     // Never downloaded to a device.
         }
     }
 

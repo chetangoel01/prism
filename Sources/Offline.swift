@@ -539,7 +539,7 @@ struct OfflineShelf {
         case .episode:
             guard let show = library?.shows?.first(where: { $0.title == names(title).0 }) else { return (nil, "", "") }
             return (show.logo, show.genres.first ?? "", show.overview)
-        case .book:
+        case .video, .book:
             return (nil, "", "")
         }
     }

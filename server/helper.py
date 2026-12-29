@@ -29,6 +29,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import ssl
 import struct
 import subprocess
 import sys
@@ -42,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 11     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 12     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -1485,13 +1486,334 @@ def indexers():
     return sorted(rows, key=lambda row: row['name'].lower())
 
 
+# What's missing: setup's "still yours to do", kept up to date after it, with what puts each right. Each row has the part
+# (`name`), its `state` in a few words and a sentence (`words`), as Home's Needs Attention shows a part's. `fix` names
+# the app's button: prowlarr opens Prowlarr's page, sync asks Prowlarr to send its sites again, vpn chooses a WireGuard
+# file and repair runs setup again with its answers. All but sync are only on the server Mac, where setup runs.
+
+def lack(id, fix, name, state, words):
+    return {'id': id, 'fix': fix, 'name': name, 'state': state, 'words': words}
+
+
+def synced(app, sites, prowlarr_id, name):
+    """Whether Radarr or Sonarr has the site Prowlarr sends: Prowlarr names it "<name> (Prowlarr)", at its own address
+    for the site, which ends in the site's id in Prowlarr."""
+    return any(site.get('name') == f'{name} (Prowlarr)' or str(next(
+        (f.get('value') for f in site.get('fields') or [] if f.get('name') == 'baseUrl'), '')).rstrip('/')
+        .endswith(f'/{prowlarr_id}') for site in sites)
+
+
+def categories(site):
+    """Each category a Prowlarr site has, with the ones inside them, by number (Movies is 2000, TV 5000)."""
+    found = set()
+    for category in (site.get('capabilities') or {}).get('categories') or []:
+        found.add(category.get('id'))
+        found.update(sub.get('id') for sub in category.get('subCategories') or [])
+    return found
+
+
+def unsynced(on, links, theirs):
+    """Prowlarr's sites that Radarr or Sonarr should have and doesn't: those with a category the app takes, and a tag
+    it has, if it has any, as Prowlarr itself sends them. Radarr turns down a site it can't reach, and Prowlarr then
+    leaves it out without a word anywhere Prism shows. An app Prowlarr isn't linked to at all is setup's to put back.
+    `links` is Prowlarr's applications, and `theirs` each app's own sites, or the error that came in their place."""
+    rows, linked = [], {a.get('implementation'): a for a in links if a.get('syncLevel') != 'disabled'}
+    for app, name in MANAGERS.items():
+        link = linked.get(name)
+        if not link:
+            rows.append(lack(f'link-{app}', 'repair', 'Prowlarr', f'Not linked to {name}',
+                             f'Prowlarr isn’t linked to {name}, so no search site reaches it. Repair links them.'))
+            continue
+        fields = {f.get('name'): f.get('value') for f in link.get('fields') or []}
+        takes = set(fields.get('syncCategories') or []) | set(fields.get('animeSyncCategories') or [])
+        sites = theirs.get(app)
+        if not isinstance(sites, list):
+            continue     # Left out, not missing.
+        tags = set(link.get('tags') or [])
+        left = [s['name'] for s in on if categories(s) & takes and (not tags or tags & set(s.get('tags') or []))
+                and not synced(app, sites, s.get('id'), s.get('name'))]
+        if left:
+            names = [safe(n)[:80] for n in sorted(left, key=str.lower)]
+            one = len(names) == 1
+            rows.append({**lack(f'sync-{app}', 'sync', 'Search Sites', f'Missing from {name}',
+                                f'{name} doesn’t have {names[0] if one else f"{len(names)} sites"} from Prowlarr, so it '
+                                f'never searches {"there" if one else "them"}. Usually {name} turned {"it" if one else "them"} '
+                                f'down because it couldn’t reach {"it" if one else "them"}.'), 'names': names})
+    return rows
+
+
+def forwarding():
+    """Whether the VPN forwards a port to qBittorrent. None when it can't say: the tunnel down, or Gluetun not
+    answering."""
+    if VPN['kind'] == 'wireguard':
+        status = tunnel()
+        return bool(status['port']) if status['up'] else None
+    return forwarded_port() > 0
+
+
+def missing():
+    """What stops requests from finding or downloading anything, each read on its own: one that can't be read is left
+    out, never reported missing. A server with a media selector finds its own copies, so its Radarr and Sonarr have no
+    search sites or download client by design. Every read goes at once: Server Details waits on this, and an app that
+    hangs then costs one timeout, not one for each read."""
+    def read(job):
+        try:
+            return job.result() if job else None
+        except Exception as error:
+            return error
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        sites = pool.submit(prowlarr, 'indexer')
+        links = None if SELECTOR else pool.submit(prowlarr, 'applications')
+        theirs = {} if SELECTOR else {app: pool.submit(arr, app, 'indexer') for app in MANAGERS}
+        port = pool.submit(forwarding) if VPN else None
+        clients = {} if SELECTOR or not VPN else {app: pool.submit(arr, app, 'downloadclient') for app in MANAGERS}
+    rows, found = [], read(sites)
+    try:
+        on = [site for site in found if site.get('enable') is True]
+    except Exception:
+        on = None
+    if on == []:
+        rows.append(lack('indexer', 'prowlarr', 'Search Sites', 'None yet',
+                         'Prowlarr has no search sites, so nothing you request can be found. Add one in Prowlarr.'))
+    elif on and not SELECTOR and isinstance(listed := read(links), list):
+        with contextlib.suppress(Exception):
+            rows += unsynced(on, listed, {app: read(job) for app, job in theirs.items()})
+    if not VPN:
+        rows.append(lack('vpn', 'vpn', 'Downloads', 'Off',
+                         'Downloads are off: this server has no VPN. Choose your VPN’s WireGuard file to turn them on.'))
+        return rows
+    if read(port) is False:
+        rows.append(lack('forwarding', 'vpn', 'Port Forwarding', 'Off',
+                         'The VPN doesn’t forward a port, so fewer people can send you a download and it can be '
+                         'slow. Choose a WireGuard file made with port forwarding (NAT-PMP) on.'))
+    for app, name in MANAGERS.items():
+        given = read(clients.get(app))
+        if isinstance(given, list) and not any(isinstance(c, dict) and c.get('enable') for c in given):
+            rows.append(lack(f'client-{app}', 'repair', name, 'No download client',
+                             f'{name} has no download client, so it can’t download what it finds. Repair puts '
+                             'qBittorrent back.'))
+    return rows
+
+
+def sync_sites():
+    """Sync Again: Prowlarr sends its sites to Radarr and Sonarr now, as it does by itself every few hours, then says
+    what's still missing. Radarr tests each one it's sent, so this can take a while."""
+    request = urllib.request.Request(f"{SETTINGS['prowlarr']['url']}/api/v1/command",
+                                     json.dumps({'name': 'ApplicationIndexerSync'}).encode(), method='POST',
+                                     headers={'X-Api-Key': SETTINGS['prowlarr']['key'], 'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            command = json.load(response)
+        for _ in range(60):
+            time.sleep(1)
+            if prowlarr(f"command/{command['id']}").get('status') in ('completed', 'failed', 'aborted', 'cancelled'):
+                break
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refused('Prowlarr isn’t answering. Nothing was changed.') from None
+    return services()
+
+
+# Check a Site: why Prowlarr can't add or reach a search site, from this server's own network. Prowlarr's own test says
+# only "Unable to connect to indexer, check your DNS settings and ensure IPv6 is working or disabled", or an SSL error,
+# whatever the cause. On a new server the cause was the network: its router or provider drops a connection that names
+# the site (the name rides in the open in TLS's first message), while the same address answers under another name.
+
+A_HOST = re.compile(r'(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}')
+
+
+def site_address(address, indexer):
+    """The host, port and scheme to check: an address as typed, or the one Prowlarr has for a site of its own, by
+    name. None for anything that isn't a site on the internet by its name."""
+    if indexer:
+        try:
+            found = next((i for i in prowlarr('indexer') if i.get('name') == indexer), None)
+        except Exception:
+            raise Refused('Prowlarr isn’t answering.') from None
+        if not found:
+            raise Refused(f'Prowlarr has no site named {safe(indexer)[:80]}.')
+        fields = {f.get('name'): f.get('value') for f in found.get('fields') or []}
+        address = str(fields.get('baseUrl') or next(iter(found.get('indexerUrls') or []), '') or '')
+    address = address.strip()
+    parts = urllib.parse.urlsplit(address if '://' in address else f'https://{address}')
+    try:
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ('http', 'https') or not host or not A_HOST.fullmatch(host):
+        return None
+    return host.lower().rstrip('.'), port or (443 if parts.scheme == 'https' else 80), parts.scheme
+
+
+def looked_up(host):
+    """The addresses this server's own DNS gives, [] for none."""
+    try:
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        return []
+    return list(dict.fromkeys(item[4][0] for item in found))
+
+
+def looked_up_publicly(host):
+    """The addresses public DNS gives, asked over HTTPS, which a network's own DNS can't change: None when it can't be
+    asked."""
+    request = urllib.request.Request(f'https://cloudflare-dns.com/dns-query?name={urllib.parse.quote(host)}&type=A',
+                                     headers={'Accept': 'application/dns-json'})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            answer = json.load(response)
+    except (OSError, ValueError):
+        return None
+    return [a.get('data') for a in answer.get('Answer') or [] if a.get('type') == 1]
+
+
+def on_the_internet(address):
+    try:
+        return ipaddress.ip_address(address).is_global
+    except ValueError:
+        return False
+
+
+def handshake(address, port, name, checked=True):
+    """TLS to one address naming `name`: 'ok', 'certificate' (it answered, with a certificate that isn't the site's),
+    'dropped' (cut off or never answered after the name was sent), 'refused' or 'timeout' (nothing answered at all)."""
+    context = ssl.create_default_context()
+    if not checked:
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    try:
+        plain = socket.create_connection((address, port), timeout=5)
+    except ConnectionRefusedError:
+        return 'refused'
+    except OSError:
+        return 'timeout'
+    try:
+        with context.wrap_socket(plain, server_hostname=name):
+            return 'ok'
+    except ssl.SSLCertVerificationError:
+        return 'certificate'
+    except (ssl.SSLError, OSError):
+        return 'dropped'
+    finally:
+        plain.close()
+
+
+def reaches(address, port):
+    """A plain connection to one address, for a site without TLS: 'ok', 'refused' or 'timeout'."""
+    try:
+        socket.create_connection((address, port), timeout=5).close()
+    except ConnectionRefusedError:
+        return 'refused'
+    except OSError:
+        return 'timeout'
+    return 'ok'
+
+
+def first_page(address, port, host, scheme):
+    """The status, headers and the start of the page the site sends to a program, as Prowlarr's request is: connected
+    to the address found, and named, and checked, by the host."""
+    plain = socket.create_connection((address, port), timeout=8)
+    try:
+        sock = ssl.create_default_context().wrap_socket(plain, server_hostname=host) if scheme == 'https' else plain
+        named = host if port == (443 if scheme == 'https' else 80) else f'{host}:{port}'
+        sock.sendall(f'GET / HTTP/1.1\r\nHost: {named}\r\nUser-Agent: {SAFARI}\r\nAccept: text/html\r\n'
+                     'Connection: close\r\n\r\n'.encode())
+        response = http.client.HTTPResponse(sock)
+        response.begin()
+        return (response.status, {k.lower(): v for k, v in response.getheaders()},
+                response.read(65536).decode('utf-8', 'replace'))
+    finally:
+        plain.close()
+
+
+def cloudflare_check(status, headers, page):
+    return headers.get('cf-mitigated') == 'challenge' or (
+        status in (403, 429, 503) and 'cloudflare' in headers.get('server', '').lower()
+        and any(sign in page for sign in ('Just a moment', 'challenge-platform', 'cf-chl', 'Attention Required')))
+
+
+def check_site(address, indexer):
+    """What happens when this server reaches for a site, step by step, and what it means. Never connects to an
+    address that isn't on the internet: a network that blocks a site by name often answers with one of those."""
+    target = site_address(address, indexer)
+    if not target:
+        raise Refused('That isn’t a site’s address. Type one like example.org.')
+    host, port, scheme = target
+    steps = []
+
+    def step(name, ok, words):
+        steps.append({'name': name, 'ok': ok, 'words': words})
+
+    def said(verdict, words):
+        return {'host': host, 'verdict': verdict, 'words': words, 'steps': steps}
+    own, public = looked_up(host), looked_up_publicly(host)
+    reachable = [a for a in own if on_the_internet(a)]
+    if not reachable:
+        sinkhole = ', '.join(own[:2])
+        step('Name lookup', False, f'This network’s DNS gives {sinkhole} for it, an address that isn’t on the internet.'
+             if own else 'This network’s DNS finds no address for it.')
+        if public:
+            step('Public DNS', True, f'Public DNS finds it at {public[0]}.')
+            return said('dns', f'This network hides {host}: its DNS gives no address on the internet for it, while '
+                               'public DNS does. The router or internet provider blocks the site by name. Choose '
+                               'another site, or change this server’s DNS to a public one, such as 1.1.1.1.')
+        if public is None:     # Not "no such name": a network that hides sites often stops public DNS too.
+            step('Public DNS', False, 'Public DNS couldn’t be asked from this network.')
+            return said('dns', f'This network’s DNS gives no address on the internet for {host}, and public DNS '
+                               'couldn’t be asked from here to compare. The router or internet provider may block '
+                               'the site by name, or the name may be wrong. Check the address, choose another site, '
+                               'or change this server’s DNS to a public one, such as 1.1.1.1.')
+        return said('missing', f'{host} isn’t found anywhere: the name doesn’t exist, or the site has gone. Check the '
+                               'address, or choose another site.')
+    step('Name lookup', True, f'Found at {reachable[0]}.')
+    first = reachable[0]
+    shake = handshake(first, port, host) if scheme == 'https' else reaches(first, port)
+    if shake in ('refused', 'timeout'):
+        step('Connection', False, 'Nothing answers at that address.' if shake == 'timeout'
+             else 'The address turns the connection away.')
+        return said('down', f'{host} doesn’t answer from this network. The site may be down, or the network blocks '
+                            'its address. Try again later, or choose another site.')
+    if scheme == 'https':
+        if shake == 'dropped':
+            step('Secure connection', False, 'Cut off as soon as the connection named the site.')
+            other = handshake(first, port, 'example.com', checked=False)
+            if other in ('ok', 'certificate'):
+                step('Same address, another name', True, 'Answers when the connection names another site.')
+                return said('name', f'This network blocks {host} by name: the connection is cut off as soon as it '
+                                    'names the site, while the same address answers under another name. That’s the '
+                                    'router or internet provider, not Prowlarr, whatever Prowlarr’s error says. Choose '
+                                    'another site.')
+            step('Same address, another name', False, 'Cut off under another name too.')
+            return said('down', f'{host} cuts every secure connection off. The site may be down, or the network blocks '
+                                'its address. Try again later, or choose another site.')
+        if shake == 'certificate':
+            step('Secure connection', False, 'Answered with a certificate that isn’t the site’s.')
+            return said('certificate', f'Something answers for {host} with a certificate that isn’t the site’s: a '
+                                       'network that blocks it often puts a page of its own there. Prowlarr refuses '
+                                       'it, rightly. Choose another site.')
+        step('Secure connection', True, 'The site’s own certificate.')
+    try:
+        status, headers, page = first_page(first, port, host, scheme)
+    except (OSError, http.client.HTTPException, ssl.SSLError):
+        step('First page', False, 'The site stopped answering before it sent a page.')
+        return said('down', f'{host} connects, then stops answering. The site may be overloaded. Try again later.')
+    if cloudflare_check(status, headers, page):
+        step('First page', False, 'Cloudflare asks for a browser check first.')
+        bypass = ' Prowlarr can search it only through a Cloudflare bypass' + (
+            ', such as this server’s Byparr, set as a proxy in Prowlarr for this site.' if 'byparr' in SERVICES
+            else ', which this server doesn’t have. Choose another site.')
+        return said('cloudflare', f'{host} answers, but Cloudflare stops programs with a browser check.{bypass}')
+    step('First page', status < 500, f'Answered: HTTP {status}.')
+    if status >= 500:
+        return said('down', f'{host} answers with an error of its own (HTTP {status}). Try again later.')
+    return said('ok', f'This server reaches {host}. If Prowlarr still can’t, its own log says why.')
+
+
 def services():
     """One failed read leaves only its own part unknown."""
     # Jellyfin is a Mac app, checked on its own, unless it's one of the Docker install's containers, as on Linux.
     app = 'jellyfin' not in SERVICES
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         jobs = [pool.submit(f, *a) for f, a in ((states, (list(SERVICES),)), (jellyfin_service if app else lambda: None, ()),
-                                                (selector if SELECTOR else lambda: None, ()), (indexers, ()))]
+                                                (selector if SELECTOR else lambda: None, ()), (indexers, ()), (missing, ()))]
 
         def result(job, fallback):
             try:
@@ -1502,7 +1824,7 @@ def services():
         rows = [container_row(name, found, restarting) for name in SERVICES]
         rows += ([result(jobs[1], service('jellyfin'))] if app else []) + ([result(jobs[2], service('selector'))] if SELECTOR else [])
         return {'docker': found is not None, 'stackOff': stack_off(), 'services': rows,
-                'indexers': result(jobs[3], None)}
+                'indexers': result(jobs[3], None), 'missing': result(jobs[4], None)}
 
 
 def restart(service):
@@ -1722,9 +2044,10 @@ def last_library():
         kept = json.loads(LAST_LIBRARY.read_text())
         if kept['release'] != RELEASE:
             raise ValueError
-        return {'movies': titles('movies', 'tmdbId'), 'shows': titles('shows', 'tvdbId')}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {'movies': None, 'shows': None}
+        return {'movies': titles('movies', 'tmdbId'), 'shows': titles('shows', 'tvdbId'),
+                'videos': titles('videos', 'id') if kept.get('videos') is not None else None}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {'movies': None, 'shows': None, 'videos': None}
 
 
 def keep_library(found, last):
@@ -1783,9 +2106,10 @@ def library():
             for show in found:
                 show['backdrop'] = backdrops.get(show['tmdbId']) or show['backdrop']
         return found
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         # Jellyfin briefly: one that hangs mustn't hold up the library.
-        jobs = {'radarr': pool.submit(movies), 'sonarr': pool.submit(shows), 'jellyfin': pool.submit(jellyfin_movies, 4)}
+        jobs = {'radarr': pool.submit(movies), 'sonarr': pool.submit(shows), 'jellyfin': pool.submit(jellyfin_movies, 4),
+                'videos': pool.submit(jellyfin_videos, 4)}
         found, errors = {}, []
         for service, job in jobs.items():
             try:
@@ -1793,11 +2117,15 @@ def library():
             except Exception:
                 found[service] = None
                 errors.append(service)
+    errors = list(dict.fromkeys('jellyfin' if e == 'videos' else e for e in errors))
     last = last_library()
     before = {m.get('tmdbId'): m for m in last['movies'] or []}
     if found['radarr'] is None and last['movies'] is not None:
         found['radarr'] = [dict(m) for m in last['movies']]
     reply = {'movies': found['radarr'], 'shows': last['shows'] if found['sonarr'] is None else found['sonarr']}
+    # Radarr's own, as last read when it didn't answer: never a movie of its as a video.
+    reply['videos'] = last['videos'] if found['videos'] is None or 'radarr' in errors else \
+        home_videos(found['videos'], found['radarr'], {name for _, name in files.get('movies', {}).values()})
     left, waiting = times(LEFT_WATCHING), False
     for movie in reply['movies'] or []:
         new = 0 <= time.time() - (movie['added'] or 0) < JUST_ADDED
@@ -2591,12 +2919,80 @@ def link(speed):
     return {}
 
 
-def stream_words(wide, high, range_type, rate=None):
-    """What streams, for the Quality menu's Automatic: "4K HDR · 12 Mbps", "4K Dolby Vision · Original", "8 Mbps"."""
+def stream_words(wide, high, range_type, rate=None, whole=True):
+    """What streams, for the Quality menu's Automatic: "4K HDR · 12 Mbps", "4K Dolby Vision · Original", "8 Mbps". The
+    original's picture with its sound converted (TrueHD or DTS, say, or 7.1 mixed down to 5.1) is "Original picture"."""
     kind = RANGE_NAMES.get(range_type or 'SDR', '')
     picture = ' '.join(filter(None, (picture_size(wide, high) if wide and high else '',
                                      'HDR' if kind in ('HDR10', 'HDR10+') else kind)))
-    return ' · '.join(filter(None, (picture, 'Original' if rate is None else f'{max(round(rate / 1e6), 1)} Mbps')))
+    return ' · '.join(filter(None, (picture, ('Original' if whole else 'Original picture') if rate is None
+                                    else f'{max(round(rate / 1e6), 1)} Mbps')))
+
+
+# What a stream's TranscodingUrl says Jellyfin was asked, by its own names: TranscodeReasons, VideoBitrate, AudioBitrate.
+def asked_of(source):
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(source.get('TranscodingUrl') or '').query)
+    return {'reasons': [r for r in (query.get('TranscodeReasons') or [''])[0].split(',') if r],
+            **{k: int(query[k][0]) if (query.get(k) or [''])[0].isdigit() else 0 for k in ('VideoBitrate', 'AudioBitrate')}}
+
+
+def stream_copies(picture, reasons=()):
+    """Whether Jellyfin's stream (VIDEO_PROFILE) sends the file's own picture: its codec is on the profile's list, it
+    meets that codec's conditions there, as Jellyfin checks them only once the copy starts, and none of Jellyfin's
+    reasons for the stream is about the picture. Anything else it converts to H.264 (SDR), as a VP9 or AV1 file always."""
+    codec = picture.get('Codec')
+    rules = next((p['Conditions'] for p in VIDEO_PROFILE['CodecProfiles'] if p['Codec'] == codec), None)
+    if rules is None or codec not in VIDEO_PROFILE['TranscodingProfiles'][0]['VideoCodec'].split(','):
+        return False
+    # A condition that isn't IsRequired holds where Jellyfin doesn't know the value, as for a profile it didn't read.
+    has = {'VideoProfile': (picture.get('Profile') or '').lower(), 'VideoRangeType': (picture.get('VideoRangeType') or 'SDR').lower()}
+    return (all(has[rule['Property']] in rule['Value'].lower().split('|') or not has[rule['Property']] and not rule['IsRequired']
+                for rule in rules)
+            and not any(r.startswith(PICTURE_REASONS) for r in reasons))
+
+
+def stream_keeps_sound(sound, reasons=()):
+    """Whether Jellyfin's stream sends this sound as it is: a codec on the profile's list, in no more channels than it
+    allows (more are mixed down to 5.1), and no reason of Jellyfin's about the sound."""
+    profile = VIDEO_PROFILE['TranscodingProfiles'][0]
+    return (sound.get('Codec') in profile['AudioCodec'].split(',') and (sound.get('Channels') or 0) <= int(profile['MaxAudioChannels'])
+            and not any(r.startswith('Audio') for r in reasons))
+
+
+def converted_rate(own, sound=None, cap=0):
+    """About how many bits a second Jellyfin's stream carries when it converts this file's picture to H.264, under `cap`
+    (0 for none), by Jellyfin's own sum (EncodingHelper.GetVideoBitrateParamValue and ScaleBitrate, 10.11): the picture's
+    bitrate, raised for a low one, for one of more than 8 bits, and by how many more bits H.264 needs than HEVC or VP9
+    (1/0.6) or AV1 (1/0.5) for the same picture, then held to what was asked; and the sound's. A 4K VP9 picture at 11.2
+    Mbps comes to 18.7 (seen on a new server, Dec 28): more than the file, which the apps took for what streamed."""
+    picture = next(iter(streams(own, 'Video')), {})
+    total = own.get('Bitrate') or 0
+    rate = picture.get('BitRate') or total
+    sound_rate = ((sound.get('BitRate') or 640_000) if stream_keeps_sound(sound) else 640_000) if sound else 0
+    asked = max((cap or VIDEO_PROFILE['MaxStreamingBitrate']) - sound_rate, 64_000)
+    if not rate:
+        return 0
+    video = min(rate * (2.5 if rate <= 2_000_000 else 2 if rate <= 3_000_000 else 1), asked)
+    if (picture.get('BitDepth') or 8) > 8:
+        video *= 1.5 if rate <= 4_000_000 else 1.2 if rate <= 8_000_000 else 1.1 if rate <= 12_000_000 else 1.05
+    scale = 1 / {'hevc': 0.6, 'h265': 0.6, 'vp9': 0.6, 'av1': 0.5}.get(picture.get('Codec'), 1)
+    scale = (max(scale, 4) if video <= 500_000 else max(scale, 3) if video <= 1_000_000 else max(scale, 2.5) if video <= 2_000_000
+             else max(scale, 2) if video <= 3_000_000 else 1 if video >= 30_000_000 else scale)
+    return int(min(video * scale, asked) + sound_rate)
+
+
+def full_rate(own, sound=None, reasons=()):
+    """What a stream of this file carries with no cap, for Automatic: the file's own bitrate where Jellyfin sends its
+    picture as it is, else its conversion's. `reasons` are Jellyfin's for a stream with no cap, where it was asked for one."""
+    picture = next(iter(streams(own, 'Video')), {})
+    copied = stream_copies(picture, reasons)
+    return (own.get('Bitrate') or 0) if copied else converted_rate(own, sound) or own.get('Bitrate') or 0
+
+
+def listed_rate(master):
+    """The bits a second Jellyfin's list of streams gives its first stream (BANDWIDTH): its own sum of what it sends."""
+    found = re.search(r'^#EXT-X-STREAM-INF:(?:.*,)?BANDWIDTH=(\d+)', master or '', re.M)
+    return int(found[1]) if found else 0
 
 
 def jellyfin_key():
@@ -2645,6 +3041,47 @@ def jellyfin_movies(timeout=20):
     found = {int(tmdb): i for i in items if (tmdb := str((i.get('ProviderIds') or {}).get('Tmdb') or '')).isdigit()}
     keep_movie_ids(found)
     return found
+
+
+def jellyfin_videos(timeout=20):
+    """Every movie and video Jellyfin has, with the owner's resume point and watched mark, for `videos`."""
+    key = jellyfin_key()
+    user = jellyfin_user(key, timeout)
+    # Each movie by itself: a collection of them otherwise comes in their place.
+    return jellyfin(f'/Items?userId={user}&Recursive=true&IncludeItemTypes=Movie,Video&CollapseBoxSetItems=false'
+                    '&Fields=ProviderIds,Path,DateCreated&EnableImageTypes=Primary&ImageTypeLimit=1', token=key,
+                    timeout=timeout)['Items']
+
+
+def home_videos(items, movies, names):
+    """What Jellyfin plays that Radarr doesn't know: a video of the person's own put in a library's folder, which has
+    no match on TMDB, or one Radarr never added. A movie Radarr has, by its TMDB number or its file's name, isn't one.
+    Each by Jellyfin's ID, with Jellyfin's own picture where it made one from the video."""
+    known = {str(m.get('tmdbId')) for m in movies or []}
+    rows = []
+    for item in items:
+        tmdb = str((item.get('ProviderIds') or {}).get('Tmdb') or '')
+        if not AN_ID.fullmatch(item.get('Id') or '') or (tmdb and tmdb in known) or file_name(item.get('Path')) in names:
+            continue
+        rows.append({'id': item['Id'], 'title': safe(item.get('Name') or 'Video')[:200],
+                     'year': item.get('ProductionYear') or 0, 'runtime': round((item.get('RunTimeTicks') or 0) / TICKS),
+                     'added': epoch(item.get('DateCreated')), 'viewing': viewing(item),
+                     'picture': f"video:{item['Id']}" if (item.get('ImageTags') or {}).get('Primary') else None})
+    return sorted(rows, key=lambda row: -(row['added'] or 0))
+
+
+def video_picture(id):
+    """A home video's picture, which Jellyfin made from the video itself: through here, as the apps load pictures
+    only from TMDB and the like."""
+    try:
+        with urllib.request.urlopen(jellyfin_request(f'/Items/{id}/Images/Primary?maxWidth=1280&quality=85',
+                                                     token=jellyfin_key()), timeout=20) as response:
+            image = response.read(10_000_001)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return {'image': None}
+        raise
+    return {'image': base64.b64encode(image).decode() if len(image) <= 10_000_000 else None}
 
 
 def keep_movie_ids(found):
@@ -2996,6 +3433,9 @@ def original_language(item, user, token, device):
     return found
 
 
+PLAYED_AS = {'movie': ('Movie',), 'episode': ('Episode',), 'video': ('Movie', 'Video')}     # Jellyfin's types.
+
+
 def video(what, id, device):
     """A movie (by TMDB number) or an episode in Jellyfin, with its own file's details and this Mac's sign-in. A movie
     is found by the ID Jellyfin last had for it, which is checked, and else among all of Jellyfin's movies (40 to 65 ms
@@ -3023,7 +3463,7 @@ def video(what, id, device):
     item = read(id)
     if known and (item.get('Type') != 'Movie' or str((item.get('ProviderIds') or {}).get('Tmdb') or '') != str(tmdb)):
         item = read(listed(tmdb))     # Gone, or replaced by another file under a new ID.
-    if item.get('Type') != ('Movie' if what == 'movie' else 'Episode'):
+    if item.get('Type') not in PLAYED_AS[what]:
         raise Refused('That is no longer in Jellyfin.')
     own = next((s for s in item.get('MediaSources') or [] if s.get('Id') == item['Id']), {})
     return user, device, token, item, own
@@ -3053,7 +3493,7 @@ def stream_video(what, id, device, from_start, max_bitrate, burn, audio, times):
     if max_bitrate < 0:
         locating.join(6)
         network = located.get('network', 'relayed')
-        max_bitrate = automatic_cap(network, own.get('Bitrate') or 0)
+        max_bitrate = automatic_cap(network, full_rate(own, sound_of(own, audio if audio >= 0 else None)))
         times.steps.update(network='home' if network == 'home' else 'relayed' if network == 'relayed' else 'away',
                            startCap=max_bitrate)
         times.lap('located')
@@ -3131,21 +3571,31 @@ def stream_video(what, id, device, from_start, max_bitrate, burn, audio, times):
     times.lap('details')
     warming.join(WARM_WAIT)
     times.lap('warm')
-    streamed = plan['total'] if plan else min(source.get('Bitrate') or bitrate, bitrate)
-    picture = next(iter(streams(own, 'Video')), {})
+    # What streams, in bits a second and in words. "Original" only for the file's own picture, sent as it is: a picture
+    # Jellyfin converts (a VP9 or AV1 file, say, or subtitles burned in) streams as H.264 at Jellyfin's own bitrate,
+    # which can be more than the file's.
+    picture, sound, reasons = next(iter(streams(own, 'Video')), {}), sound_of(own, audio if audio >= 0 else None), asked_of(source)['reasons']
+    capped = bool(max_bitrate and max_bitrate < (own.get('Bitrate') or 0))
     if plan:
+        streamed = plan['total']
         words = stream_words(plan['wide'], plan['high'], {'SDR': 'SDR', 'HLG': 'HLG'}.get(plan['kind'], 'HDR10'), plan['total'])
-    elif burn < 0 and not (max_bitrate and max_bitrate < (own.get('Bitrate') or 0)):
-        words = stream_words(picture.get('Width'), picture.get('Height'), picture.get('VideoRangeType'))
+    elif burn < 0 and not capped and stream_copies(picture, reasons):
+        streamed = min(source.get('Bitrate') or bitrate, bitrate)
+        words = stream_words(picture.get('Width'), picture.get('Height'), picture.get('VideoRangeType'),
+                             whole=not sound or stream_keeps_sound(sound, reasons))
     else:
-        words = stream_words(0, 0, None, streamed)     # Jellyfin's H.264, its size its own.
+        streamed = listed_rate(master) or converted_rate(own, sound, 0 if bitrate >= VIDEO_PROFILE['MaxStreamingBitrate'] else bitrate)
+        # Converted at the file's own size, but under a cap Jellyfin may make it smaller.
+        words = (stream_words(0, 0, None, streamed) if capped else
+                 stream_words(picture.get('Width'), picture.get('Height'), 'SDR', streamed))
     return {**shown, 'session': info['PlaySessionId'],
             'url': url, 'mime': None,
             # A phone's: the list of streams, with this device's sign-in in it as `url` has.
             **({'master': listed} if from_phone() else {}),
-            # What streams, and what the file has: a Mac that measured a slow link once can see the original fits now.
+            # What streams, and what a stream with no cap carries (full_rate): a Mac that measured a slow link once can see
+            # the original fits now.
             'bitrate': streamed,
-            'sourceBitrate': source.get('Bitrate') or 0,
+            'sourceBitrate': full_rate(own, sound, () if capped or burn >= 0 else reasons),
             # The cap it streams under (0 for none): Automatic's start (-1) is the server's to pick. What streams, in words.
             'cap': max_bitrate, 'stream': words,
             **({'network': 'home' if located['network'] == 'home' else 'away'} if 'network' in located else {}),
@@ -3579,8 +4029,9 @@ def download_book(id, device):
 
 
 def matching(what, id):
-    """A movie by its TMDB number, an episode by Jellyfin's ID, a book by Audiobookshelf's."""
+    """A movie by its TMDB number, an episode or a home video by Jellyfin's ID, a book by Audiobookshelf's."""
     if not {'movie': type(id) is int, 'episode': isinstance(id, str) and AN_ID.fullmatch(id),
+            'video': isinstance(id, str) and AN_ID.fullmatch(id),
             'book': isinstance(id, str) and AN_ITEM.fullmatch(id)}[what]:
         raise Refused('The request has a value that is not allowed. Nothing was changed.')
 
@@ -3779,7 +4230,7 @@ def place(what, id, device, position, at):
         if error.code in (400, 404):
             raise Refused('That is no longer in Jellyfin.') from None
         raise
-    if item.get('Type') != ('Movie' if what == 'movie' else 'Episode'):
+    if item.get('Type') not in PLAYED_AS[what]:
         raise Refused('That is no longer in Jellyfin.')
     last = max(epoch((item.get('UserData') or {}).get('LastPlayedDate')) or 0, times(MARKED).get(id, 0))
     if position is not None and last < at:
@@ -4803,7 +5254,11 @@ def requests():
         raise Refused('Seerr is not answering.') from None
     jobs = [j for j in selector_jobs() if j.get('state') not in ('done', 'removed', 'cancelled', 'downloading', 'paused')
             and not j.get('better')]     # A better copy of a lesser one in the library isn't anyone's request.
-    return {'requests': listed, 'looking': looking_for(jobs)}
+    looking = looking_for(jobs)
+    # A server with a selector has it find every copy: its Radarr and Sonarr have no search sites of their own.
+    with contextlib.suppress(Exception):     # Without what became of the rest, the list is as before.
+        looking += [] if SELECTOR else what_happened(listed, looking)
+    return {'requests': listed, 'looking': looking}
 
 
 def looking_for(jobs):
@@ -4849,6 +5304,210 @@ def job_titles(jobs):
             shows = {show['id']: show for show in arr('sonarr', 'series')}
             episodes = {f"tv:{e['id']}": e for e in arr('sonarr', 'episode?' + '&'.join('episodeIds=' + w for w in wanted))}
     return movies, shows, episodes
+
+
+# What became of a request no selector is finding a copy for, as on a new server, which has none. Radarr and Sonarr
+# search once, as they're given a title, and after that take only a copy a site's feed lists as new: a request they
+# found nothing for, couldn't look for or couldn't download waited as "Looking or downloading" without a word more
+# (seen on a new server, Dec 28). Each gets a row in `looking` as the selector's do, with no state, saying what
+# happened, under which the apps offer Choose a Copy.
+
+SEARCHING_FOR = 120     # Seconds after Radarr or Sonarr is given a title that its first search may still be going.
+
+
+def ago(stamp, now=None):
+    """'just now', '5 minutes ago', '3 hours ago', 'yesterday', '4 days ago'."""
+    seconds = max((now or time.time()) - stamp, 0)
+    if seconds < 90:
+        return 'just now'
+    if seconds < 3600:
+        return f'{round(seconds / 60)} minutes ago'
+    if seconds < DAY:
+        return 'an hour ago' if seconds < 5400 else f'{round(seconds / 3600)} hours ago'
+    return 'yesterday' if seconds < 2 * DAY else f'{round(seconds / DAY)} days ago'
+
+
+def for_how_long(seconds):
+    """'25 minutes', 'an hour', '3 hours'."""
+    minutes = max(round(seconds / 60), 1)
+    if minutes < 60:
+        return f"{minutes} minute{'s' * (minutes != 1)}"
+    return 'an hour' if minutes < 90 else f'{round(minutes / 60)} hours'
+
+
+def a_day(stamp):
+    """'Mar 4, 2027'. Radarr's and Sonarr's release and air dates are days, at midnight UTC."""
+    day = datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc)
+    return f'{day:%b} {day.day}, {day.year}'
+
+
+class Manager:
+    """What Radarr or Sonarr can do for any title, read once for a reply and only when a title asks: whether it has a
+    download client, which search sites it has and when the first of those failing is back, and what its queue holds."""
+    def __init__(self, app):
+        self.app, self.name, self.read = app, MANAGERS[app], None
+
+    def facts(self):
+        if self.read is None:
+            now = time.time()
+            sites = [i for i in arr(self.app, 'indexer') if i.get('enableAutomaticSearch') or i.get('enableRss')]
+            off = {s.get('indexerId'): epoch(s.get('disabledTill')) or 0 for s in arr(self.app, 'indexerstatus')}
+            backs = [off.get(i.get('id'), 0) for i in sites]
+            records = arr(self.app, 'queue?page=1&pageSize=500').get('records') or []
+            self.read = {'downloads': any(c.get('enable') for c in arr(self.app, 'downloadclient')), 'sites': len(sites),
+                         'back': min(backs) if backs and all(b > now for b in backs) else 0,
+                         'queued': {r.get('movieId' if self.app == 'radarr' else 'episodeId') for r in records}}
+        return self.read
+
+    def cannot(self):
+        """Why it can't look for or download anything now, or ''."""
+        facts = self.facts()
+        if not facts['downloads']:
+            return ('Nothing can download yet: this server needs a VPN first. Server Details says what’s missing.'
+                    if not VPN else f'{self.name} has no download client. Server Details says what’s missing.')
+        if not facts['sites']:
+            return f'{self.name} has no search sites to look on. Add one in Prowlarr: Server Details says what’s missing.'
+        if facts['back']:
+            return (f'Every search site is off after failures for another {for_how_long(facts["back"] - time.time())}, so '
+                    f'{self.name} can’t look.')
+        return ''
+
+    def history(self, path, ids=None):
+        """The newest of what happened to a title's downloads: a grab, a failed download or one it ignored."""
+        events = [e for e in arr(self.app, path) if isinstance(e, dict)
+                  and e.get('eventType') in ('grabbed', 'downloadFailed', 'downloadIgnored')
+                  and (ids is None or e.get('episodeId') in ids)]
+        return max(events, key=lambda e: epoch(e.get('date')) or 0, default=None)
+
+    def happened(self, event, searched, added, monitored):
+        """The sentence for a title with nothing in the library or the queue."""
+        now = time.time()
+        if event and event['eventType'] == 'downloadFailed':
+            said = safe((event.get('data') or {}).get('message') or '')[:140].rstrip('. ')
+            return (f"The download failed{f' ({said})' if said else ''} {ago(epoch(event.get('date')) or now)}. "
+                    f'{self.name} takes another copy when it finds one.')
+        if event and event['eventType'] == 'grabbed' and (epoch(event.get('date')) or 0) >= (searched or 0) - 60:
+            return f"{self.name} took a copy {ago(epoch(event.get('date')) or now)}, but it isn’t downloading. It may have been removed."
+        if not monitored:
+            return f'{self.name} isn’t looking for it: it’s not monitored there.'
+        if searched:
+            return f'{self.name} searched {ago(searched)} and found no copy it would take. It takes one if a site lists a new copy.'
+        if now - (added or 0) < SEARCHING_FOR:
+            return f'{self.name} is searching for it.'
+        return f'{self.name} hasn’t searched for it.'
+
+
+BRIEFS = (('download failed', 'Download failed'), ('isn’t downloading', 'Not downloading'), ('not monitored', 'Not monitored'),
+          ('found no copy', 'No copy found yet'), ('is searching', 'Searching'), ('hasn’t searched', 'Not searched yet'),
+          ('hasn’t been given', 'Not added yet'), ('Not out', 'Not out yet'), ('starts', 'Not aired yet'),
+          ('hasn’t aired', 'Not aired yet'), ('needs a VPN', 'Downloads are off'), ('no download client', 'No download client'),
+          ('no search sites', 'No search sites'), ('off after failures', 'Search sites are off'))
+
+
+def in_brief(reason):
+    """A request row's few words for what its sentence says, for a line too short for the sentence."""
+    return next((words for sign, words in BRIEFS if sign in reason), 'Not downloading yet')
+
+
+def what_happened(listed, looking):
+    """A `looking` row for each request not in the library, not downloading and not among the selector's (`looking`):
+    what became of it, in a sentence. Nothing for a title Radarr or Sonarr didn't answer for."""
+    told = {('movie' if j['id'].startswith('movie:') else 'tv', j.get('tmdbId'), j.get('tvdbId')) for j in looking}
+    told_tmdb = {(kind, tmdb) for kind, tmdb, _ in told if tmdb}
+    told_tvdb = {tvdb for kind, _, tvdb in told if kind == 'tv' and tvdb}
+    waiting = [r for r in listed if not r['done'] and r['status'] in ('Looking or downloading', 'Requested', 'Partly in your library')
+               and (r['type'] == 'movie' and r['tmdbId'] and ('movie', r['tmdbId']) not in told_tmdb
+                    or r['type'] == 'tv' and r['tvdbId'] and r['tvdbId'] not in told_tvdb and ('tv', r['tmdbId']) not in told_tmdb)]
+    seen = set()
+    if not waiting:
+        return []
+
+    def row(key, title, reason, picture, tmdb, tvdb, season=None, episodes=()):
+        return {'id': key, 'title': safe(title)[:200], 'reason': reason, 'brief': in_brief(reason), 'why': '', 'picture': picture,
+                'season': season,
+                'episodes': sorted(episodes), 'state': None, 'next': 0, 'upgrade': False, 'allowed': [],
+                'tmdbId': media_id(tmdb), 'tvdbId': media_id(tvdb)}
+
+    # Radarr's and Sonarr's at once: one that hangs costs its own timeout, not both.
+    def movie_rows():
+        found = []
+        if not any(r['type'] == 'movie' for r in waiting):
+            return found
+        with contextlib.suppress(Exception):
+            radarr, movies = Manager('radarr'), {m.get('tmdbId'): m for m in arr('radarr', 'movie', timeout=15)}
+            for request in [r for r in waiting if r['type'] == 'movie']:
+                if request['tmdbId'] in seen:
+                    continue
+                seen.add(request['tmdbId'])
+                movie = movies.get(request['tmdbId'])
+                with contextlib.suppress(Exception):
+                    if not movie:
+                        found.append(row(f"request:{request['id']}", request['title'], 'Radarr hasn’t been given it yet.',
+                                         request['picture'], request['tmdbId'], None))
+                        continue
+                    if movie.get('hasFile') or movie['id'] in radarr.facts()['queued']:
+                        continue
+                    reason = radarr.cannot()
+                    if not reason and not movie.get('isAvailable'):
+                        dates = [epoch(movie.get(k)) or 0 for k in (('inCinemas',) if movie.get('minimumAvailability') == 'inCinemas'
+                                                                    else ('digitalRelease', 'physicalRelease'))]
+                        coming = min((d for d in dates if d > time.time()), default=0)
+                        reason = (f'Not out until {a_day(coming)}. Radarr takes a copy when one turns up after that.' if coming
+                                  else 'Not out yet. Radarr takes a copy when one turns up after it’s released.')
+                    if not reason:
+                        reason = radarr.happened(radarr.history(f"history/movie?movieId={movie['id']}"), epoch(movie.get('lastSearchTime')),
+                                                 epoch(movie.get('added')), movie.get('monitored'))
+                    found.append(row(f"movie:{movie['id']}", movie.get('title') or request['title'], reason, poster(movie) or request['picture'],
+                                     movie.get('tmdbId'), None))
+        return found
+
+    def show_rows():
+        found = []
+        if not any(r['type'] == 'tv' for r in waiting):
+            return found
+        with contextlib.suppress(Exception):
+            sonarr, shows = Manager('sonarr'), {s.get('tvdbId'): s for s in arr('sonarr', 'series', timeout=15)}
+            for tvdb in dict.fromkeys(r['tvdbId'] for r in waiting if r['type'] == 'tv'):
+                show, asked = shows.get(tvdb), [r for r in waiting if r['type'] == 'tv' and r['tvdbId'] == tvdb]
+                with contextlib.suppress(Exception):
+                    if not show:
+                        found.append(row(f"request:{asked[0]['id']}", asked[0]['title'], 'Sonarr hasn’t been given it yet.',
+                                         asked[0]['picture'], asked[0]['tmdbId'], tvdb))
+                        continue
+                    found += show_happened(sonarr, show, {n for r in asked for n in r['seasons']}, row)
+        return found
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        parts = [pool.submit(movie_rows), pool.submit(show_rows)]
+    return [one for part in parts for one in part.result()]
+
+
+def show_happened(sonarr, show, seasons, row):
+    """For each season asked for (every one, when none is named) with an episode that's aired and isn't in the library
+    or the queue, what became of those; and for one that hasn't aired at all, when it starts."""
+    now, rows = time.time(), []
+    episodes = [e for e in arr('sonarr', f"episode?seriesId={int(show['id'])}") if isinstance(e, dict)]
+    numbers = sorted({e.get('seasonNumber') or 0 for e in episodes} - {0}) if not seasons else sorted(seasons)
+    for number in numbers:
+        these = [e for e in episodes if e.get('seasonNumber') == number]
+        aired = [e for e in these if 0 < (epoch(e.get('airDateUtc')) or 0) <= now]
+        missing = [e for e in aired if not e.get('hasFile') and e.get('id') not in sonarr.facts()['queued']]
+        key = lambda episodes: f"tv:{episodes[0]['id']}"
+        if not aired and these:
+            coming = min((epoch(e.get('airDateUtc')) or 0 for e in these if (epoch(e.get('airDateUtc')) or 0) > now), default=0)
+            reason = (f'Season {number} starts {a_day(coming)}. Sonarr takes each episode when a copy turns up after it airs.' if coming
+                      else f'Season {number} hasn’t aired yet. Sonarr takes each episode when a copy turns up after it airs.')
+            rows.append(row(key(these), show.get('title') or 'Show', reason, poster(show), show.get('tmdbId'), show.get('tvdbId'),
+                            number, [e.get('episodeNumber') or 0 for e in these]))
+            continue
+        if not missing:
+            continue
+        reason = sonarr.cannot() or sonarr.happened(
+            sonarr.history(f"history/series?seriesId={int(show['id'])}&seasonNumber={number}", {e['id'] for e in missing}),
+            max((epoch(e.get('lastSearchTime')) or 0 for e in missing), default=0) or None, epoch(show.get('added')),
+            any(e.get('monitored') for e in missing))
+        rows.append(row(key(missing), show.get('title') or 'Show', reason, poster(show), show.get('tmdbId'), show.get('tvdbId'),
+                        number, [e.get('episodeNumber') or 0 for e in missing]))
+    return rows
 
 
 def media_id(value):
@@ -9628,16 +10287,21 @@ ACTIONS = {
     'bookRetry': (book_retry, {'id': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None}),
     'bookRemove': (book_remove, {'id': lambda v: isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) is not None}),
     'services': (services, {}),
+    'syncSites': (sync_sites, {}),
+    'checkSite': (check_site, {'address': lambda v: isinstance(v, str) and len(v) <= 300,
+                               'indexer': lambda v: isinstance(v, str) and len(v) <= 80}),
     'media': (media, {}),
     'restart': (restart, {'service': one_of('radarr', 'sonarr', 'prowlarr', 'byparr', 'seerr', 'shelfmark', 'audiobookshelf')}),
     'library': (library, {}),
     'episodes': (episodes, {'tvdb': whole(1, 2**31)}),
     'episode': (episode_about, {'id': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None}),
-    'markWatched': (mark_watched, {'what': one_of('movie', 'episode'), 'id': a_playable, 'watched': lambda v: type(v) is bool}),
+    'markWatched': (mark_watched, {'what': one_of('movie', 'episode', 'video'), 'id': a_playable,
+                                   'watched': lambda v: type(v) is bool}),
     'leaveWatching': (leave_watching, {'what': one_of('movie', 'show'), 'id': whole(1, 2**31)}),
     'movieLogo': (movie_logo, {'tmdb': whole(1, 2**31)}),
     'episodeStill': (episode_still, {'id': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None}),
-    'play': (play, {'what': one_of('movie', 'episode', 'book'), 'id': a_playable, 'device': text(200),
+    'videoPicture': (video_picture, {'id': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None}),
+    'play': (play, {'what': one_of('movie', 'episode', 'video', 'book'), 'id': a_playable, 'device': text(200),
                     'fromStart': lambda v: type(v) is bool,
                     'maxBitrate': lambda v: v in (0, -1) or whole(1_000_000, 400_000_000)(v),
                     'burn': lambda v: v == -1 or whole(0, 10_000)(v), 'audio': lambda v: v == -1 or whole(0, 10_000)(v)}),
@@ -9665,7 +10329,7 @@ ACTIONS = {
                                 'source': lambda v: isinstance(v, str) and AN_ID.fullmatch(v) is not None,
                                 'width': whole(1, 1920), 'sheet': whole(0, 10_000)}),
     'link': (link, {'speed': number(100_000, 10_000_000_000)}),
-    'played': (played, {'what': one_of('movie', 'episode', 'book'), 'id': a_playable, 'session': a_session,
+    'played': (played, {'what': one_of('movie', 'episode', 'video', 'book'), 'id': a_playable, 'session': a_session,
                         'source': lambda v: v == '' or (isinstance(v, str) and AN_ID.fullmatch(v) is not None),
                         'position': number(0, 10**6), 'listened': number(0, 10**5),
                         'paused': lambda v: type(v) is bool, 'done': lambda v: type(v) is bool, 'device': text(200)}),

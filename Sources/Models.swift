@@ -990,6 +990,9 @@ nonisolated struct RequestList: Codable {
         var next: Double?
         /// Why it took no copy, for a person, as DownloadList.Finding has it. Nil from a helper older than release 10.
         var why: String?
+        /// On a server without a selector, what became of the request in a few words ("No copy found yet"), with the
+        /// sentence in `reason`. Nil for the selector's own, and from a helper older than release 12.
+        var brief: String?
         var symbol: String { id.hasPrefix("tv:") ? "tv" : "film" }
         /// Why it isn't here yet, in Downloads' words: the selector's own where the helper doesn't say where it is.
         var words: String { state.map { Finding.words($0, next: next ?? 0, reason: reason, why: why ?? "") } ?? reason }
@@ -1296,6 +1299,10 @@ nonisolated struct ActiveRequest: Identifiable {
     /// What the selector is doing when it has a job, otherwise where the newest request stands.
     var note: String { looking.first?.words ?? requests.first?.status ?? "" }
     var status: String? { requests.first?.status }
+    /// What became of it on a server without a selector, in a few words, as Radarr or Sonarr has it.
+    var brief: String? { looking.lazy.compactMap(\.brief).first }
+    /// A row's one line: what became of it, "Looking for a copy" while the selector looks, else where the request stands.
+    var line: String { looking.isEmpty ? status ?? "" : brief ?? "Looking for a copy" }
 
     /// Every title asked for and not yet fully in the library, each once. Titles are matched by their IDs; by name only
     /// when Radarr or Sonarr could not name a selector job. A job whose state is unknown is shown only beside a request.
@@ -1318,7 +1325,8 @@ nonisolated struct ActiveRequest: Identifiable {
             }
         }
         for job in list.looking where job.upgrade != true {
-            let type = job.id.hasPrefix("tv:") ? "tv" : "movie"
+            // A show's row the helper keys by its request ("request:12", for one Sonarr wasn't given) still names its TVDB ID.
+            let type = job.id.hasPrefix("tv:") || job.tvdbId != nil ? "tv" : "movie"
             // Without Sonarr, an episode's job is named "Show S01E02".
             let title = job.tmdbId == nil ? job.title.replacing(/\ S\d+E\d+$/, with: "") : job.title
             if let i = find(type, job.tmdbId, job.tvdbId, title) {
@@ -1369,6 +1377,35 @@ nonisolated func runtime(_ minutes: Int) -> String {
     guard minutes > 0 else { return "" }
     let (hours, rest) = minutes.quotientAndRemainder(dividingBy: 60)
     return hours == 0 ? "\(rest) min" : rest == 0 ? "\(hours) hr" : "\(hours) hr \(rest) min"
+}
+
+/// The helper's `checkSite` reply: what happened when the server reached for a search site, step by step, and what it
+/// means (`verdict`: ok, dns, missing, down, name, certificate or cloudflare).
+nonisolated struct SiteCheck: Codable {
+    struct Step: Codable, Hashable, Identifiable {
+        let name, words: String
+        let ok: Bool
+        var id: String { name }
+    }
+    let host, verdict, words: String
+    let steps: [Step]
+    var isFine: Bool { verdict == "ok" }
+}
+
+/// A home video's length from its seconds: "4 min", a minute at least. Empty for none.
+nonisolated func videoLength(_ seconds: Int) -> String { seconds > 0 ? runtime(max(seconds / 60, 1)) : "" }
+
+extension Library.Video {
+    /// Where it starts: part way through, unless it was watched to its end.
+    var resume: Double? { viewing.flatMap { $0.position > 0 && !$0.played ? $0.position : nil } }
+    /// How far through, for its bar.
+    var progress: Double? { resume.flatMap { runtime > 0 ? min($0 / Double(runtime), 1) : nil } }
+    /// "12 min left" part way through, else how long it is.
+    var note: String { resume.map { timeLeft(Double(runtime) - $0) } ?? videoLength(runtime) }
+    var isWatched: Bool { viewing?.played == true }
+
+    /// Whether a search finds it, by its title.
+    func matches(_ query: String) -> Bool { query.isEmpty || title.localizedStandardContains(query) }
 }
 
 nonisolated func seasonNames(_ seasons: [Int]) -> String {

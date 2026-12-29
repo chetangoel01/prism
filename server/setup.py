@@ -1569,6 +1569,7 @@ def finish(secret, downloads, name, port=None):
     say()
     say('Still yours to do:')
     say('- Add an indexer in Prowlarr, so Radarr and Sonarr can find what you request: http://127.0.0.1:9696')
+    say('  If Prowlarr can’t reach a site, Check a Site in Prism’s Server Details says why.')
     if not downloads:
         say(f'- Get a WireGuard config with port forwarding from {"Proton VPN" if LINUX else "your VPN"}, then run setup '
             'again to turn on downloads. Proton VPN’s steps: https://protonvpn.com/support/wireguard-configurations')

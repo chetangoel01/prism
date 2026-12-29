@@ -42,6 +42,7 @@ extension Playable.Kind {
         switch self {
         case .movie: "film"
         case .episode: "tv"
+        case .video: "video"
         case .book: "headphones"
         }
     }
@@ -487,7 +488,7 @@ struct OfflineShelf {
         return switch playable.kind {
         case .movie: library?.movies?.first { String($0.tmdbId) == playable.id }?.backdrop
         case .episode: library?.shows?.first { $0.title == name }?.backdrop
-        case .book: nil
+        case .video, .book: nil
         }
     }
 

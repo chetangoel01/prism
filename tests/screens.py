@@ -29,6 +29,9 @@ APP = Path(os.environ.get('MEDIA_MANAGER_APP', ROOT / 'build/Prism.app')) / 'Con
 OUT = Path(os.environ.get('MEDIA_MANAGER_SHOTS', ROOT / 'results/screens'))
 BUNDLE = plistlib.loads((APP.parents[1] / 'Info.plist').read_bytes())['CFBundleIdentifier']
 
+# Every optional part but the media selector, as a new server has them.
+NO_SELECTOR = 'books,bookDownloads,vpn,readAlong,smallerCopies,hardcover'
+
 # name: (fixture, screen, state, appearance). "Both" takes the name in dark and name-light in light. The fixture
 # "real" asks the server itself instead of the stand-in: only for states that change nothing.
 SHOTS = {
@@ -72,6 +75,9 @@ SHOTS = {
     'movies-apart': ('apart', 'Movies', '', 'Both'),
     'movies-alone': ('alone', 'Movies', '', 'Light'),
     'movies-real': ('real', 'Movies', '', 'Both'),
+    # The person's own videos, which Radarr doesn't know, under the movies.
+    'movies-home-videos': ('busy', 'Movies', 'size:1280x1400', 'Both'),
+    'movies-home-videos-search': ('busy', 'Movies', 'search:beach', 'Light'),
     'shows': ('busy', 'TV Shows', '', 'Both'),
     'shows-empty': ('idle', 'TV Shows', '', 'Light'),
     'shows-down': ('down', 'TV Shows', '', 'Dark'),
@@ -150,6 +156,11 @@ SHOTS = {
     'server-details-restarting': ('busy', 'Home', 'window:server restarting:radarr', 'Both'),
     'server-details-down': ('down', 'Home', 'window:server', 'Both'),
     'server-details-offline': ('offline', 'Home', 'window:server', 'Both'),
+    # A new server's gaps (no selector): Radarr missing a search site, port forwarding off; then Check a Site.
+    'server-details-missing': ('trouble', 'Home', f'window:server parts:{NO_SELECTOR}', 'Both'),
+    'server-details-check': ('trouble', 'Home', 'window:server check:TV+Tracker', 'Both'),
+    'server-details-check-ok': ('busy', 'Home', 'window:server check:Movie+Tracker', 'Light'),
+    'server-details-check-type': ('busy', 'Home', 'window:server check:', 'Light'),
     'server-details-vpn-changing': ('changing', 'Home', 'window:server', 'Both'),
     # Settings' tabs: General, Playback (two shows' picks remembered, PREFERENCES), Downloads, Books (Sepia, Charter,
     # 1.25×), Discover (two services picked) and Devices.
@@ -228,6 +239,9 @@ SHOTS = {
     'requests-offline': ('offline', 'Discover', '', 'Light'),
     'requests-nothing-active': ('idle', 'Discover', '', 'Light'),
     'requests-people': ('busy', 'Discover', 'search:hanks', 'Light'),
+    # Without a selector, each request says what became of it, as Radarr and Sonarr have it.
+    'requests-without-selector': ('busy', 'Discover', f'parts:{NO_SELECTOR}', 'Light'),
+    'requests-without-selector-trouble': ('trouble', 'Discover', f'parts:{NO_SELECTOR}', 'Both'),
     'requests-person': ('busy', 'Discover', 'search:hanks click:118,171', 'Light'),
     'requests-person-back': ('busy', 'Discover', 'search:hanks click:118,171;114,26', 'Dark'),
     'requests-browse': ('busy', 'Discover', 'size:1180x1250', 'Dark'),

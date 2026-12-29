@@ -88,6 +88,8 @@ struct PadBooks: View {
                 }
                 .padding(.vertical, 16)
             }
+            // A scroll view is as wide as what it holds: with nothing in it, what says why would have no room.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .searchesBooks(isDiscover ? .discover : .library, library: $search, any: finding)
             .scrollPosition($position)
             .overlay { if !isDiscover { placeholder(isEmpty: books.isEmpty) } }

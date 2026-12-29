@@ -59,6 +59,8 @@ struct BooksScreen: View {
                 }
                 .padding(.vertical, 40)
             }
+            // A scroll view on the TV is as wide as what it holds: with nothing in it, what says why would have no room.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
                 if store.books == nil {
                     if let failure = store.booksFailure {

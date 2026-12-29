@@ -528,7 +528,9 @@ struct BooksView: View {
     private var failures: [String] {
         guard store.server == .answering else { return [] }
         let discover = showing == .discover && discovery.browse != nil ? discovery.failure : nil
-        return [searchFailure, libraryFailed ? nil : libraryFailure, tasksFailure, discover].compactMap(\.self)
+        // Asked before the server said it has no Shelfmark, the list's refusal says what the page already does.
+        let tasks = ServerParts.shared.has("bookDownloads") ? tasksFailure : nil
+        return [searchFailure, libraryFailed ? nil : libraryFailure, tasks, discover].compactMap(\.self)
             .reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 

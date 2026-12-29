@@ -1019,7 +1019,8 @@ def book_tasks(state):
     names = {'queued': 'Queued', 'downloading': 'Downloading', 'complete': 'In your library', 'error': 'Failed',
              'cancelled': 'Cancelled'}
     made = []
-    for title, kind, group, progress, picture in tasks + [('Macbeth', 'ebook', 'complete', 1, 'openlibrary:872432')]:
+    done = [] if MODE in ('new', 'first') else [('Macbeth', 'ebook', 'complete', 1, 'openlibrary:872432')]     # Nothing got yet.
+    for title, kind, group, progress, picture in tasks + done:
         id = hashlib.sha256(title.encode()).hexdigest()
         if id in state.get('booksRemoved', []):
             continue
@@ -1045,7 +1046,7 @@ def plain(words):
 def marked(cards, state):
     """As the helper's: the library book that is this one (its Hardcover match, else the same title and an author in
     common), and the formats on their way. Audiobookshelf or Shelfmark not answering leaves its marks out."""
-    library = [] if MODE in ('down', 'empty') or 'books' not in PARTS else [
+    library = [] if MODE in ('down', 'empty', 'new', 'first') or 'books' not in PARTS else [
         b for b in captured('bookLibrary')['books'] if b['id'] not in state.get('deleted', [])]
     tasks = book_tasks(state) if 'bookDownloads' in PARTS else []
     same = lambda title, authors, other, others: (plain(title.split(':')[0]) == plain(other.split(':')[0])
@@ -1068,7 +1069,8 @@ def book_browse(state):
     if MODE == 'trouble':     # Hardcover not answering: its rows are left out, the lists kept.
         return {**reply, 'lists': found['lists'], 'genres': list(found['genres'])}
     return {**reply, 'featured': marked(found['featured'], state), 'trending': marked(found['trending'], state),
-            'next': marked(found['next'], state), 'lists': found['lists'], 'genres': list(found['genres'])}
+            'next': [] if MODE in ('new', 'first') else marked(found['next'], state),     # No series begun.
+            'lists': found['lists'], 'genres': list(found['genres'])}
 
 
 CARD = ('hardcover', 'title', 'subtitle', 'authors', 'year', 'score', 'votes', 'picture', 'series', 'position', 'count')
@@ -1134,7 +1136,7 @@ SYNC_PLACES = [(0.35, 'Kindle', False, 7200), (0.4, 'SoundLeaf', False, 26 * 360
 
 def synced_books(state):
     """The library's ebooks with a place on the KOReader sync server, each with its place."""
-    library = [] if MODE in ('down', 'empty') or 'books' not in PARTS else [
+    library = [] if MODE in ('down', 'empty', 'new', 'first') or 'books' not in PARTS else [
         b for b in captured('bookLibrary')['books'] if b.get('ebook') and b['id'] not in state.get('deleted', [])]
     return list(zip(library, SYNC_PLACES))
 

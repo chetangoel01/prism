@@ -272,11 +272,11 @@ private struct DownloadingSection: View {
                 warning("qBittorrent is set to remove finished downloads. Applying a choice here changes that to stopping them.")
             }
             if !settings.cleanupIsOff {
-                warning("Radarr or Sonarr may remove finished downloads. Turn that off there before changing this.")
+                warning("Radarr and Sonarr remove a download, files and all, once it’s in your library and stopped. Applying a choice here turns that off.")
             }
-            if finishChanged || !settings.finishRuleIsSafe {
+            if finishChanged || !settings.finishRuleIsSafe || !settings.cleanupIsOff {
                 Button("Apply") { saveFinish() }
-                    .disabled(isSaving || !settings.cleanupIsOff || (sharing && !usesRatio && !usesHours))
+                    .disabled(isSaving || (sharing && !usesRatio && !usesHours))
             }
             Picker("Clear Finished", selection: Binding(get: { settings.clearFinishedDays ?? 0 }, set: choose)) {
                 ForEach(ClearFinished.choices, id: \.self) { Text(ClearFinished.name($0)).tag($0) }

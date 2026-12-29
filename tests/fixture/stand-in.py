@@ -13,7 +13,9 @@ named <state>-drop, holding actions with spaces between, fails the next call of 
 connection does, then the next call of the second, and so on;
 =trouble adds the settings warnings and a failed VPN change, a stopped and an unhealthy service, a failing
 and a switched-off indexer and a blocked selector, and only a failed and a cancelled book download, and Seerr takes no
-request; =empty has no books in the library; =down has Docker not answering, so every container's calls fail as the
+request; =empty has no books in the library; =new is a server just set up, with nothing in its library (no movies, shows,
+videos or books), nothing downloading, requested or being looked for, Radarr and Sonarr removing finished downloads, as
+they come set up, and a server Mac's own VPN, which says nothing of where it comes out; =first the same with its first request being looked for (City Lights); =down has Docker not answering, so every container's calls fail as the
 helper's do (downloads, requests and books), while Discover's rows still come from the kept copies and the library is as
 last read; =changing has a VPN change running; =adding has Jellyfin still adding the newest movie, which can't play yet;
 =odd sends the newest movie without its certification, as a server of another age could, and =apart every movie; =alone has one
@@ -185,8 +187,10 @@ def fresh():
                 download['completed'] = 0
     settings, vpn = captured('settings'), captured('vpn')
     settings.setdefault('clearFinishedDays', int(os.environ.get('MEDIA_MANAGER_FIXTURE_CLEAR') or 0))
-    if WIREGUARD:
+    if WIREGUARD or MODE in ('new', 'first'):     # A server Mac's own tunnel says nothing of where it comes out.
         vpn.update(country='', location='', countries=[])
+    if MODE in ('new', 'first'):     # Radarr and Sonarr add qBittorrent with Remove Completed on.
+        settings.update(cleanupIsOff=False)
     if MODE == 'trouble':
         settings.update(sharing=True, ratio=2, hours=48, finishRuleIsSafe=False, cleanupIsOff=False)
         vpn.update(protected=False, portMatches=False, change={
@@ -211,6 +215,8 @@ def fresh():
         services.update(docker=False, indexers=None)
         for row in services['services'][:10]:
             row.update(running=None, health=None, started=None, problem=None, canRestart=False)
+    if MODE in ('new', 'first'):
+        downloads = []
     return {'downloads': downloads, 'started': time.time(), 'removed': [], 'settings': settings, 'vpn': vpn,
             'services': services, 'restarts': {}}
 
@@ -233,8 +239,9 @@ def services(state):
 def finding(elapsed):
     """What the selector is finding a copy of, as the helper's `finding`: City Lights trying two copies, then starting
     its download after a minute; three episodes of The Simpsons waiting behind it; King Kong, with no copy found yet, as
-    only copies below 720p are shared. =trouble adds one it stopped looking for; =idle has none."""
-    if MODE in ('idle', 'offline'):
+    only copies below 720p are shared. =trouble adds one it stopped looking for; =idle and =new have none, =first only
+    City Lights."""
+    if MODE in ('idle', 'offline', 'new'):
         return []
     now = time.time()
     row = dict(kind='movie', tvdbId=None, season=None, episodes=[], episode=None, upgrade=False, copies=0, speed=0,
@@ -248,7 +255,7 @@ def finding(elapsed):
     kong = dict(row, id='movie:70', state='cooldown', title='King Kong', picture=None, tmdbId=244, next=now + 5 * 3600,
                 reason='Only copies below 720p are shared; another availability check is scheduled',
                 why='Only copies below 720p are shared')
-    rows = [tiger, simpsons, kong]
+    rows = [tiger] if MODE == 'first' else [tiger, simpsons, kong]
     if MODE == 'trouble':
         rows.insert(0, dict(row, id='tv:202', kind='tv', state='stopped', title='Perry Mason', picture=None,
                             tmdbId=None, tvdbId=None, season=1, episodes=list(range(1, 9)), episode=1,
@@ -1012,7 +1019,8 @@ def book_tasks(state):
     names = {'queued': 'Queued', 'downloading': 'Downloading', 'complete': 'In your library', 'error': 'Failed',
              'cancelled': 'Cancelled'}
     made = []
-    for title, kind, group, progress, picture in tasks + [('Macbeth', 'ebook', 'complete', 1, 'openlibrary:872432')]:
+    done = [] if MODE in ('new', 'first') else [('Macbeth', 'ebook', 'complete', 1, 'openlibrary:872432')]     # Nothing got yet.
+    for title, kind, group, progress, picture in tasks + done:
         id = hashlib.sha256(title.encode()).hexdigest()
         if id in state.get('booksRemoved', []):
             continue
@@ -1038,7 +1046,7 @@ def plain(words):
 def marked(cards, state):
     """As the helper's: the library book that is this one (its Hardcover match, else the same title and an author in
     common), and the formats on their way. Audiobookshelf or Shelfmark not answering leaves its marks out."""
-    library = [] if MODE in ('down', 'empty') or 'books' not in PARTS else [
+    library = [] if MODE in ('down', 'empty', 'new', 'first') or 'books' not in PARTS else [
         b for b in captured('bookLibrary')['books'] if b['id'] not in state.get('deleted', [])]
     tasks = book_tasks(state) if 'bookDownloads' in PARTS else []
     same = lambda title, authors, other, others: (plain(title.split(':')[0]) == plain(other.split(':')[0])
@@ -1061,7 +1069,8 @@ def book_browse(state):
     if MODE == 'trouble':     # Hardcover not answering: its rows are left out, the lists kept.
         return {**reply, 'lists': found['lists'], 'genres': list(found['genres'])}
     return {**reply, 'featured': marked(found['featured'], state), 'trending': marked(found['trending'], state),
-            'next': marked(found['next'], state), 'lists': found['lists'], 'genres': list(found['genres'])}
+            'next': [] if MODE in ('new', 'first') else marked(found['next'], state),     # No series begun.
+            'lists': found['lists'], 'genres': list(found['genres'])}
 
 
 CARD = ('hardcover', 'title', 'subtitle', 'authors', 'year', 'score', 'votes', 'picture', 'series', 'position', 'count')
@@ -1127,7 +1136,7 @@ SYNC_PLACES = [(0.35, 'Kindle', False, 7200), (0.4, 'SoundLeaf', False, 26 * 360
 
 def synced_books(state):
     """The library's ebooks with a place on the KOReader sync server, each with its place."""
-    library = [] if MODE in ('down', 'empty') or 'books' not in PARTS else [
+    library = [] if MODE in ('down', 'empty', 'new', 'first') or 'books' not in PARTS else [
         b for b in captured('bookLibrary')['books'] if b.get('ebook') and b['id'] not in state.get('deleted', [])]
     return list(zip(library, SYNC_PLACES))
 
@@ -1211,7 +1220,7 @@ def answer(state, action, fields):
         return downloads(state)
     if action == 'pictures':
         pictures = captured('pictures')['pictures']
-        if MODE != 'idle':     # One download without a picture.
+        if MODE != 'idle' and len(state['downloads']) > 4:     # One download without a picture.
             pictures.pop(state['downloads'][4]['hash'], None)
         return {'pictures': pictures}
     if action in ('pause', 'resume'):
@@ -1261,7 +1270,9 @@ def answer(state, action, fields):
         state['settings']['activeDownloads'] = fields['count']
         return state['settings']
     elif action == 'setFinish':
-        state['settings'].update(sharing=fields['sharing'], ratio=fields['ratio'], hours=fields['hours'])
+        # As the helper does: Radarr's and Sonarr's Remove Completed off first, then the rule, which stops.
+        state['settings'].update(sharing=fields['sharing'], ratio=fields['ratio'], hours=fields['hours'],
+                                 finishRuleIsSafe=True, cleanupIsOff=True)
         return state['settings']
     elif action == 'setClearFinished':     # As the helper's next read of the list would: stopped ones, finished long enough ago, no books.
         state['settings']['clearFinishedDays'] = fields['days']
@@ -1303,6 +1314,9 @@ def answer(state, action, fields):
         found = captured('requests')
         if MODE == 'idle':     # Every request fulfilled and nothing being looked for.
             found = {'requests': [r for r in found['requests'] if r['status'] == 'In your library'], 'looking': []}
+        if MODE in ('new', 'first'):     # Nothing asked for yet, or only City Lights, which finding() has.
+            first = lambda rows: [r for r in rows if r.get('tmdbId') == 901] if MODE == 'first' else []
+            found = {'requests': first(found['requests']), 'looking': first(found['looking'])}
         found['requests'] = asked_here(state) + found['requests']
         found = {key: [r for r in rows if r.get('tmdbId') not in state.get('deleted', [])] for key, rows in found.items()}
         for job in found['looking']:
@@ -1408,7 +1422,7 @@ def answer(state, action, fields):
     elif action == 'bookLibrary':
         if MODE == 'down':
             raise SystemExit(print(json.dumps({'ok': False, 'message': 'Audiobookshelf isn’t answering.'})))
-        books = [] if MODE == 'empty' else captured('bookLibrary')['books']
+        books = [] if MODE in ('empty', 'new', 'first') else captured('bookLibrary')['books']
         return {'books': [b for b in books if b['id'] not in state.get('deleted', [])]}
     elif action == 'bookLibraryCover':
         covered = {b['picture'] for b in captured('bookLibrary')['books'] if (b.get('picture') or '').startswith('library:')}
@@ -1454,6 +1468,8 @@ def answer(state, action, fields):
         library = captured('library')
         if MODE == 'idle':
             library['shows'] = []
+        if MODE in ('new', 'first'):
+            library.update(movies=[], shows=[])
         if MODE == 'down':     # As last read.
             library['errors'] = ['radarr', 'sonarr']
         for kind, number in (('movies', 'tmdbId'), ('shows', 'tvdbId')):
@@ -1472,7 +1488,7 @@ def answer(state, action, fields):
             library['shows'] = library['shows'][:1]
             for show in library['shows']:
                 del show['title']
-        library['videos'] = home_videos(state)
+        library['videos'] = [] if MODE in ('new', 'first') else home_videos(state)
         return library
     elif action == 'videoPicture':     # A different frame of the test pattern for each.
         at = next((i for i, v in enumerate(home_videos(state)) if v['id'] == fields['id']), None)

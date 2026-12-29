@@ -487,3 +487,28 @@ extension View {
         }
     }
 }
+
+/// A Downloads page with nothing on it: what comes there, and the way to Discover, where it starts. A server without a
+/// VPN can't download at all, and says so instead.
+struct NothingDownloading: View {
+    let openDiscover: () -> Void
+
+    var body: some View {
+        let canDownload = ServerParts.shared.has("vpn")
+        ContentUnavailableView {
+            Label(canDownload ? "Nothing Downloading" : "Can’t Download Yet",
+                  systemImage: canDownload ? "arrow.down.circle" : "lock.shield")
+        } description: {
+            Text(!canDownload ? ServerParts.shared.cannotDownload : ServerParts.shared.has("books")
+                 ? "Movies, shows and books you ask for download here, then go to your library."
+                 : "Movies and shows you ask for download here, then go to your library.")
+        } actions: {
+            if canDownload {
+                Button("Go to Discover", action: openDiscover)
+                #if os(iOS)
+                    .buttonStyle(.glass)
+                #endif
+            }
+        }
+    }
+}

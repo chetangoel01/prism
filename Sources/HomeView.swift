@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// What's going on: the newest additions as a picture filling the top of the window, then what needs attention, what
-/// is part way through, what is downloading and what just arrived. The window opens on it.
+/// is part way through, what is downloading, what just arrived and the person's own videos. The window opens on it.
+/// With no movie or show yet, it says so where the picture would be, and how to get one, rather than show nothing.
 struct HomeView: View {
     /// A show's episode up next, for a show that has been started.
     private struct UpNext: Identifiable {
@@ -103,7 +104,9 @@ struct HomeView: View {
     }
 
     private var home: some View {
-        let watching = watching, listening = listening, going = coming, heroes = heroes
+        let watching = watching, listening = listening, going = coming, heroes = heroes, videos = library?.videos ?? []
+        // Nothing at all to show: what says why sits in the middle of the window, rather than at its top.
+        let isBare = added.isEmpty && videos.isEmpty && !needsAttention && watching.isEmpty && listening.isEmpty && going.isEmpty
         return ScrollView {
             VStack(alignment: .leading, spacing: Look.section) {
                 if !heroes.isEmpty {
@@ -113,6 +116,7 @@ struct HomeView: View {
                         .turns($featured, among: heroes.count, isHeld: heroIsHovered || heroesRead != heroes.map(\.id))
                 }
                 attention
+                if !isBare, hasNoTitles { noTitles(isComing: !going.isEmpty).frame(maxWidth: .infinity).padding(.vertical, 24) }
                 if !watching.isEmpty { continueWatching(watching) }
                 // Side by side when there is room for both.
                 if !listening.isEmpty, !going.isEmpty {
@@ -131,6 +135,7 @@ struct HomeView: View {
                     if !going.isEmpty { downloading(going) }
                 }
                 recentlyAdded
+                if !videos.isEmpty { homeVideos(videos) }
             }
             .padding(.top, heroes.isEmpty ? Look.page / 2 : 0)
             .padding(.bottom, Look.page)
@@ -142,7 +147,7 @@ struct HomeView: View {
         .ignoresSafeArea(.container, edges: heroes.isEmpty ? [] : .top)
         .pictureUnderToolbar(!heroes.isEmpty, until: heroHeight - 120, on: .home)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-        .overlay { placeholder }
+        .overlay { placeholder(isBare: isBare) }
         .whileOnShow(id: heroes.map(\.id)) { await read(heroes) }
         .task {
             // tests/screens.py: "scroll:end" shows the last rows.
@@ -152,13 +157,47 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private var placeholder: some View {
+    /// What Home says with nothing else to show: that it is reading, why it can't, or that there is nothing yet.
+    @ViewBuilder private func placeholder(isBare: Bool) -> some View {
         if library == nil, store.list == nil {
             if store.server != .answering {
                 ContentUnavailableView(store.server.title, systemImage: "exclamationmark.triangle",
                                        description: ServerState.detail(store.downloadsError).map(Text.init))
             } else {
                 Placeholder(isLoading: failure == nil, failure: failure)
+            }
+        } else if isBare {
+            noTitles(isComing: false)
+        }
+    }
+
+    /// The library read with no movie or show in it, or not read though the downloads were.
+    private var hasNoTitles: Bool {
+        guard let library else { return failure != nil }
+        return (library.movies ?? []).isEmpty && (library.shows ?? []).isEmpty
+    }
+
+    /// No movie or show to show: why, and the way to one. `isComing` while something is on its way.
+    @ViewBuilder private func noTitles(isComing: Bool) -> some View {
+        let silent = [("radarr", "Radarr"), ("sonarr", "Sonarr")].filter { library?.errors.contains($0.0) == true }.map(\.1)
+        if library == nil {
+            Placeholder(isLoading: failure == nil, failure: failure)
+        } else if !silent.isEmpty {
+            ContentUnavailableView {
+                Label("Couldn’t Read Your Library", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(silent.count == 1 ? "\(silent[0]) isn’t answering." : "Radarr and Sonarr aren’t answering.")
+            } actions: {
+                Button("Server Details…") { openWindow(id: "server") }
+            }
+        } else {
+            ContentUnavailableView {
+                Label("No Movies or Shows Yet", systemImage: "film.stack")
+            } description: {
+                Text(isComing ? "What’s downloading shows here once it’s done."
+                              : "Find something to watch in Discover. It shows here once it has downloaded.")
+            } actions: {
+                Button("Go to Discover") { store.section = .requests }
             }
         }
     }
@@ -336,10 +375,8 @@ struct HomeView: View {
     /// The server not answering, or what needs attention on it, each leading to where it gets sorted out. With nothing
     /// else to show, the placeholder says the first instead.
     @ViewBuilder private var attention: some View {
-        let problems = store.problems
-        // Docker stopped is one of the problems.
-        let isSilent = store.server == .notAnswering && (library != nil || store.list != nil)
-        if isSilent || !problems.isEmpty {
+        let problems = store.problems, isSilent = self.isSilent
+        if needsAttention {
             VStack(alignment: .leading, spacing: 14) {
                 SectionHeader("Needs Attention")
                 VStack(spacing: 0) {
@@ -368,6 +405,11 @@ struct HomeView: View {
             .padding(.horizontal, Look.page)
         }
     }
+
+    /// The server not answering, with something read from it before. Docker stopped is one of the problems.
+    private var isSilent: Bool { store.server == .notAnswering && (library != nil || store.list != nil) }
+
+    private var needsAttention: Bool { isSilent || !store.problems.isEmpty }
 
     /// The whole row opens where it gets sorted out.
     private func attentionRow(symbol: String, title: String, detail: String, action: (() -> Void)?) -> some View {
@@ -539,6 +581,36 @@ struct HomeView: View {
                         .buttonStyle(Pressable())
                         .help(show.title)
                     }
+                }
+            }
+        }
+    }
+
+    // MARK: Home videos
+
+    /// The person's own videos that Jellyfin plays and Radarr doesn't know, newest first, wide as they are on Movies:
+    /// each plays at once, as it has no page of its own.
+    private func homeVideos(_ videos: [Library.Video]) -> some View {
+        Shelf(title: "Home Videos") {
+            ForEach(videos.prefix(20)) { video in
+                let start = { play(video.playable, fromStart: false) }
+                Button(action: start) {
+                    WideCard(backdrop: video.picture, poster: nil, symbol: "video", title: video.title, note: video.note,
+                             progress: video.progress) {
+                        if video.isWatched { WatchedTick() }
+                    } actions: {
+                        HoverCircle(title: "Play", symbol: "play.fill", playable: video.playable, action: start)
+                    }
+                }
+                .buttonStyle(Pressable())
+                .help(video.title)
+                .contextMenu {
+                    Button("Play", systemImage: "play.fill", action: start)
+                    if video.resume != nil {
+                        Button("Play from Beginning", systemImage: "arrow.counterclockwise") { play(video.playable, fromStart: true) }
+                    }
+                    Divider()
+                    WatchedItems(playable: video.playable, viewing: video.viewing)
                 }
             }
         }

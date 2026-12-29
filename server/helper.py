@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 12     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 13     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -1124,10 +1124,23 @@ def finish_rule(sharing, ratio, hours):
             'max_inactive_seeding_time_enabled': False, 'share_limits_mode': 'MatchAny', 'max_ratio_act': 0}
 
 
+def turn_off_cleanup():
+    """Radarr and Sonarr take a download out of qBittorrent once it's imported and stopped, whatever the rule here says,
+    files and all. They add qBittorrent with that on, so a new server has it: a finish choice turns it off first.
+    forceSave, as Radarr and Sonarr otherwise test qBittorrent before keeping the change."""
+    for app in APPS:
+        for client in arr(app, 'downloadclient'):
+            if client.get('removeCompletedDownloads') is not False:
+                arr_send(app, 'PUT', f"downloadclient/{client['id']}?forceSave=true",
+                         {**client, 'removeCompletedDownloads': False})
+
+
 def set_finish(sharing, ratio, hours):
     rule = finish_rule(sharing, ratio, hours)
     if not cleanup_is_off():
-        raise Refused('Radarr or Sonarr is set to remove finished downloads. Turn that off there first. Nothing was changed.')
+        turn_off_cleanup()
+        if not cleanup_is_off():
+            raise Refused('Radarr or Sonarr still removes finished downloads. Nothing else was changed.')
     preferences(rule)
     saved = settings()
     if not saved['finishRuleIsSafe']:
@@ -1512,11 +1525,60 @@ def categories(site):
     return found
 
 
+SITES_TRIED = STATE / 'sites-tried.json'     # Whether a site's newest uploads had any in an app's categories, and when.
+TAKES = {'radarr': 'movies', 'sonarr': 'shows'}     # What each app's search sites are for.
+
+
+def newest_uploads(site, wanted):
+    """A site's newest uploads in some categories, through Prowlarr: a search with nothing typed, as Radarr's and
+    Sonarr's own test of a site is."""
+    query = urllib.parse.urlencode([('query', ''), ('type', 'search'), ('indexerIds', site),
+                                    *[('categories', c) for c in wanted]])
+    request = urllib.request.Request(f"{SETTINGS['prowlarr']['url']}/api/v1/search?{query}",
+                                     headers={'X-Api-Key': SETTINGS['prowlarr']['key']})
+    with urllib.request.urlopen(request, timeout=8) as response:
+        return json.load(response)
+
+
+def turned_down_as_empty(app, left, takes):
+    """Which of the sites an app lacks it turned down for having nothing it takes. Radarr and Sonarr test a site they're
+    sent with an empty search in their categories, and refuse one that finds nothing, a check forceSave doesn't skip:
+    a site whose newest uploads are all shows is never in Radarr, so Sync Again can't help. That same search through
+    Prowlarr says which it was. Kept a day; one Prowlarr couldn't answer in time counts as not known."""
+    try:
+        kept = json.loads(SITES_TRIED.read_text())
+    except (OSError, ValueError):
+        kept = {}
+    kept, now = kept if isinstance(kept, dict) else {}, time.time()
+
+    def key(site):
+        return f"{app}:{site.get('id')}"
+    stale = [site for site in left if not (isinstance(kept.get(key(site)), dict)
+                                           and 0 <= now - (kept[key(site)].get('at') or 0) < DAY)]
+
+    def one(site):
+        try:
+            found = newest_uploads(site.get('id'), sorted(categories(site) & takes))
+        except (OSError, ValueError):
+            return site, None
+        return site, ({'at': now, 'empty': not found} if isinstance(found, list) else None)
+    if stale:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            kept.update({key(site): entry for site, entry in pool.map(one, stale) if entry})
+        with contextlib.suppress(OSError):
+            with tempfile.NamedTemporaryFile('w', dir=STATE, delete=False) as file:
+                json.dump(kept, file)
+            os.replace(file.name, SITES_TRIED)
+    return [site for site in left if (kept.get(key(site)) or {}).get('empty') is True]
+
+
 def unsynced(on, links, theirs):
     """Prowlarr's sites that Radarr or Sonarr should have and doesn't: those with a category the app takes, and a tag
     it has, if it has any, as Prowlarr itself sends them. Radarr turns down a site it can't reach, and Prowlarr then
-    leaves it out without a word anywhere Prism shows. An app Prowlarr isn't linked to at all is setup's to put back.
-    `links` is Prowlarr's applications, and `theirs` each app's own sites, or the error that came in their place."""
+    leaves it out without a word anywhere Prism shows: Sync Again tries once more. A site turned down for having
+    nothing the app takes is left out, as nothing mends it, unless the app then has no site at all. An app Prowlarr
+    isn't linked to at all is setup's to put back. `links` is Prowlarr's applications, and `theirs` each app's own
+    sites, or the error that came in their place."""
     rows, linked = [], {a.get('implementation'): a for a in links if a.get('syncLevel') != 'disabled'}
     for app, name in MANAGERS.items():
         link = linked.get(name)
@@ -1530,8 +1592,17 @@ def unsynced(on, links, theirs):
         if not isinstance(sites, list):
             continue     # Left out, not missing.
         tags = set(link.get('tags') or [])
-        left = [s['name'] for s in on if categories(s) & takes and (not tags or tags & set(s.get('tags') or []))
+        left = [s for s in on if categories(s) & takes and (not tags or tags & set(s.get('tags') or []))
                 and not synced(app, sites, s.get('id'), s.get('name'))]
+        empty = turned_down_as_empty(app, left, takes) if left else []
+        left = [s['name'] for s in left if s not in empty]
+        if empty and not sites and not left:
+            names = [safe(s['name'])[:80] for s in sorted(empty, key=lambda s: str(s['name']).lower())]
+            one = len(names) == 1
+            rows.append({**lack(f'empty-{app}', 'prowlarr', 'Search Sites', f'None in {name}',
+                                f'{name} turned down {names[0] if one else f"{len(names)} sites"} from Prowlarr: it tries '
+                                f'a site’s newest uploads first, and found no {TAKES[app]} there. Add a site with '
+                                f'{TAKES[app]} in Prowlarr.'), 'names': names})
         if left:
             names = [safe(n)[:80] for n in sorted(left, key=str.lower)]
             one = len(names) == 1
@@ -9434,7 +9505,7 @@ def acted_by():
     ssh key, which isn't listed."""
     if caller():
         id = asked_over_ssh()[1] or os.environ.get('MEDIA_MANAGER_DEVICE', '')
-        return next((d.get('name') for d in known_devices() if id and d.get('id') == id), None)
+        return next((called(d.get('name', '')) for d in known_devices() if id and d.get('id') == id), None)
     return None if os.environ.get('SSH_CONNECTION') else server_name()
 
 
@@ -9533,6 +9604,16 @@ def kind_of(device):
     return device.get('kind') or ('ipad' if 'ipad' in device.get('name', '').lower() else 'iphone')
 
 
+def called(name):
+    """A device's name as people say it. An LG TV that nobody named calls itself "[LG] webOS TV OLED55B3PUA": that is
+    "LG 55″ TV", by the size its model starts with (OLED55..., 43UR...), else "LG TV". A name someone gave stays."""
+    found = re.fullmatch(r'\[LG\]\s*webOS TV\s*(\S*)', name.strip())
+    if not found:
+        return name
+    size = re.match(r'(?:OLED|QNED|NANO)?(\d{2})(?=[A-Z])', found[1])
+    return f'LG {size[1]}″ TV' if size else 'LG TV'
+
+
 def asking(requests):
     """The requests still waiting for an answer, as the devices that can answer list them."""
     return [{k: r[k] for k in ('id', 'number', 'name', 'model', 'kind', 'asked')} for r in requests if r['state'] == 'waiting']
@@ -9564,7 +9645,7 @@ def join(name, model, kind, address):
             raise Refused('Too many devices are asking to connect. Try again in a few minutes.')
         taken = {r['id'] for r in state['requests']} | {d.get('id') for d in known} | {'server'}
         id = next(i for i in iter(lambda: secrets.token_hex(4), None) if i not in taken)
-        request = {'id': id, 'number': f'{secrets.randbelow(10_000):04d}', 'name': name.strip(), 'model': model.strip(),
+        request = {'id': id, 'number': f'{secrets.randbelow(10_000):04d}', 'name': called(name.strip()), 'model': model.strip(),
                    'kind': kind, 'address': address, 'asked': now, 'expires': now + JOIN_SECONDS, 'state': 'waiting'}
         state['requests'].append(request)
     # Who can answer, for the asking device's "Sent to your Macs and your iPad". Macs with their own ssh keys aren't known.
@@ -9638,7 +9719,7 @@ def devices():
     seen = seen if isinstance(seen, dict) else {}
     rows = [{'id': 'server', 'name': server_name(), 'model': str(front_door().get('model') or ''), 'kind': 'server',
              'added': None, 'seen': None}]
-    rows += [{'id': d['id'], 'name': d['name'], 'model': d.get('model', ''), 'kind': kind_of(d), 'added': d['added'],
+    rows += [{'id': d['id'], 'name': called(d['name']), 'model': d.get('model', ''), 'kind': kind_of(d), 'added': d['added'],
               'seen': seen.get(d['id'])} for d in known_devices()]
     return {'devices': rows}
 

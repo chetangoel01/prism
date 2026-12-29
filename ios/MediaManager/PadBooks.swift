@@ -4,6 +4,7 @@ import SwiftUI
 /// Continue Listening, then a wall of covers. A cover opens its book's page; holding it offers Listen, Read and Delete.
 /// Discover (BookDiscover.swift) has books to get, pushed on this tab's stack.
 struct PadBooks: View {
+    @Environment(\.openURL) private var openURL
     enum Sort: String, CaseIterable { case added = "Recently Added", title = "Title", author = "Author" }
 
     @Environment(Store.self) private var store
@@ -87,6 +88,8 @@ struct PadBooks: View {
                 }
                 .padding(.vertical, 16)
             }
+            // A scroll view is as wide as what it holds: with nothing in it, what says why would have no room.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .searchesBooks(isDiscover ? .discover : .library, library: $search, any: finding)
             .scrollPosition($position)
             .overlay { if !isDiscover { placeholder(isEmpty: books.isEmpty) } }
@@ -161,7 +164,9 @@ struct PadBooks: View {
             } else if !search.isEmpty {
                 ContentUnavailableView.search(text: search)
             } else {
-                EmptyScreen(title: "No Books Yet", symbol: "books.vertical", message: "Books you get show here.")
+                EmptyScreen(title: "No Books Yet", symbol: "books.vertical",
+                            message: NeedsShelfmark.applies ? NeedsShelfmark.words : "Books you get show here.",
+                            action: NeedsShelfmark.applies ? ("How to Add Shelfmark", { openURL(NeedsHardcover.how) }) : nil)
             }
         }
     }

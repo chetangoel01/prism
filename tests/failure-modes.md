@@ -32,7 +32,7 @@ Settings
 16. A finish rule removes a download or deletes files. qBittorrent applies the rule to every finished download, even a
     stopped one. **E2E**
 17. Finished downloads restart when a finish setting changes.
-18. Radarr or Sonarr is set to remove finished downloads, and a finish setting still changes. **E2E**
+18. Radarr or Sonarr is set to remove finished downloads, and a finish setting changes before that is turned off. **E2E**
 18a. Clearing finished downloads deletes files, takes a download still sharing, waiting for its import or with a
      problem, takes one before its days are up, or runs before it is chosen; takes one without noting where its files
      are; or a refused clear makes the list fail. (Checked by hand on a live server; not part of this repository's

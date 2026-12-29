@@ -336,7 +336,9 @@ struct MainTabs: View {
 
     var body: some View {
         TabView(selection: $section) {
-            Tab("Home", systemImage: "house", value: Section.home) { HomeScreen { section = .downloads } }
+            Tab("Home", systemImage: "house", value: Section.home) {
+                HomeScreen(openDownloads: { section = .downloads }, openDiscover: { section = .requests })
+            }
             Tab("Library", systemImage: "play.rectangle.on.rectangle", value: Section.library) { LibraryScreen() }
             if ServerParts.shared.has("books") {
                 Tab("Books", systemImage: "books.vertical", value: Section.books) { BooksScreen() }

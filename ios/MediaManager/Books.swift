@@ -19,6 +19,7 @@ struct BooksScreen: View {
     @State private var getting: BookCard?
     @State private var position = ScrollPosition()
     @Environment(\.places) private var places
+    @Environment(\.openURL) private var openURL
 
     private var canDiscover: Bool { ServerParts.shared.has("hardcover") || ServerParts.shared.has("bookDownloads") }
     private var showing: Shown { canDiscover ? previewShown ?? savedShown : .library }
@@ -126,7 +127,11 @@ struct BooksScreen: View {
                 } else if !search.isEmpty {
                     ContentUnavailableView.search(text: search)
                 } else {
-                    EmptyScreen(title: "No Books Yet", symbol: "books.vertical", message: "Books you get show here.")
+                    // Most of the screen, so it sits in the middle, as Home's does.
+                    EmptyScreen(title: "No Books Yet", symbol: "books.vertical",
+                                message: NeedsShelfmark.applies ? NeedsShelfmark.words : "Books you get show here.",
+                                action: NeedsShelfmark.applies ? ("How to Add Shelfmark", { openURL(NeedsHardcover.how) }) : nil)
+                        .containerRelativeFrame(.vertical) { length, _ in length * 0.8 }
                 }
             }
             PosterGrid {

@@ -53,10 +53,13 @@ struct DownloadsView: View {
         // to turn up, after the downloads.
         let first = stopped + looking.filter(\.isWorking), later = looking.filter { !$0.isWorking }
         let found = first + later
+        // Nothing at all on show: the page says so in its middle, not on the title's line alone.
+        let isBare = store.list != nil && search.isEmpty && problems.isEmpty && going.isEmpty && finished.isEmpty
+            && waiting.isEmpty && found.isEmpty && OnThisMac.isEmpty
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Look.section) {
-                    if store.list != nil { header(going, looking: looking) }
+                    if store.list != nil { header(going, looking: looking, isBare: isBare) }
                     if !problems.isEmpty || !found.isEmpty || !going.isEmpty || !waiting.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             SectionHeader("On \(Helper.serverName)")
@@ -132,6 +135,8 @@ struct DownloadsView: View {
                 Placeholder(isLoading: true, failure: store.failure)
             } else if !search.isEmpty, problems.isEmpty, going.isEmpty, finished.isEmpty, waiting.isEmpty, found.isEmpty {
                 ContentUnavailableView.search(text: search)
+            } else if isBare {
+                NothingDownloading { store.section = .requests }
             }
         }
         .findable($search, prompt: "Search downloads")
@@ -173,8 +178,9 @@ struct DownloadsView: View {
 
     /// The title, how many are downloading and about when they will all be done, how many the selector is finding a
     /// copy of, what is coming to this Mac, and Pause All or Resume All for the ones on show. Downloads that are complete
-    /// are left alone: the finish rule would stop or share them again. "Nothing downloading" only when nothing is.
-    private func header(_ going: [Download], looking: [Finding]) -> some View {
+    /// are left alone: the finish rule would stop or share them again. "Nothing downloading" only when nothing is, and
+    /// nothing under it, when the page's middle says so instead.
+    private func header(_ going: [Download], looking: [Finding], isBare: Bool) -> some View {
         let unfinished = going.filter(\.isUnfinished)
         let running = unfinished.filter { !$0.paused }, stopped = unfinished.filter(\.paused)
         let here = Downloaded.shared.waiting.count
@@ -191,7 +197,7 @@ struct DownloadsView: View {
         return VStack(alignment: .leading, spacing: 6) {
             Text("Downloads").font(.system(size: 30, weight: .bold)).accessibilityAddTraits(.isHeader)
             HStack(alignment: .firstTextBaseline) {
-                Text(!parts.isEmpty ? parts.joined(separator: " · ") : ServerParts.shared.has("vpn") ? "Nothing downloading" : ServerParts.shared.cannotDownload)
+                Text(!parts.isEmpty ? parts.joined(separator: " · ") : isBare ? " " : ServerParts.shared.has("vpn") ? "Nothing downloading" : ServerParts.shared.cannotDownload)
                     .font(.system(size: 15))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()

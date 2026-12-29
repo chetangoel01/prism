@@ -57,6 +57,17 @@ SHOTS = {
     'home-warning': ('warning', 'Home', '', 'Both'),
     'home-offline': ('offline', 'Home', '', 'Both'),
     'home-empty': ('empty', 'Home', '', 'Both'),
+    # A server just set up: no movie or show yet, so Home says so in the middle of the window, with Go to Discover; then
+    # with its first request being looked for, which Downloading Now shows under the same words.
+    'home-new': ('new', 'Home', '', 'Both'),
+    'home-first': ('first', 'Home', '', 'Both'),
+    # The rest of a new server: Books with no way to get a book yet, Downloads with nothing on it, the popover's VPN
+    # (Connected, from a tunnel that says nothing of where it comes out), and Settings' finish choice, which turns off
+    # Radarr's and Sonarr's Remove Completed.
+    'books-new': ('new', 'Books', 'parts:books,vpn,smallerCopies', 'Both'),
+    'downloads-new': ('new', 'Downloads', '', 'Both'),
+    'popover-new': ('new', 'Home', 'popover:1', 'Both'),
+    'settings-new': ('new', 'Home', 'window:settings settings:downloads', 'Both'),
     'home-real': ('real', 'Home', '', 'Both'),
     'home-real-narrow': ('real', 'Home', 'size:940x600', 'Both'),
     'home-real-end': ('real', 'Home', 'scroll:end', 'Both'),

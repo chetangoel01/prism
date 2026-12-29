@@ -8,6 +8,7 @@ import SwiftUI
 /// menu.
 struct PadDownloads: View {
     @Environment(Store.self) private var store
+    @Environment(Pad.self) private var pad
     @State private var phone = Downloaded.shared
     @State private var path = NavigationPath()
     /// The download whose page is open in a sheet. "details:<n>" opens the nth on the
@@ -41,10 +42,12 @@ struct PadDownloads: View {
         // turn, or for a copy to turn up.
         let looking = store.downloads?.looking ?? []
         let first = (store.downloads?.stoppedLooking ?? []) + looking.filter(\.isWorking), later = looking.filter { !$0.isWorking }
+        // Nothing at all on show: the page says so in its middle, not on the title's line alone.
+        let isBare = store.downloads != nil && rows.isEmpty && first.isEmpty && later.isEmpty && finished.isEmpty && OnThisIPad.isEmpty
         NavigationStack(path: $path) {
             ScrollViewReader { proxy in
                 List {
-                    header(going, looking: looking)
+                    header(going, looking: looking, isBare: isBare)
                         .listRowInsets(.horizontal, PadLook.page)
                         .listRowSeparator(.hidden)
                     if !first.isEmpty || !rows.isEmpty || !later.isEmpty {
@@ -82,6 +85,8 @@ struct PadDownloads: View {
                     } else {
                         ProgressView()
                     }
+                } else if isBare {
+                    NothingDownloading { pad.section = .requests }
                 }
             }
             .refreshable { await store.pulled { await store.loadDownloads() } }
@@ -122,8 +127,9 @@ struct PadDownloads: View {
 
     /// The title, how many are downloading and about when they will all be done, how many the selector is finding a copy
     /// of, what is coming to this iPad, and Pause All or Resume All. Downloads that are complete are left alone: the
-    /// finish rule would stop or share them again. "Nothing downloading" only when nothing is.
-    private func header(_ going: [Download], looking: [Finding]) -> some View {
+    /// finish rule would stop or share them again. "Nothing downloading" only when nothing is, and nothing under it, when
+    /// the page's middle says so instead.
+    private func header(_ going: [Download], looking: [Finding], isBare: Bool) -> some View {
         let unfinished = going.filter(\.isUnfinished)
         let running = unfinished.filter { !$0.paused }, stopped = unfinished.filter(\.paused)
         let here = phone.waiting.count
@@ -138,7 +144,7 @@ struct PadDownloads: View {
         if here > 0 { parts.append("\(here) coming to this iPad") }
         if !stopped.isEmpty { parts.append("\(stopped.count) paused") }
         // Until the server has answered, only the page's name and what this iPad knows itself.
-        let quiet = store.downloads == nil ? "" : ServerParts.shared.has("vpn") ? "Nothing downloading" : ServerParts.shared.cannotDownload
+        let quiet = store.downloads == nil || isBare ? " " : ServerParts.shared.has("vpn") ? "Nothing downloading" : ServerParts.shared.cannotDownload
         return VStack(alignment: .leading, spacing: 6) {
             Text("Downloads").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
             HStack(alignment: .firstTextBaseline) {
@@ -452,12 +458,19 @@ struct OnThisIPad: View {
     @Environment(Store.self) private var store
     @State private var reading: Reader.Book?
 
+    /// Whether it has nothing to show.
+    static var isEmpty: Bool {
+        let downloads = Downloaded.shared
+        return downloads.waiting.isEmpty && downloads.arrivals.isEmpty && downloads.titles.isEmpty && downloads.ebooksAlone.isEmpty
+            && failed.isEmpty
+    }
+
     var body: some View {
         let downloads = Downloaded.shared
         let coming = downloads.waiting + downloads.arrivals.map(\.waiting)
         let titles = downloads.titles.sorted { $0.added > $1.added }
         let ebooks = downloads.ebooksAlone
-        let failed = failed
+        let failed = Self.failed
         if !coming.isEmpty || !titles.isEmpty || !ebooks.isEmpty || !failed.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline) {
@@ -528,7 +541,7 @@ struct OnThisIPad: View {
 
     /// Downloads that failed, the latest try of each, leaving out what the person stopped
     /// themselves and what has come since.
-    private var failed: [Downloaded.Missed] {
+    private static var failed: [Downloaded.Missed] {
         let downloads = Downloaded.shared
         var seen = Set<String>()
         return downloads.missed.filter {

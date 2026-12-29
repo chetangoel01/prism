@@ -68,9 +68,34 @@ import SwiftUI
     static let needs = ["movies": ["jellyfin", "radarr", "seerr", "bazarr"], "shows": ["jellyfin", "sonarr", "seerr", "bazarr"],
                         "books": ["audiobookshelf", "shelfmark"]]
 
+    /// Each kind of media setup offers, as its answers name it and as the apps show it, in setup's order.
+    static let kindNames = [("movies", "Movies"), ("shows", "TV Shows"), ("books", "Books")]
+
     /// Whether setup installs this service for these kinds of media.
     static func isNeeded(_ service: String, by kinds: [String]) -> Bool {
         !needs.values.joined().contains(service) || kinds.contains { needs[$0]?.contains(service) == true }
+    }
+
+    /// "Jellyfin, Radarr, Seerr and Bazarr": the programs Prism installs for these kinds, beside Prowlarr and the
+    /// downloads, which every server has.
+    static func programs(for kinds: [String]) -> String {
+        listed(["Jellyfin", "Radarr", "Sonarr", "Seerr", "Bazarr", "Audiobookshelf", "Shelfmark"]
+            .filter { isNeeded($0.lowercased(), by: kinds) })
+    }
+
+    /// "Movies, TV Shows and Books": these kinds by their names, in setup's order.
+    static func named(_ kinds: [String]) -> String {
+        listed(kindNames.filter { kinds.contains($0.0) }.map(\.1))
+    }
+
+    /// "movies and TV shows": these kinds as a sentence says them, as setup.py's MEDIA_KINDS does.
+    static func inWords(_ kinds: [String]) -> String {
+        listed(kindNames.filter { kinds.contains($0.0) }.map { $0.0 == "shows" ? "TV shows" : $0.0 })
+    }
+
+    /// Words as a sentence lists them: "a, b and c".
+    static func listed(_ words: [String]) -> String {
+        words.count < 2 ? words.joined() : words.dropLast().joined(separator: ", ") + " and " + words.last!
     }
     /// The job is loaded, or the run's process is alive and is setup.
     private(set) var isAlive = false
@@ -317,10 +342,21 @@ import SwiftUI
     /// tunnel's, or the copy still waiting from a run that stopped before the tunnel took it. Each step does only
     /// what's missing, so it puts back whatever went.
     func repair() async throws {
-        let (media, name, tvs, kinds) = try given("Run setup again in Terminal.")
+        try await change(kinds: chosenKinds)
+    }
+
+    /// Kinds of Media's Change… in Server Details: setup again with its other answers as they were and these kinds. A
+    /// kind added gets what it needs, which setup installs as for a new server; one left out has the services only it
+    /// needed stopped, and its media, their settings and programs kept, so adding it again starts them as they were.
+    func change(kinds: [String]) async throws {
+        let (media, name, tvs, _) = try given("Run setup again in Terminal.")
         let waiting = FileManager.default.fileExists(atPath: Self.vpnCopy.path) ? Self.vpnCopy : nil
         try await start(media: URL(filePath: media), name: name, vpn: waiting, tvs: tvs, kinds: kinds)
     }
+
+    /// Whether setup has the answers it was given, so Repair and Change… can run it again: not on a server set up
+    /// some other way, which keeps it as it is.
+    var hasAnswers: Bool { Preview.word("servermac") != nil || (try? given("")) != nil }
 
     /// The answers setup was given: this app's, or for a server set up in Terminal, setup.json's. A server whose
     /// answers name no kinds, set up before setup asked, is for all three.
@@ -336,7 +372,8 @@ import SwiftUI
     /// What the server is for: this app's answer, or setup.json's for a server set up in Terminal, or all three for
     /// one set up before setup asked.
     var chosenKinds: [String] {
-        let kinds = Self.allKinds.filter((kinds ?? saved["kinds"] as? [String] ?? Self.allKinds).contains)
+        let given = Preview.word("servermac").map { $0.split(separator: ",").map(String.init) }
+        let kinds = Self.allKinds.filter((given ?? kinds ?? saved["kinds"] as? [String] ?? Self.allKinds).contains)
         return kinds.isEmpty ? Self.allKinds : kinds
     }
 

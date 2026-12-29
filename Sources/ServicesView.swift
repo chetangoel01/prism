@@ -91,11 +91,12 @@ struct ServiceSections: View {
     @State private var isSyncing = false
     @State private var isRepairing = false
     @State private var isPickingVPN = false
+    @State private var isChangingKinds = false
     /// The site Check a Site opens with: "" for one to type, else a Prowlarr site's name.
     @State private var checking: CheckedSite?
 
     /// Setup runs on the server's own Mac, so only there can Repair, a VPN file or Prowlarr's page be had.
-    private var isServerMac: Bool { Connection.shared.isLocal }
+    private var isServerMac: Bool { Connection.shared.isLocal || Preview.word("servermac") != nil }
 
     /// Gray, and nothing to restart, while this screen's last read failed, so old states never look current.
     /// Not the downloads list's failure: that fails whenever qBittorrent is down, which this screen shows.
@@ -164,6 +165,8 @@ struct ServiceSections: View {
             if case .success(let vpn) = result { useVPN(vpn) }
         }
         .sheet(item: $checking) { SiteCheckSheet(indexer: $0.indexer) { Task { await load() } } }
+        .sheet(isPresented: $isChangingKinds) { KindsSheet() }
+        .onAppear { if Preview.word("kinds") != nil { isChangingKinds = true } }
     }
 
     // What's missing, and setup again
@@ -196,10 +199,22 @@ struct ServiceSections: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// On the server's Mac: setup again, which mends what it finds missing, and another VPN file at any time, as to
-    /// one with port forwarding.
+    /// On the server's Mac: what the server is for, setup again, which mends what it finds missing, and another VPN file
+    /// at any time, as to one with port forwarding.
     private func setup(_ status: ServiceStatus) -> some View {
         Section {
+            if Setup.shared.hasAnswers {
+                HStack(spacing: 10) {
+                    Image(systemName: "square.stack").foregroundStyle(.secondary).frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Kinds of Media")
+                        Text(Setup.named(Setup.shared.chosenKinds))
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    Button("Change…") { isChangingKinds = true }.disabled(Setup.shared.isGoing)
+                }
+            }
             HStack(spacing: 10) {
                 Image(systemName: "wrench.and.screwdriver").foregroundStyle(.secondary).frame(width: 22)
                 VStack(alignment: .leading, spacing: 2) {
@@ -463,6 +478,82 @@ struct CheckedSite: Identifiable {
 
 /// Check a Site: the server reaches for a search site from its own network, step by step, and says why Prowlarr can't,
 /// where Prowlarr's own test calls every failure a DNS or SSL problem.
+/// Kinds of Media's Change… on the server's Mac: setup's first question again, with what the server is for ticked.
+/// Change runs setup again, as Repair does, and its window follows the run.
+struct KindsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    private let before = Set(Setup.shared.chosenKinds)
+    /// Never none. tests/screens.py's kinds:movies,shows ticks those.
+    @State private var kinds = Set(Preview.word("kinds").map { $0.split(separator: ",").map(String.init) }
+                                   ?? Setup.shared.chosenKinds)
+    @State private var isStarting = false
+    @State private var failure: String?
+
+    private func isChosen(_ kind: String) -> Binding<Bool> {
+        Binding {
+            kinds.contains(kind)
+        } set: { isOn in
+            if isOn { kinds.insert(kind) } else if kinds.count > 1 { kinds.remove(kind) }
+        }
+    }
+
+    /// The kinds unticked: what setup stops, and keeps.
+    private var leftOut: [String] { Setup.allKinds.filter { before.contains($0) && !kinds.contains($0) } }
+    private var added: [String] { Setup.allKinds.filter { kinds.contains($0) && !before.contains($0) } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Kinds of Media").font(.title2.weight(.semibold))
+            Text("What do you want on this server?")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 20) {
+                ForEach(Setup.kindNames, id: \.0) { kind, name in
+                    Toggle(name, isOn: isChosen(kind))
+                        .toggleStyle(.checkbox)
+                        .disabled(kinds == [kind])
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Prism installs \(Setup.programs(for: Array(kinds))) for these, and nothing the others need.")
+                if !added.isEmpty {
+                    Text("Setup runs again and adds what \(Setup.inWords(added)) need, which takes a few minutes.")
+                }
+                if !leftOut.isEmpty {
+                    let words = Setup.inWords(leftOut)
+                    Text("Prism stops the services only \(words) needed and hides \(words) in the apps. Your \(words), "
+                         + "their settings and programs stay, so ticking \(Setup.named(leftOut)) again brings it all "
+                         + "back as it was.")
+                }
+            }
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let failure { Outcome(failure).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                if isStarting { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Change") { change() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(kinds == before || isStarting || Setup.shared.isGoing)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    private func change() {
+        (isStarting, failure) = (true, nil)
+        Task {
+            do {
+                try await Setup.shared.change(kinds: Setup.allKinds.filter(kinds.contains))
+                dismiss()
+                Setup.shared.show?()
+            } catch {
+                (isStarting, failure) = (false, error.localizedDescription)
+            }
+        }
+    }
+}
+
 struct SiteCheckSheet: View {
     let indexer: String
     /// After the site goes through the VPN, or back off it, so Server Details reads it again.

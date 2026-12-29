@@ -225,6 +225,13 @@ SHOTS = {
     'downloads-without-parts': ('busy', 'Downloads', 'parts:smallerCopies', 'Light'),
     'popover-without-parts': ('busy', 'Home', 'popover:1 parts:smallerCopies', 'Both'),
     'server-details-without-parts': ('busy', 'Home', 'window:server parts:smallerCopies', 'Both'),
+    # On the server's own Mac, set up for books alone: Kinds of Media, and its Change… with movies and TV shows ticked
+    # too; then one for all three with books unticked.
+    'server-details-kinds': ('new', 'Home', 'window:server servermac:books media:books', 'Both'),
+    'server-details-kinds-more': ('new', 'Home', 'window:server servermac:books media:books kinds:movies,shows,books',
+                                  'Both'),
+    'server-details-kinds-fewer': ('busy', 'Home', 'window:server servermac:movies,shows,books kinds:movies,shows',
+                                   'Light'),
     'settings-without-parts': ('busy', 'Home', 'window:settings settings:downloads parts:smallerCopies', 'Both'),
     # ⌘5 and ⌘6 from Home, once the server has said what it has (⌘9, which is nothing, three times to wait): without
     # Books, ⌘5 is Downloads and ⌘6 nothing; with Books, ⌘5 is Books and ⌘6 Downloads.

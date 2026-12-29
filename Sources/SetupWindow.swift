@@ -220,9 +220,6 @@ private struct SetupQuestions: View {
         _kinds = State(initialValue: Set(Setup.shared.chosenKinds))
     }
 
-    /// Each kind of media setup offers, as its answers name it and as this page does.
-    static let kindNames = [("movies", "Movies"), ("shows", "TV Shows"), ("books", "Books")]
-
     private func isChosen(_ kind: String) -> Binding<Bool> {
         Binding {
             kinds.contains(kind)
@@ -232,11 +229,7 @@ private struct SetupQuestions: View {
     }
 
     /// The programs Prism installs for the kinds chosen, beside Prowlarr and the downloads, which every server has.
-    private var programs: String {
-        let names = ["Jellyfin", "Radarr", "Sonarr", "Seerr", "Bazarr", "Audiobookshelf", "Shelfmark"]
-            .filter { Setup.isNeeded($0.lowercased(), by: Array(kinds)) }
-        return names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names.last!
-    }
+    private var programs: String { Setup.programs(for: Array(kinds)) }
 
     /// "movies, books and downloads": the folders Prism makes in the media folder.
     private var folders: String {
@@ -252,7 +245,7 @@ private struct SetupQuestions: View {
             Form {
                 Section {
                     HStack(spacing: 20) {
-                        ForEach(Self.kindNames, id: \.0) { kind, name in
+                        ForEach(Setup.kindNames, id: \.0) { kind, name in
                             Toggle(name, isOn: isChosen(kind))
                                 .toggleStyle(.checkbox)
                                 .disabled(kinds == [kind])

@@ -122,7 +122,9 @@ Server Details. The window follows the Mac's light or dark appearance.
   audiobook reads along: Listen Along plays it under the text, the sentence being read is marked, and a click on a
   sentence moves the audiobook there.
 - **Server Details** is a window from the capsule's popover: the VPN's state and country, the speed limits, whether each
-  service is running, and which indexers are failing. A service can be restarted from there after a confirmation.
+  service is running, and which indexers are failing. A service can be restarted from there after a confirmation. On
+  the server's own Mac, when setup made it, it also has Setup: Kinds of Media, whose Change… asks setup's first
+  question again with what the server is for ticked and runs setup with the new answer; Repair…; and the VPN file.
 - **Settings** (⌘,) has General, Playback, Downloads, Books, Discover and Devices. What a page marks All devices is
   kept on the server, so every Mac, iPhone and iPad uses the same: audio and subtitle languages, the shows whose picks
   are remembered, the reader's look, the audiobook speed, your streaming services and which ratings show. The rest is
@@ -515,7 +517,8 @@ either one's is higher (a file without the line counts as 0).
   `~/Library/Logs/media-server/setup.log` on a Mac and `~/media-server/logs/setup.log` on Linux. A command that fails
   stops setup with the last five lines it printed and the log's place. Setup and the apps say Prism; the server's own
   parts keep the name Media Manager: the LaunchAgents `local.media-manager.*`, the folder `~/media-server`, the
-  container `media-manager`, and the API key and app name Jellyfin lists. Set up again with fewer kinds, setup stops
+  container `media-manager`, and the API key and app name Jellyfin lists. Set up again with more kinds (in Terminal,
+  or Kinds of Media in Server Details on the server's Mac), setup adds what the new ones need; with fewer, it stops
   the services only the others needed and keeps their media, settings and programs; the apps then show only the kinds
   the server is for (no TV Shows tab on a server for movies alone, and no Discover on one for books alone).
   - On a Mac, each service is a LaunchAgent (`local.media-manager.<service>`) that starts at login, and Tailscale,

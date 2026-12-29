@@ -488,10 +488,11 @@ extension View {
     }
 }
 
-/// A Downloads page with nothing on it: what comes there, and the way to Discover, where it starts. A server without a
-/// VPN can't download at all, and says so instead.
+/// A Downloads page with nothing on it: what comes there, and the way to Discover, where it starts, or to Books on a
+/// server for books alone. A server without a VPN can't download at all, and says so instead.
 struct NothingDownloading: View {
     let openDiscover: () -> Void
+    let openBooks: () -> Void
 
     var body: some View {
         let canDownload = ServerParts.shared.has("vpn")
@@ -499,12 +500,13 @@ struct NothingDownloading: View {
             Label(canDownload ? "Nothing Downloading" : "Can’t Download Yet",
                   systemImage: canDownload ? "arrow.down.circle" : "lock.shield")
         } description: {
-            Text(!canDownload ? ServerParts.shared.cannotDownload : ServerParts.shared.has("books")
-                 ? "Movies, shows and books you ask for download here, then go to your library."
-                 : "Movies and shows you ask for download here, then go to your library.")
+            Text(!canDownload ? ServerParts.shared.cannotDownload
+                 : "\(ServerParts.shared.requestable) you ask for download here, then go to your library.")
         } actions: {
-            if canDownload {
+            if canDownload, ServerParts.shared.offersVideo {
                 Button("Go to Discover", action: openDiscover)
+            } else if canDownload, ServerParts.shared.has("books") {
+                Button("Go to Books", action: openBooks)
                 #if os(iOS)
                     .buttonStyle(.glass)
                 #endif

@@ -2,8 +2,9 @@
 """Sets up a Prism server on this Mac, or on Linux in Docker (docker_main(), at the end). setup.sh starts it,
 from the one line or from a copy of the repository.
 
-It asks three questions, asks for the password once, then installs and sets up each service by itself, and ends with
-the passwords and the first phone's pairing code. Everything goes in ~/media-server: apps/ holds the programs, data/
+It asks what the server is for (movies, TV shows, books) and three more questions, asks for the password once, then
+installs and sets up each service those kinds need by itself, and ends with the passwords and the first phone's pairing
+code. Everything goes in ~/media-server: apps/ holds the programs, data/
 each one's own settings, and state/ the helper's (settings.json, the helper and front door, and setup.json, which lists
 what setup installed). Each service is a LaunchAgent, local.media-manager.<service>, so it starts at login. Running it
 again installs only what's missing and never touches a service it didn't install. Each program that uses the media is
@@ -72,7 +73,15 @@ TUNNEL_STARTED = '/var/run/wireguard'
 TV_PORT = 4173     # The front door's door on the home network, for TVs without Tailscale (frontdoor.py --lan-port).
 SITE_PROXY_PORT = 4175     # vpn-proxy.py's, on 127.0.0.1: Prowlarr's way to a search site through the VPN.
 PORTS = {'jellyfin': 8096, 'radarr': 7878, 'sonarr': 8989, 'prowlarr': 9696, 'seerr': 5055, 'audiobookshelf': 13378,
-         'bazarr': 6767, 'front door': 4171}
+         'shelfmark': 8084, 'bazarr': 6767, 'front door': 4171}
+# What a server can be for, in the order setup asks, by the name its answers and its folder in the media folder have,
+# and in words: another kind can come later as one more name. Each kind needs the services in NEEDED, besides what every
+# server has: Prowlarr, the front door and, with a VPN, qBittorrent. Movies and shows share Jellyfin, which plays them,
+# Seerr, which asks for them, and Bazarr, which finds their subtitles. Books have Audiobookshelf, which plays and lends
+# them, and Shelfmark, which finds and gets them.
+MEDIA_KINDS = {'movies': 'movies', 'shows': 'TV shows', 'books': 'books'}
+NEEDED = {'movies': ('jellyfin', 'radarr', 'seerr', 'bazarr'), 'shows': ('jellyfin', 'sonarr', 'seerr', 'bazarr'),
+          'books': ('audiobookshelf', 'shelfmark')}
 # Each program a LaunchAgent starts that uses the media, as a copy of its own signed with this Mac's identity (copy()):
 # the front door's Python, whose child the helper is, and Audiobookshelf's node. Bazarr's is in its venv (BAZARR_VENV).
 # Seerr never uses the media, but runs on a copy too, so macOS's Login Items list it as seerr, not node.
@@ -91,9 +100,9 @@ def say(text=''):
 # python is Homebrew's Python, which setup.sh installs where it's missing.
 SECONDS = {'checks': 2, 'questions': 1, 'clt': 150, 'homebrew': 20, 'password': 15, 'tailscale': 15, 'vpn': 25,
            'python': 35, 'jellyfin': 90, 'radarr': 10, 'sonarr': 10, 'prowlarr': 10, 'bazarr': 35, 'seerr': 65,
-           'audiobookshelf': 75, 'qbittorrent': 215, 'frontdoor': 2, **{f'allow.{program}': 2 for program in
-                                                ('helper', 'jellyfin', 'radarr', 'sonarr', 'qbittorrent',
-                                                 'audiobookshelf', 'bazarr')}}
+           'audiobookshelf': 75, 'shelfmark': 90, 'qbittorrent': 215, 'frontdoor': 2,
+           **{f'allow.{program}': 2 for program in ('helper', 'jellyfin', 'radarr', 'sonarr', 'qbittorrent',
+                                                    'audiobookshelf', 'shelfmark', 'bazarr')}}
 current = 'checks'     # The step a failure is about: the last one that started or asked.
 
 
@@ -227,36 +236,79 @@ def answering(port):
 
 
 def checks():
-    """Before anything is asked: no other program on a port setup wants, and FileVault's notice. setup.sh checked the
-    room for everything."""
-    mine = answers().get('installed', {})
-    for service, port in PORTS.items():
-        if answering(port) and service not in mine:
-            stop(f'Another program is using port {port}, which {service.capitalize()} needs. Quit or remove it, then run '
-                 'setup again.')
-    if 'jellyfin' not in mine and Path('/Applications/Jellyfin.app').exists():
-        stop('Jellyfin is already on this Mac. Setup doesn’t take over a Jellyfin it didn’t install. Remove '
-             'Jellyfin.app, then run setup again.')
+    """Before anything is asked: no other program on a port that what every server has wants, and FileVault's notice.
+    The ports of what the chosen kinds need are checked once they're known (free()). setup.sh checked the room for
+    everything."""
+    free(set(PORTS) - ALL_NEEDED)
     if filevault():
         say('FileVault is on, so this Mac can’t log in by itself. After a restart, the services start once someone logs '
             'in.')
         say()
 
 
+def free(services):
+    """No other program on these services' ports, and, with Jellyfin among them, no Jellyfin setup didn't install."""
+    mine = answers().get('installed', {})
+    for service, port in PORTS.items():
+        if service in services and answering(port) and service not in mine:
+            stop(f'Another program is using port {port}, which {service.capitalize()} needs. Quit or remove it, then '
+                 'run setup again.', 'checks')
+    if 'jellyfin' in services and 'jellyfin' not in mine and Path('/Applications/Jellyfin.app').exists():
+        stop('Jellyfin is already on this Mac. Setup doesn’t take over a Jellyfin it didn’t install. Remove '
+             'Jellyfin.app, then run setup again.', 'checks')
+
+
 def filevault():
     return 'FileVault is On' in output('fdesetup', 'status')
 
 
+def chosen_kinds():
+    """The kinds of media this server is for, as last answered: all of them on a server set up before setup asked."""
+    given = answers().get('kinds')
+    chosen = [kind for kind in MEDIA_KINDS if isinstance(given, list) and kind in given]
+    return chosen or list(MEDIA_KINDS)
+
+
+def needed(kinds):
+    """The services these kinds need, by their names in PORTS."""
+    return {service for kind in kinds for service in NEEDED[kind]}
+
+
+ALL_NEEDED = needed(MEDIA_KINDS)     # The services some kind brings: the rest every server has.
+
+
+def in_words(kinds):
+    """The kinds in words, as "movies, TV shows and books"."""
+    words = [MEDIA_KINDS[kind] for kind in kinds]
+    return words[0] if len(words) == 1 else f'{", ".join(words[:-1])} and {words[-1]}'
+
+
+def ask_kinds(before):
+    """Which kinds of media the server is for, one question each, answered as before by Return: at least one."""
+    say('What do you want on this server?')
+    while True:
+        kinds = []
+        for kind, words in MEDIA_KINDS.items():
+            answer = ask(f'{words[0].upper()}{words[1:]}? [{"Y/n" if kind in before else "y/N"}]').lower()
+            if answer in ('y', 'yes') or not answer and kind in before:
+                kinds.append(kind)
+        if kinds:
+            return kinds
+        say('Choose at least one.')
+
+
 def questions():
-    """The media folder, the server's name and the VPN's WireGuard config: the only questions setup asks. From Prism's
-    setup window, they come from its answers file. A folder macOS asks about is offered back before anything is made
-    in it, and a config that isn't one is asked for again."""
+    """What the server is for, the media folder, the server's name and the VPN's WireGuard config: the only questions
+    setup asks. From Prism's setup window, they come from its answers file. A folder macOS asks about is offered back
+    before anything is made in it, and a config that isn't one is asked for again."""
     if APP:
         return given_answers()
     event('questions', 'running')
     given = answers()
+    kinds = ask_kinds(chosen_kinds())
+    remember(kinds=kinds)
     while True:
-        media = typed_path(ask('Where should your movies, shows and books go?', given.get('media') or str(HOME / 'Media')))
+        media = typed_path(ask(f'Where should your {in_words(kinds)} go?', given.get('media') or str(HOME / 'Media')))
         if LINUX and "'" in str(media):     # It would end the quote it is written in, in .env.
             say(f'Docker can’t be given a folder with an apostrophe in its path, as {media} has. Choose another.')
             continue
@@ -267,9 +319,8 @@ def questions():
         if ask('Use it anyway? [Y/n]').lower() not in ('n', 'no'):
             break
     try:
-        # In Docker, in the layout the helper's Docker branches expect.
-        for folder in (('media/movies', 'media/shows', 'media/books', 'torrents') if LINUX else
-                       ('movies', 'shows', 'books', 'downloads')):
+        # Each chosen kind's folder and the downloads'. In Docker, in the layout the helper's Docker branches expect.
+        for folder in ([f'media/{kind}' for kind in kinds] + ['torrents'] if LINUX else [*kinds, 'downloads']):
             (media / folder).mkdir(parents=True, exist_ok=True)
     except OSError as error:
         stop(f'Setup couldn’t make folders in {media} ({error.strerror}). Choose a folder you can write to.')
@@ -337,10 +388,11 @@ def wireguard(config):
 
 
 def given_answers():
-    """Prism's setup window's answers, checked as typed ones are. The app makes the four media folders, so setup never
-    touches the folder, and macOS asks only about the programs that use it. No VPN file keeps the one given before, as
-    Return does in Terminal. The app's copy of one goes once the tunnel has its own (main()), so on the run after, the
-    file named is gone and the tunnel has it."""
+    """Prism's setup window's answers, checked as typed ones are. The app makes the media folders the chosen kinds use,
+    so setup never touches the folder, and macOS asks only about the programs that use it. No VPN file keeps the one
+    given before, as Return does in Terminal. The app's copy of one goes once the tunnel has its own (main()), so on
+    the run after, the file named is gone and the tunnel has it. A Prism from before setup asked what the server is for
+    gives no kinds, which keeps the ones given before."""
     try:
         given = json.loads(ANSWERS.read_text())
         media, name, config = Path(given['media']), str(given.get('name') or '').strip(), given.get('vpn')
@@ -348,6 +400,12 @@ def given_answers():
         stop(f'Setup couldn’t read its answers in {ANSWERS}. Set it up again from Prism.', 'questions')
     if isinstance(given.get('tvs'), bool):     # A Prism from before TVs gives none: the front door keeps its own.
         remember(tvs=given['tvs'])
+    kinds = given.get('kinds')
+    if kinds is not None:
+        if not (isinstance(kinds, list) and kinds and all(kind in MEDIA_KINDS for kind in kinds)):
+            stop('Setup’s answers don’t say what the server is for. Choose Movies, TV Shows or Books in Prism, then '
+                 'set it up again.', 'questions')
+        remember(kinds=[kind for kind in MEDIA_KINDS if kind in kinds])
     if not media.is_absolute():
         stop(f'{media} isn’t a folder’s full path. Choose the folder again.', 'questions')
     name = name or output('scutil', '--get', 'ComputerName')
@@ -381,7 +439,8 @@ def pane(media):
 # Each program that uses the media: its name, and how System Settings lists it, where that differs.
 PROGRAMS = {'helper': ('The helper', HELPER_PYTHON.name), 'jellyfin': ('Jellyfin', 'Jellyfin'),
             'radarr': ('Radarr', 'Radarr'), 'sonarr': ('Sonarr', 'Sonarr'), 'qbittorrent': ('qBittorrent', 'qbittorrent-nox'),
-            'audiobookshelf': ('Audiobookshelf', ABS_NODE.name), 'bazarr': ('Bazarr', 'bazarr')}
+            'audiobookshelf': ('Audiobookshelf', ABS_NODE.name), 'shelfmark': ('Shelfmark', 'shelfmark'),
+            'bazarr': ('Bazarr', 'bazarr')}
 
 
 def media_problem(program, state, media, wait):
@@ -991,9 +1050,15 @@ def update_all():
 
 
 def prowlarr_apps(key, keys):
-    """Radarr and Sonarr in Prowlarr, so an indexer added there reaches both."""
+    """Radarr and Sonarr in Prowlarr, those in keys, so an indexer added there reaches each. One linked before whose
+    kind the server isn't for now is switched off there, as it's stopped, and on again once its kind is back."""
     base, headers = 'http://127.0.0.1:9696/api/v1', {'X-Api-Key': key}
-    have = {app['implementation'] for app in api(f'{base}/applications', headers=headers)}
+    have = {app['implementation']: app for app in api(f'{base}/applications', headers=headers)}
+    for app in ('radarr', 'sonarr'):
+        link = have.get(SERVARR[app][0])
+        if link and (link.get('syncLevel') == 'disabled') == (app in keys):
+            api(f"{base}/applications/{link['id']}?forceSave=true",
+                {**link, 'syncLevel': 'fullSync' if app in keys else 'disabled'}, method='PUT', headers=headers)
     for app, app_key in keys.items():
         name = SERVARR[app][0]
         if name in have:
@@ -1057,9 +1122,9 @@ def opened(app, name):
     run('xattr', '-dr', 'com.apple.quarantine', app)
 
 
-def jellyfin(password, key=None):
-    """Jellyfin from Homebrew's app, its first-run wizard and admin, the Movies and Shows libraries (their folders come
-    at the end, in touches()), Media Manager's key, VideoToolbox and Quick Connect."""
+def jellyfin(password, key, kinds):
+    """Jellyfin from Homebrew's app, its first-run wizard and admin, the Movies and Shows libraries of the kinds chosen
+    (their folders come at the end, in touches()), Media Manager's key, VideoToolbox and Quick Connect."""
     brew('jellyfin', cask=True)
     opened(JELLYFIN_APP.parent, 'Jellyfin')
     version = plistlib.loads((JELLYFIN_APP / 'Info.plist').read_bytes())['CFBundleShortVersionString']
@@ -1069,13 +1134,13 @@ def jellyfin(password, key=None):
     agent('jellyfin', [JELLYFIN_APP / 'MacOS/jellyfin', *(f'--{name}dir={folder / name}' for name in ('data', 'cache',
                                                                                                       'config', 'log')),
                        f'--webdir={JELLYFIN_APP}/Resources/jellyfin-web', f'--ffmpeg={JELLYFIN_APP}/MacOS/ffmpeg'])
-    key = jellyfin_setup(password, key, VIDEOTOOLBOX)
+    key = jellyfin_setup(password, key, VIDEOTOOLBOX, kinds)
     return {'url': JELLYFIN, 'key': key, 'streamPort': 8096, 'ffmpeg': str(JELLYFIN_APP / 'MacOS/ffmpeg')}
 
 
-def jellyfin_setup(password, key, encoding):
-    """Jellyfin's first-run wizard and admin, the Movies and Shows libraries (their folders come later), Media
-    Manager's key, its encoder and Quick Connect. Either install."""
+def jellyfin_setup(password, key, encoding, kinds):
+    """Jellyfin's first-run wizard and admin, the Movies and Shows libraries of the kinds chosen (their folders come
+    later), Media Manager's key, its encoder and Quick Connect. Either install."""
     if not jellyfin_info().get('StartupWizardCompleted'):
         api(f'{JELLYFIN}/Startup/User')     # Makes the first user, named next.
         api(f'{JELLYFIN}/Startup/User', {'Name': 'admin', 'Password': password})
@@ -1093,8 +1158,8 @@ def jellyfin_setup(password, key, encoding):
         key = keys()[0]
     headers = {'Authorization': f'{CLIENT}, Token="{key}"'}
     have = {library['Name'] for library in api(f'{JELLYFIN}/Library/VirtualFolders', headers=headers)}
-    for name, kind, _ in LIBRARIES:
-        if name not in have:
+    for name, kind, folder in LIBRARIES:
+        if folder in kinds and name not in have:
             query = urllib.parse.urlencode({'name': name, 'collectionType': kind, 'refreshLibrary': 'true'})
             api(f'{JELLYFIN}/Library/VirtualFolders?{query}', {'LibraryOptions': {}}, headers=headers)
     if encoding:
@@ -1147,34 +1212,48 @@ def seerr(jellyfin_password, keys, media):
 
 
 def seerr_setup(jellyfin_password, keys, folders):
-    """Seerr signed in with Jellyfin's admin, and linked to Radarr and Sonarr with the folders they're given, as they
-    see them. Either install: its settings are in data/seerr on both."""
+    """Seerr signed in with Jellyfin's admin, and linked to Radarr and Sonarr, those in keys, with the folders they're
+    given, as they see them. One whose kind is chosen after Seerr was set up, as on a server for movies that then takes
+    shows too, is linked then, and Jellyfin's new library turned on. Either install: its settings are in data/seerr on
+    both."""
     base = 'http://127.0.0.1:5055/api/v1'
     ready('Seerr', f'{base}/status')
+
+    def libraries(**how):
+        api(f'{base}/settings/jellyfin/library/sync', {}, **how)
+        for library in api(f'{base}/settings/jellyfin/library', **how):
+            if not library.get('enabled'):
+                api(f'{base}/settings/jellyfin/library/{library["id"]}', {'enabled': True}, method='PUT', **how)
+
+    def link(app, **how):
+        port = SERVARR[app][1]
+        given = {'hostname': '127.0.0.1', 'port': port, 'apiKey': keys[app], 'useSsl': False, 'baseUrl': ''}
+        api(f'{base}/settings/{app}/test', given, **how)
+        profile = download_profile(app, keys[app])
+        # Every field Seerr's own form sends: it reads them later without defaults.
+        api(f'{base}/settings/{app}', {**given, 'name': SERVARR[app][0], 'activeProfileId': profile['id'],
+                                       'activeProfileName': profile['name'], 'activeDirectory': str(folders[app]),
+                                       'tags': [], 'is4k': False, 'isDefault': True, 'externalUrl': '',
+                                       'syncEnabled': True, 'preventSearch': False, 'tagRequests': False,
+                                       'overrideRule': [], 'minimumAvailability': 'released',
+                                       'seriesType': 'standard', 'animeSeriesType': 'anime', 'animeTags': [],
+                                       'enableSeasonFolders': True, 'monitorNewItems': 'all'}, **how)
     if not api(f'{base}/settings/public').get('initialized'):
         # Until it's set up, only the admin's session can change its settings.
         session = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
         api(f'{base}/auth/jellyfin', {'username': 'admin', 'password': jellyfin_password, 'hostname': '127.0.0.1',
                                       'port': 8096, 'urlBase': '', 'useSsl': False, 'serverType': 2}, opener=session)
-        api(f'{base}/settings/jellyfin/library/sync', {}, opener=session)
-        for library in api(f'{base}/settings/jellyfin/library', opener=session):
-            api(f'{base}/settings/jellyfin/library/{library["id"]}', {'enabled': True}, method='PUT', opener=session)
-        for app in ('radarr', 'sonarr'):
-            port = SERVARR[app][1]
-            given = {'hostname': '127.0.0.1', 'port': port, 'apiKey': keys[app], 'useSsl': False, 'baseUrl': ''}
-            api(f'{base}/settings/{app}/test', given, opener=session)
-            profile = download_profile(app, keys[app])
-            # Every field Seerr's own form sends: it reads them later without defaults.
-            api(f'{base}/settings/{app}', {**given, 'name': SERVARR[app][0], 'activeProfileId': profile['id'],
-                                           'activeProfileName': profile['name'], 'activeDirectory': str(folders[app]),
-                                           'tags': [], 'is4k': False, 'isDefault': True, 'externalUrl': '',
-                                           'syncEnabled': True, 'preventSearch': False, 'tagRequests': False,
-                                           'overrideRule': [], 'minimumAvailability': 'released',
-                                           'seriesType': 'standard', 'animeSeriesType': 'anime', 'animeTags': [],
-                                           'enableSeasonFolders': True, 'monitorNewItems': 'all'},
-                opener=session)
+        libraries(opener=session)
+        for app in keys:
+            link(app, opener=session)
         api(f'{base}/settings/initialize', {}, opener=session)
     key = json.loads((DATA / 'seerr/settings.json').read_text())['main']['apiKey']
+    signed = {'headers': {'X-Api-Key': key}}
+    later = [app for app in keys if not api(f'{base}/settings/{app}', **signed)]
+    if later:
+        libraries(**signed)
+        for app in later:
+            link(app, **signed)
     return {'url': 'http://127.0.0.1:5055', 'key': key}
 
 
@@ -1252,6 +1331,87 @@ def audiobookshelf_admin(password):
     return {'url': ABS_URL, 'login': {'username': 'admin', 'password': password}, 'streamPort': 13378}
 
 
+# Shelfmark, which finds books and audiobooks on Prowlarr's sites and has qBittorrent get them, behind the VPN, into
+# books/, which Audiobookshelf watches. Its release tag and that tag's commit, whose archive can't change; on Linux, its
+# image without the browser it would need for direct downloads, which setup leaves off.
+SHELFMARK = ('v1.9.1', '56a553b8eca7df81037214946cfd41bc1eb71eef')
+SHELFMARK_URL = 'http://127.0.0.1:8084'
+SHELFMARK_APP, SHELFMARK_VENV = APPS / 'shelfmark', APPS / 'runtime/shelfmark-venv'
+SHELFMARK_PYTHON = 'python@3.14'     # The release asks for Python 3.14 or newer.
+# Where Shelfmark looks for each format's copies (the helper's SOURCES): Prowlarr's sites, which setup's own Prowlarr
+# has, for both.
+SHELFMARK_SOURCES = {'ebook': 'prowlarr', 'audiobook': 'prowlarr'}
+
+
+def shelfmark_environment(key, prowlarr_key, password, books, data):
+    """Shelfmark's settings, in its environment, which its own settings page then shows but can't change: on
+    127.0.0.1, its accounts its own (builtin) with the key letting setup make the admin, finding books on Open Library
+    (named and enabled, or it finds none), searching Prowlarr's sites and no direct downloads, qBittorrent getting
+    what's chosen, and each book renamed into a folder of its author in books, as Audiobookshelf reads them. Either
+    install: data and books as Shelfmark sees them."""
+    return {'CONFIG_DIR': str(data), 'TMP_DIR': str(data / 'tmp'), 'ENABLE_LOGGING': 'false', 'INGEST_DIR': str(books),
+            'FLASK_HOST': '127.0.0.1', 'FLASK_PORT': '8084', 'AUTH_METHOD': 'builtin', 'SHELFMARK_API_KEY': key,
+            'ONBOARDING': 'false', 'SEARCH_MODE': 'universal', 'METADATA_PROVIDER': 'openlibrary',
+            'OPENLIBRARY_ENABLED': 'true', 'BOOK_LANGUAGE': 'en',
+            'PROWLARR_ENABLED': 'true', 'PROWLARR_URL': 'http://127.0.0.1:9696', 'PROWLARR_API_KEY': prowlarr_key,
+            'PROWLARR_TORRENT_CLIENT': 'qbittorrent', 'QBITTORRENT_URL': QBITTORRENT, 'QBITTORRENT_USERNAME': 'admin',
+            'QBITTORRENT_PASSWORD': password, 'QBITTORRENT_CATEGORY': 'books', 'DIRECT_DOWNLOAD_ENABLED': 'false',
+            'USE_CF_BYPASS': 'false', 'FILE_ORGANIZATION': 'organize', 'FILE_ORGANIZATION_AUDIOBOOK': 'organize'}
+
+
+def shelfmark(password, key, prowlarr_key, media):
+    """Shelfmark, built from its release: its web page with Node 22, its Python packages from its lock file with uv on
+    Homebrew's Python 3.14, which runs it as a copy named shelfmark (python_copy()), so macOS asks about Shelfmark."""
+    tag, commit = SHELFMARK
+    environment = {**os.environ, 'UV_PROJECT_ENVIRONMENT': str(SHELFMARK_VENV), 'UV_CACHE_DIR': str(APPS / 'cache/uv'),
+                   'UV_PYTHON_DOWNLOADS': 'never', 'UV_NO_CONFIG': '1'}
+    if answers().get('installed', {}).get('shelfmark') != tag or not (SHELFMARK_VENV / 'pyvenv.cfg').exists():
+        stop_agent('shelfmark')
+        unpack(f'https://github.com/calibrain/shelfmark/archive/{commit}.tar.gz', SHELFMARK_APP)
+        page = SHELFMARK_APP / 'src/frontend'
+        run(f'{NODE}/npm', 'ci', '--no-audit', '--no-fund', cwd=page, env=node_environment())
+        run(f'{NODE}/npm', 'run', 'build', cwd=page, env=node_environment())
+        (page / 'dist').rename(SHELFMARK_APP / 'frontend-dist')     # Where it serves its page from.
+        shutil.rmtree(page / 'node_modules', ignore_errors=True)
+        run('/opt/homebrew/bin/uv', 'sync', '--locked', '--no-default-groups', '--python',
+            f'/opt/homebrew/opt/{SHELFMARK_PYTHON}/bin/python{SHELFMARK_PYTHON.split("@")[1]}', cwd=SHELFMARK_APP,
+            env=environment)
+        remember(installed={**answers().get('installed', {}), 'shelfmark': tag})
+    changed = python_copy(SHELFMARK_PYTHON, SHELFMARK_VENV / 'bin/shelfmark', 'shelfmark')
+    (DATA / 'shelfmark/tmp').mkdir(parents=True, exist_ok=True)     # It makes its tmp, but not the folder that holds it.
+    service = agent('shelfmark', [SHELFMARK_VENV / 'bin/shelfmark', '-m', 'gunicorn', '--worker-class',
+                                  'geventwebsocket.gunicorn.workers.GeventWebSocketWorker', '--workers', '1', '-t', '300',
+                                  '-b', '127.0.0.1:8084', '--error-logfile', '-', 'shelfmark.main:app'],
+                    {'PYTHONPATH': str(SHELFMARK_APP),
+                     **shelfmark_environment(key, prowlarr_key, password, media / 'books', DATA / 'shelfmark')},
+                    folder=SHELFMARK_APP)
+    if changed:
+        restart('shelfmark')
+    return service, shelfmark_admin(password, key)
+
+
+def shelfmark_admin(password, key):
+    """Shelfmark's admin, with the one password, made with its key the first time, or given the password again where
+    the one it has isn't. Either install."""
+    ready('Shelfmark', f'{SHELFMARK_URL}/api/health')
+    login = {'username': 'admin', 'password': password}
+    try:
+        signed_in = api(f'{SHELFMARK_URL}/api/auth/login', login).get('success')
+    except urllib.error.HTTPError:
+        signed_in = False
+    if not signed_in:
+        signed = {'X-Api-Key': key}
+        admin = next((user for user in api(f'{SHELFMARK_URL}/api/admin/users', headers=signed)
+                      if user.get('username') == 'admin'), None)
+        if admin:
+            api(f'{SHELFMARK_URL}/api/admin/users/{admin["id"]}', {'password': password, 'role': 'admin'}, 'PUT',
+                headers=signed)
+        else:
+            api(f'{SHELFMARK_URL}/api/admin/users', {'username': 'admin', 'password': password, 'role': 'admin'},
+                headers=signed)
+    return {'url': SHELFMARK_URL, 'key': key, 'login': login, 'sources': SHELFMARK_SOURCES}
+
+
 # Bazarr's release when setup was last updated, pinned by its SHA-256, and the minor within which setup and the weekly
 # update move it (update_bazarr()). Its own updater is off.
 BAZARR = ('1.6', 'https://github.com/morpheus65535/bazarr/releases/download/v1.6.2/bazarr.zip',
@@ -1285,20 +1445,40 @@ def bazarr_settings(password, key, keys):
     every movie and series, embedded text subtitles counted and picture ones (PGS, VobSub) not, the sites that need no
     account, each subtitle synced to the audio whatever its score, with frame-rate correction, hearing-impaired ones
     saved as .sdh, a search for what's missing every 6 hours, its own updater and analytics off."""
-    return {'general': {'ip': '127.0.0.1', 'port': 6767, 'auto_update': False, 'use_radarr': True, 'use_sonarr': True,
+    return {'general': {'ip': '127.0.0.1', 'port': 6767, 'auto_update': False, 'use_radarr': 'radarr' in keys,
+                        'use_sonarr': 'sonarr' in keys,
                         'movie_default_enabled': True, 'movie_default_profile': 1, 'serie_default_enabled': True,
                         'serie_default_profile': 1, 'use_embedded_subs': True, 'ignore_pgs_subs': True,
                         'ignore_vobsub_subs': True, 'ignore_ass_subs': False, 'enabled_providers': BAZARR_PROVIDERS,
                         'hi_extension': 'sdh', 'wanted_search_frequency': 6, 'wanted_search_frequency_movie': 6},
             'auth': {'type': 'form', 'username': 'admin', 'password': hashlib.md5(password.encode()).hexdigest(),
                      'apikey': key},
-            'radarr': {'ip': '127.0.0.1', 'port': 7878, 'apikey': keys['radarr'], 'movies_sync_on_live': True},
-            'sonarr': {'ip': '127.0.0.1', 'port': 8989, 'apikey': keys['sonarr'], 'series_sync_on_live': True},
+            **{app: bazarr_app(app, keys[app]) for app in keys},
             'subsync': {'use_subsync': True, 'use_subsync_threshold': False, 'subsync_threshold': 99,
                         'use_subsync_movie_threshold': False, 'subsync_movie_threshold': 99, 'no_fix_framerate': False,
                         'gss': True},
             'subtitlecat': {'include_machine_translated': False}, 'subf2m': {'user_agent': BROWSER},
             'analytics': {'enabled': False}}
+
+
+def bazarr_app(app, key):
+    """Radarr or Sonarr in Bazarr's settings, followed over its live feed."""
+    return {'ip': '127.0.0.1', 'port': SERVARR[app][1], 'apikey': key,
+            'movies_sync_on_live' if app == 'radarr' else 'series_sync_on_live': True}
+
+
+def bazarr_apps(key, keys):
+    """Bazarr following Radarr and Sonarr, those in keys, through its API once it answers, when its settings say
+    otherwise: as when a kind is chosen, or no longer, after its first start. Either install."""
+    headers = {'X-API-KEY': key}
+    general = api(f'{BAZARR_URL}/api/system/settings', headers=headers).get('general') or {}
+    if all(general.get(f'use_{app}') is (app in keys) for app in ('radarr', 'sonarr')):
+        return
+    form = {f'settings-general-use_{app}': 'true' if app in keys else 'false' for app in ('radarr', 'sonarr')}
+    for app in keys:
+        form.update({f'settings-{app}-{name}': str(value).lower() if isinstance(value, bool) else value
+                     for name, value in bazarr_app(app, keys[app]).items()})
+    api(f'{BAZARR_URL}/api/system/settings', form, headers=headers, form=True)
 
 
 def bazarr_venv():
@@ -1343,6 +1523,7 @@ def bazarr(password, key, keys):
     if changed:
         restart('bazarr')
     bazarr_profile(key)
+    bazarr_apps(key, keys)
     update_bazarr()
     return service
 
@@ -1394,20 +1575,22 @@ def update_bazarr():
     ready('Bazarr', f'{BAZARR_URL}/api/system/status')
 
 
-def touches(settings, media, downloads):
+def touches(settings, media, downloads, kinds):
     """Each service's first use of the media, at the end, so macOS's questions about it come while setup says what they
     are: one program at a time, each listing the folder through its own process (the helper's media answer for that
     program, given two minutes), so the program setup names is the one macOS asks about. Then Radarr and Sonarr get
-    their root folders, Jellyfin its libraries' folders and Audiobookshelf its library (Bazarr needs none: it lists the
-    folder, then takes Radarr's and Sonarr's paths). One that's refused or gets no answer is named with what to do, and
-    setup stops once the others are done. The helper's answer comes from launchd, on its own Python, as the front door
+    their root folders, Jellyfin its libraries' folders and Audiobookshelf its library, each for the kinds chosen
+    (Bazarr needs none: it lists the folder, then takes Radarr's and Sonarr's paths). One that's refused or gets no
+    answer is named with what to do, and setup stops once the others are done. The helper's answer comes from launchd, on its own Python, as the front door
     runs it; media_check() asked about the helper itself."""
     where = pane(media)
     if where:
         say(f'macOS may now ask whether each service can use {media}. Choose Allow each time.')
-    states = {}
+    states, needs = {}, needed(kinds)
     for program, (_, listed) in PROGRAMS.items():
         step = f'allow.{program}' if where else 'allow'
+        if program in ALL_NEEDED and program not in needs:
+            continue
         if program == 'helper' or program == 'qbittorrent' and not downloads:
             if program == 'qbittorrent' and where:
                 event(step, 'skipped', listed=listed, pane=where)
@@ -1426,7 +1609,7 @@ def touches(settings, media, downloads):
         elif where:
             event(step, 'failed', error=media_problem(program, states[program], media, 'two minutes'), listed=listed,
                   pane=where)
-    folders(settings, {name: media / name for name in ('movies', 'shows', 'books')},
+    folders(settings, {kind: media / kind for kind in kinds},
             [program for program, state in states.items() if state == 'ok'])
     problems = [media_problem(program, state, media, 'two minutes') for program, state in states.items() if state != 'ok']
     if problems:
@@ -1435,9 +1618,9 @@ def touches(settings, media, downloads):
 
 def folders(settings, where, programs):
     """Radarr's and Sonarr's root folders, Jellyfin's libraries' folders and Audiobookshelf's library, for each of
-    programs, at where's movies, shows and books as the services see them. Either install."""
+    programs, at where's movies, shows and books as the services see them, those of the kinds chosen. Either install."""
     for app, name in (('radarr', 'movies'), ('sonarr', 'shows')):
-        if app in programs:
+        if app in programs and name in where:
             port, version = SERVARR[app][1:3]
             base, headers = f'http://127.0.0.1:{port}/api/{version}', {'X-Api-Key': settings[app]['key']}
             root = str(where[name])
@@ -1448,10 +1631,10 @@ def folders(settings, where, programs):
         found = {library['Name']: library['Locations'] for library in
                  api(f'{JELLYFIN}/Library/VirtualFolders', headers=headers)}
         for name, _, folder_name in LIBRARIES:
-            if str(where[folder_name]) not in found.get(name, []):
+            if folder_name in where and str(where[folder_name]) not in found.get(name, []):
                 api(f'{JELLYFIN}/Library/VirtualFolders/Paths?refreshLibrary=true',
                     {'Name': name, 'PathInfo': {'Path': str(where[folder_name])}}, headers=headers)
-    if 'audiobookshelf' in programs:
+    if 'audiobookshelf' in programs and 'books' in where:
         user = api(f'{ABS_URL}/login', settings['audiobookshelf']['login'], headers={'x-return-tokens': 'true'})['user']
         headers = {'Authorization': f'Bearer {user["accessToken"]}'}
         if not api(f'{ABS_URL}/api/libraries', headers=headers)['libraries']:
@@ -1658,7 +1841,7 @@ def finish(secret, downloads, name, port=None):
         say()
         say('Still yours to do:')
     if not indexed:
-        say('- Add an indexer in Prowlarr, so Radarr and Sonarr can find what you request: http://127.0.0.1:9696')
+        say('- Add an indexer in Prowlarr, so the server can find what you request: http://127.0.0.1:9696')
         say('  If Prowlarr can’t reach a site, Check a Site in Prism’s Server Details says why.')
     if not downloads:
         say(f'- Get a WireGuard config with port forwarding from {"Proton VPN" if LINUX else "your VPN"}, then run setup '
@@ -1709,6 +1892,26 @@ def vpn_state(port=None):
     return status.get('problem') or 'The VPN isn’t up yet, so nothing downloads until it is.'
 
 
+def unneeded(needs):
+    """The services no chosen kind needs: left out of the progress, and marked unneeded for the app, which leaves their
+    rows out. Each run says it again, as a kind can be chosen, or no longer, since the last."""
+    for service in sorted(ALL_NEEDED - needs):
+        SECONDS.pop(service, None)
+        SECONDS.pop(f'allow.{service}', None)
+        event(service, 'skipped', 'The kinds of media chosen don’t need it.', unneeded=True)
+
+
+def rest(services):
+    """Each of these services that setup set up before, for a kind of media the server is no longer for: stopped, and
+    kept from starting at login, with its program, settings and what it keeps left as they are, so choosing its kind
+    again starts it as it was."""
+    for service in sorted(services):
+        path = AGENTS / f'local.media-manager.{service}.plist'
+        if path.exists():
+            stop_agent(service)
+            path.unlink()
+
+
 def building(service, version, name, how_long):
     """What setup is doing next: a build only when this version isn't built yet."""
     if answers().get('installed', {}).get(service) == version:
@@ -1722,13 +1925,14 @@ def building(service, version, name, how_long):
 PASSWORD_FILE = ROOT / 'password'
 INSIDE = Path('/data')     # The media folder, as the containers see it.
 CONTAINERS = {'jellyfin': 'jellyfin', 'radarr': 'radarr', 'sonarr': 'sonarr', 'prowlarr': 'prowlarr', 'seerr': 'seerr',
-              'audiobookshelf': 'audiobookshelf', 'bazarr': 'bazarr', 'front door': 'media-manager'}
+              'audiobookshelf': 'audiobookshelf', 'shelfmark': 'shelfmark', 'bazarr': 'bazarr',
+              'front door': 'media-manager'}
 DOWNLOADS = ('gluetun', 'qbittorrent', 'port-sync')     # compose.yml's downloads profile, with a VPN.
 QBITTORRENT_CONF = DATA / 'qbittorrent/qBittorrent/qBittorrent.conf'     # Where linuxserver.io's image keeps it.
 PROJECT = 'media-server'     # compose.yml's name, which Docker labels each of its containers with.
 # Each folder a container is given, made before Docker would make it, as root.
 FOLDERS = ('jellyfin/config', 'jellyfin/cache', 'radarr', 'sonarr', 'prowlarr', 'bazarr', 'seerr', 'audiobookshelf/config',
-           'audiobookshelf/metadata')
+           'audiobookshelf/metadata', 'shelfmark')
 
 
 def server_image():
@@ -1757,12 +1961,14 @@ def compose(*arguments, tries=1):
         'docker', 'compose', *arguments, stdin=subprocess.DEVNULL, tries=tries)
 
 
-def docker_checks(downloads):
-    """No container or program setup didn't make holding a name or port it needs. setup.sh checked the room for
-    everything."""
+def docker_checks(downloads, needs):
+    """No container or program setup didn't make holding a name or port that what's needed needs. setup.sh checked the
+    room for everything."""
     listed = output('docker', 'ps', '-a', '--format', '{{.Names}}\t{{.Label "com.docker.compose.project"}}')
     projects = dict(line.split('\t', 1) for line in listed.splitlines() if '\t' in line)
     for service, port in PORTS.items():
+        if service in ALL_NEEDED and service not in needs:
+            continue
         name = CONTAINERS[service]
         if projects.get(name, PROJECT) != PROJECT:
             stop(f'Docker already has a container named {name}, which setup didn’t make. Remove or rename it, then run '
@@ -1786,15 +1992,16 @@ def time_zone():
     return os.path.realpath('/etc/localtime').partition('/zoneinfo/')[2] or 'UTC'
 
 
-def stack_files(media, keys, downloads):
-    """compose.yml from this copy of the repository, and .env with what's this server's."""
+def stack_files(media, keys, downloads, kinds):
+    """compose.yml from this copy of the repository, and .env with what's this server's: its profiles start the
+    containers the chosen kinds need, and with a VPN the downloads'."""
     shutil.copy(SERVER / 'compose.yml', ROOT / 'compose.yml')
     for folder in FOLDERS:
         (DATA / folder).mkdir(parents=True, exist_ok=True)
     values = {'UID': os.getuid(), 'GID': os.getgid(), 'DOCKER_GID': os.stat('/var/run/docker.sock').st_gid,
               'TZ': time_zone(), 'STACK': ROOT, 'DATA': DATA, 'MEDIA': media, 'TAILSCALE': shutil.which('tailscale'),
               **{f'{app.upper()}_KEY': keys[app] for app in SERVARR},
-              **({'COMPOSE_PROFILES': 'downloads'} if downloads else {})}
+              'COMPOSE_PROFILES': ','.join([*kinds, *(['downloads'] if downloads else [])])}
     private(ROOT / '.env', ''.join(f"{name}='{value}'\n" for name, value in values.items()).encode())
 
 
@@ -1907,9 +2114,13 @@ def docker_main():
     DATA.chmod(0o700)     # Each service's own settings, with their keys, are this user's alone, as on a Mac.
     say('Setting up a Prism server on this computer.')
     media, name, config = questions()
+    kinds = chosen_kinds()
+    needs = needed(kinds)
+    managers = [app for app in ('radarr', 'sonarr') if app in needs]     # Radarr for movies, Sonarr for shows.
+    unneeded(needs)
     installed = answers().get('installed', {})
     downloads = bool(config) or 'qbittorrent' in installed or tunnel()     # Asked for now, or set up before.
-    docker_checks(downloads)
+    docker_checks(downloads, needs)
     remember(media=str(media), name=name)
     secret = password()
     vpn = proton(config) if config else None
@@ -1917,20 +2128,26 @@ def docker_main():
     tailnet()
     event('tailscale', 'done')
     say('Setup goes on by itself from here.')
-    settings = {**saved_settings(), 'media': str(media), 'ffmpeg': '/usr/bin/ffmpeg',
+    settings = {**saved_settings(), 'media': str(media), 'ffmpeg': '/usr/bin/ffmpeg', 'kinds': kinds,
                 'docker': {'cli': '/usr/local/bin/docker', 'stack': str(ROOT), 'compose': ['-f', 'compose.yml']},
                 'services': {service: f'docker:{CONTAINERS.get(service, service)}' for service in
-                             ('jellyfin', *SERVARR, 'bazarr', 'seerr', 'audiobookshelf',
-                              *(DOWNLOADS if downloads else ()))}}
+                             ('jellyfin', *SERVARR, 'bazarr', 'seerr', 'audiobookshelf', 'shelfmark',
+                              *(DOWNLOADS if downloads else ())) if service in needs or service not in ALL_NEEDED}}
     if downloads:
         settings.update(qbittorrent={'url': QBITTORRENT}, vpn={'kind': 'gluetun', 'env': str(ROOT / 'gluetun.env'),
                                                                'proxy': {'host': '127.0.0.1', 'port': 8888}})
-    keys = {app: settings.get(app, {}).get('key') or secrets.token_hex(16) for app in (*SERVARR, 'bazarr')}
-    for app in SERVARR:
+    keys = {app: settings.get(app, {}).get('key') or secrets.token_hex(16) for app in (*SERVARR, 'bazarr', 'shelfmark')}
+    for app in [*managers, 'prowlarr']:
         settings[app] = {'url': f'http://127.0.0.1:{SERVARR[app][1]}', 'key': keys[app]}
-    settings['bazarr'] = {'url': BAZARR_URL, 'key': keys['bazarr']}
+    if 'bazarr' in needs:
+        settings['bazarr'] = {'url': BAZARR_URL, 'key': keys['bazarr']}
     write_settings(settings)     # Before .env and Bazarr's settings hold the keys, so a run that stops keeps them.
-    bazarr_config(secret, keys['bazarr'], keys)
+    if 'bazarr' in needs:
+        bazarr_config(secret, keys['bazarr'], {app: keys[app] for app in managers})
+    if 'shelfmark' in needs:     # Its settings, keys and the one password, for compose to give it.
+        private(ROOT / 'shelfmark.env', ''.join(
+            f'{name}={value}\n' for name, value in shelfmark_environment(
+                keys['shelfmark'], keys['prowlarr'], secret, INSIDE / 'media/books', Path('/config')).items()).encode())
     if vpn:
         vpn_files(*vpn)
     if downloads:
@@ -1938,41 +2155,56 @@ def docker_main():
     if downloads and not QBITTORRENT_CONF.exists():
         QBITTORRENT_CONF.parent.mkdir(parents=True, exist_ok=True)
         private(QBITTORRENT_CONF, first_start(secret, media).encode())
-    stack_files(media, keys, downloads)
+    stack_files(media, keys, downloads, kinds)
     doing('services', 'Starting the services, which takes a few minutes the first time.')
     front_door(name)
     compose('up', '--detach', '--remove-orphans', '--quiet-pull', tries=3)     # Its pulls meet registries' refusals.
+    # A kind the server is no longer for: its containers stopped, with their settings and what they keep, so choosing
+    # it again starts them as they were. Docker doesn't start a container that was stopped when the computer starts.
+    running = output('docker', 'ps', '--format', '{{.Names}}').split()
+    resting = sorted(CONTAINERS[service] for service in ALL_NEEDED - needs if CONTAINERS[service] in running)
+    if resting:
+        run('docker', 'stop', *resting)
     if vpn and 'qbittorrent' in installed:     # Gluetun reads its key only as it starts.
         compose('up', '--detach', '--force-recreate', *DOWNLOADS)
     # On a run after the first, so they run the copies just made.
     compose('restart', 'media-manager', *(['port-sync'] if downloads else []))
     event('services', 'done')
-    doing('jellyfin', 'Setting up Jellyfin.')
-    key = jellyfin_setup(secret, settings.get('jellyfin', {}).get('key'), None)     # It encodes in software.
-    settings['jellyfin'] = {'url': JELLYFIN, 'key': key, 'streamPort': 8096}
-    write_settings(settings)
-    event('jellyfin', 'done')
-    for app in SERVARR:
+    if 'jellyfin' in needs:
+        doing('jellyfin', 'Setting up Jellyfin.')
+        key = jellyfin_setup(secret, settings.get('jellyfin', {}).get('key'), None, kinds)     # It encodes in software.
+        settings['jellyfin'] = {'url': JELLYFIN, 'key': key, 'streamPort': 8096}
+        write_settings(settings)
+        event('jellyfin', 'done')
+    for app in [*managers, 'prowlarr']:
         doing(app, f'Setting up {SERVARR[app][0]}.')
         settings[app] = servarr_login(app, keys[app], secret)
         write_settings(settings)
         if app == 'prowlarr':
-            prowlarr_apps(keys['prowlarr'], {app: keys[app] for app in ('radarr', 'sonarr')})
+            prowlarr_apps(keys['prowlarr'], {app: keys[app] for app in managers})
         event(app, 'done')
-    doing('bazarr', 'Setting up Bazarr.')
-    bazarr_profile(keys['bazarr'])
-    event('bazarr', 'done')
-    doing('seerr', 'Setting up Seerr.')
-    settings['seerr'] = seerr_setup(secret, {app: keys[app] for app in ('radarr', 'sonarr')},
-                                    {'radarr': INSIDE / 'media/movies', 'sonarr': INSIDE / 'media/shows'})
-    write_settings(settings)
-    event('seerr', 'done')
-    doing('audiobookshelf', 'Setting up Audiobookshelf.')
-    settings['audiobookshelf'] = audiobookshelf_admin(secret)
-    write_settings(settings)
-    event('audiobookshelf', 'done')
-    folders(settings, {folder: INSIDE / 'media' / folder for folder in ('movies', 'shows', 'books')},
-            ('radarr', 'sonarr', 'jellyfin', 'audiobookshelf'))
+    if 'bazarr' in needs:
+        doing('bazarr', 'Setting up Bazarr.')
+        bazarr_profile(keys['bazarr'])
+        bazarr_apps(keys['bazarr'], {app: keys[app] for app in managers})
+        event('bazarr', 'done')
+    if 'seerr' in needs:
+        doing('seerr', 'Setting up Seerr.')
+        settings['seerr'] = seerr_setup(secret, {app: keys[app] for app in managers},
+                                        {'radarr': INSIDE / 'media/movies', 'sonarr': INSIDE / 'media/shows'})
+        write_settings(settings)
+        event('seerr', 'done')
+    if 'audiobookshelf' in needs:
+        doing('audiobookshelf', 'Setting up Audiobookshelf.')
+        settings['audiobookshelf'] = audiobookshelf_admin(secret)
+        write_settings(settings)
+        event('audiobookshelf', 'done')
+    if 'shelfmark' in needs:
+        doing('shelfmark', 'Setting up Shelfmark.')
+        settings['shelfmark'] = shelfmark_admin(secret, keys['shelfmark'])
+        write_settings(settings)
+        event('shelfmark', 'done')
+    folders(settings, {kind: INSIDE / 'media' / kind for kind in kinds}, needs)
     event('frontdoor', 'running')
     ready('The front door', 'http://127.0.0.1:4171/', 120)
     event('frontdoor', 'done')
@@ -1980,7 +2212,7 @@ def docker_main():
     if downloads:
         doing('qbittorrent', 'Connecting the VPN.')
         port = vpn_ready()
-        for app in ('radarr', 'sonarr'):
+        for app in managers:
             download_client(app, keys[app], secret)
         remember(installed={**answers().get('installed', {}), 'qbittorrent': 'docker'})
         event('qbittorrent', 'done')
@@ -2000,6 +2232,10 @@ def main():
     checks()
     event('checks', 'done')
     media, name, config = questions()
+    kinds = chosen_kinds()
+    needs = needed(kinds)
+    free(needs)
+    unneeded(needs)
     media_check(media)
     installed = answers().get('installed', {})
     downloads = bool(config) or 'qbittorrent' in installed or tunnel()     # Asked for now, or set up before.
@@ -2018,40 +2254,54 @@ def main():
     sign_in()
     say('Setup goes on by itself from here.')
     say('As each service starts, macOS shows a notice and lists it in System Settings, under Login Items.')
-    event('jellyfin', 'running', 'Installing what the services run on.')
+    event('jellyfin' if 'jellyfin' in needs else 'prowlarr', 'running', 'Installing what the services run on.')
     # Homebrew's ffmpeg joins a book's files into one for the phones. Bazarr opens .rar subtitles with the first of unar,
     # unrar and 7z it finds, and without one on PATH runs the unrar in its release, which is an Intel program even in its
     # arm64 folder: on a Mac without Rosetta, as each new Mac comes, Bazarr then exits at every start.
-    brew('node@22', 'ffmpeg', 'qrencode', 'unar', BAZARR_PYTHON)
-    settings = {**saved_settings(), 'media': str(media), 'services': {}, 'ffmpeg': '/opt/homebrew/bin/ffmpeg'}
-    doing('jellyfin', 'Setting up Jellyfin.')
-    settings['jellyfin'] = jellyfin(secret, settings.get('jellyfin', {}).get('key'))
-    write_settings(settings)
-    event('jellyfin', 'done')
-    for app in SERVARR:
+    brew('node@22', 'ffmpeg', 'qrencode', *(('unar', BAZARR_PYTHON) if 'bazarr' in needs else ()),
+         *(('uv', SHELFMARK_PYTHON) if 'shelfmark' in needs else ()))
+    settings = {**saved_settings(), 'media': str(media), 'services': {}, 'ffmpeg': '/opt/homebrew/bin/ffmpeg',
+                'kinds': kinds}
+    managers = [app for app in ('radarr', 'sonarr') if app in needs]     # Radarr for movies, Sonarr for shows.
+    if 'jellyfin' in needs:
+        doing('jellyfin', 'Setting up Jellyfin.')
+        settings['jellyfin'] = jellyfin(secret, settings.get('jellyfin', {}).get('key'), kinds)
+        write_settings(settings)
+        event('jellyfin', 'done')
+    for app in [*managers, 'prowlarr']:
         doing(app, f'Setting up {SERVARR[app][0]}.')
         key = settings.get(app, {}).get('key') or secrets.token_hex(16)
         settings['services'][app], settings[app] = servarr(app, key, secret)
         write_settings(settings)
         if app == 'prowlarr':
-            prowlarr_apps(settings['prowlarr']['key'], {app: settings[app]['key'] for app in ('radarr', 'sonarr')})
+            prowlarr_apps(settings['prowlarr']['key'], {app: settings[app]['key'] for app in managers})
         event(app, 'done')
-    doing('bazarr', 'Setting up Bazarr.')
-    key = settings.get('bazarr', {}).get('key') or secrets.token_hex(16)
-    settings['bazarr'] = {'url': BAZARR_URL, 'key': key}
-    write_settings(settings)     # Before Bazarr's own settings hold the key.
-    settings['services']['bazarr'] = bazarr(secret, key, {app: settings[app]['key'] for app in ('radarr', 'sonarr')})
-    write_settings(settings)
-    event('bazarr', 'done')
-    doing('seerr', building('seerr', SEERR[0], 'Seerr', 'a few minutes'))
-    settings['services']['seerr'], settings['seerr'] = seerr(secret, {app: settings[app]['key'] for app in
-                                                                      ('radarr', 'sonarr')}, media)
-    write_settings(settings)
-    event('seerr', 'done')
-    doing('audiobookshelf', building('audiobookshelf', ABS[0], 'Audiobookshelf', 'a few minutes'))
-    settings['services']['audiobookshelf'], settings['audiobookshelf'] = audiobookshelf(secret)
-    write_settings(settings)
-    event('audiobookshelf', 'done')
+    if 'bazarr' in needs:
+        doing('bazarr', 'Setting up Bazarr.')
+        key = settings.get('bazarr', {}).get('key') or secrets.token_hex(16)
+        settings['bazarr'] = {'url': BAZARR_URL, 'key': key}
+        write_settings(settings)     # Before Bazarr's own settings hold the key.
+        settings['services']['bazarr'] = bazarr(secret, key, {app: settings[app]['key'] for app in managers})
+        write_settings(settings)
+        event('bazarr', 'done')
+    if 'seerr' in needs:
+        doing('seerr', building('seerr', SEERR[0], 'Seerr', 'a few minutes'))
+        keys = {app: settings[app]['key'] for app in managers}
+        settings['services']['seerr'], settings['seerr'] = seerr(secret, keys, media)
+        write_settings(settings)
+        event('seerr', 'done')
+    if 'audiobookshelf' in needs:
+        doing('audiobookshelf', building('audiobookshelf', ABS[0], 'Audiobookshelf', 'a few minutes'))
+        settings['services']['audiobookshelf'], settings['audiobookshelf'] = audiobookshelf(secret)
+        write_settings(settings)
+        event('audiobookshelf', 'done')
+    if 'shelfmark' in needs:
+        doing('shelfmark', building('shelfmark', SHELFMARK[0], 'Shelfmark', 'a few minutes'))
+        key = settings.get('shelfmark', {}).get('key') or secrets.token_hex(16)
+        settings['services']['shelfmark'], settings['shelfmark'] = shelfmark(secret, key, settings['prowlarr']['key'],
+                                                                             media)
+        write_settings(settings)
+        event('shelfmark', 'done')
     if downloads:
         doing('qbittorrent', building('qbittorrent', QBT[0], 'qBittorrent', 'several minutes'))
         settings['services']['qbittorrent'], settings['qbittorrent'] = qbittorrent(secret, media)
@@ -2061,15 +2311,16 @@ def main():
             settings['services']['vpn-proxy'] = proxy
             settings['vpn']['proxy'] = {'host': '127.0.0.1', 'port': SITE_PROXY_PORT}
         write_settings(settings)
-        for app in ('radarr', 'sonarr'):
+        for app in managers:
             download_client(app, settings[app]['key'], secret)
         event('qbittorrent', 'done')
     else:
         event('qbittorrent', 'skipped', 'Downloads need a VPN.')
+    rest(ALL_NEEDED - needs)
     event('frontdoor', 'running', 'Setting up the front door, which your devices reach the server through.')
     install_helper(name)
     event('frontdoor', 'done')
-    touches(settings, media, downloads)
+    touches(settings, media, downloads, kinds)
     weekly_update()
     finish(secret, downloads, name)
 

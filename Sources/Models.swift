@@ -1487,28 +1487,67 @@ nonisolated func numberThemselves(_ chapters: [String]) -> Bool {
     private struct Info: Decodable {
         let parts: [String]?
         let release: Int?
+        let media: [String]?
     }
 
     /// Nil from a server before Dec 8, 2026, whose replies have no `parts`: it has them all.
     private(set) var parts: Set<String>? = (Remembered.value("serverInfo") as Info?)?.parts.map(Set.init)
     /// The helper's release, for what an older one can't do. 0 from one before Dec 23, 2026.
     private(set) var release: Int = (Remembered.value("serverInfo") as Info?)?.release ?? 0
+    /// The kinds of media the server is for, as its setup was told: "movies", "shows", "books". Nil from a server
+    /// before Dec 30, 2026, which is for movies and shows, and for books where it has Audiobookshelf.
+    private(set) var media: Set<String>? = (Remembered.value("serverInfo") as Info?)?.media.map(Set.init)
 
     func has(_ part: String) -> Bool { parts?.contains(part) ?? true }
+
+    /// Whether the server is for this kind of media: the apps show only the tabs and rows of the kinds it's for.
+    func offers(_ kind: String) -> Bool { media?.contains(kind) ?? (kind == "books" ? has("books") : true) }
+    /// Movies or shows, or both: what Discover, Jellyfin's player and the library's tabs are for.
+    var offersVideo: Bool { offers("movies") || offers("shows") }
+
+    /// What Home says when the library has none of what the server is for: the kinds by name, and where to find some.
+    var nothingYet: (title: String, symbol: String, find: String, place: String) {
+        guard offersVideo else { return ("No Books Yet", "books.vertical", "Find something to read in Books.", "Books") }
+        let title = !offers("shows") ? "No Movies Yet" : !offers("movies") ? "No TV Shows Yet" : "No Movies or Shows Yet"
+        return (title, "film.stack", "Find something to watch in Discover.", "Discover")
+    }
+
+    /// "a movie, show or book": what a search can find on this server.
+    var findable: String {
+        let names = [("movies", "movie"), ("shows", "show"), ("books", "book")].filter { offers($0.0) }.map(\.1)
+        guard let last = names.last else { return "a title" }
+        return "a " + (names.count > 1 ? names.dropLast().joined(separator: ", ") + " or " + last : last)
+    }
+
+    /// "Movies, shows and books": what can be asked for on this server, as a sentence starts.
+    var requestable: String {
+        let names = [("movies", "movies"), ("shows", "shows"), ("books", "books")].filter { offers($0.0) }.map(\.1)
+        guard let last = names.last else { return "Titles" }
+        let words = names.count > 1 ? names.dropLast().joined(separator: ", ") + " and " + last : last
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    /// Radarr and Sonarr, those of the kinds the server is for, by the names the library's errors give them.
+    var managers: [(id: String, name: String)] {
+        [("radarr", "Radarr"), ("sonarr", "Sonarr")].filter { offers($0.0 == "radarr" ? "movies" : "shows") }
+    }
 
     /// A server without the VPN has no downloader at all: what it is, where downloads would be, and what to do.
     var resting: String { has("vpn") ? "Idle" : "Online" }
     var cannotDownload: String { "\(Helper.serverName) can’t download until it has a VPN. Run setup again with your VPN’s config." }
 
     func read() async {
-        if let info: Info = try? await Helper.call("serverInfo") { (parts, release) = (info.parts.map(Set.init), info.release ?? 0) }
+        if let info: Info = try? await Helper.call("serverInfo") { take(info) }
     }
 
     /// A Hardcover token for the server (setHardcover), which answers with its parts once Hardcover took it: Books'
     /// Discover then reads again. Throws the server's words when Hardcover turns it down.
     func addHardcover(_ token: String) async throws {
-        let info: Info = try await Helper.call("setHardcover", ["token": token], timeout: 30)
-        (parts, release) = (info.parts.map(Set.init), info.release ?? 0)
+        take(try await Helper.call("setHardcover", ["token": token], timeout: 30))
+    }
+
+    private func take(_ info: Info) {
+        (parts, release, media) = (info.parts.map(Set.init), info.release ?? 0, info.media.map(Set.init))
     }
 }
 
@@ -1748,9 +1787,19 @@ nonisolated func numberThemselves(_ chapters: [String]) -> Bool {
         await ServerParts.shared.read()
     }
 
-    /// The screens, in the tabs' order, which the ⌘-numbers follow. Books only on a server with Audiobookshelf.
+    /// The screens, in the tabs' order, which the ⌘-numbers follow: those of the kinds of media the server is for, so
+    /// Books only on a server with Audiobookshelf, and Discover only on one for movies or shows.
     var sections: [ContentView.Section] {
-        ContentView.Section.allCases.filter { $0 != .books || ServerParts.shared.has("books") }
+        let parts = ServerParts.shared
+        return ContentView.Section.allCases.filter {
+            switch $0 {
+            case .books: parts.has("books")
+            case .movies: parts.offers("movies")
+            case .shows: parts.offers("shows")
+            case .requests: parts.offersVideo
+            case .home, .downloads: true
+            }
+        }
     }
 
     /// While it changes, again every five seconds, for as long as what asked is on show. A read can fail then too, as its

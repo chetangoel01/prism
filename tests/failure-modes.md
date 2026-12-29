@@ -2017,3 +2017,17 @@ The small ones of the same review (Dec 23, 2026)
      Discover stays empty; it shows in a reply or a file but its own; or the kept helper goes on without it. (The server
      asks Hardcover whose it is first, keeps it in `hardcover-token.json`, and the kept helper starts again when that
      file changes.) `tests/hardcover.py`
+735. A server set up for some kinds of media installs, starts or links what the others need, makes their folders, or
+     shows their tabs, Discover or words in the apps; one set up again for fewer keeps the others' services running, and
+     one set up before setup asked loses any. (Setup's answers name the kinds; none means all three. Setup stops the
+     services the kinds left out and keeps their media, settings and programs. The helper's serverInfo says which kinds
+     the server is for, refuses Discover's calls on one for neither movies nor shows, and leaves out of its lists the
+     titles of a kind it isn't for, and the media selector's jobs for one.) `tests/kinds.py`; the apps by hand, with
+     `MEDIA_MANAGER_STAND_IN_MEDIA`.
+736. A server for books has no way to get one: Get Ebook and Get Audiobook are missing, or Shelfmark sends a book
+     somewhere the book folder isn't, to a direct-download site, or to AudiobookBay, which a new server never set up; or
+     it runs as python3, so macOS can't say which program asks about the media, signs in with its own password, or is
+     built again at every run. (Setup builds Shelfmark from its pinned release with uv and Node, runs it on a copy of
+     Python named shelfmark, gives it the one password, Prowlarr and qBittorrent, and keeps Prowlarr as the source for
+     both formats in `settings.json`. In Docker it is a container in the books profile.) `tests/kinds.py`;
+     `tests/vm.py kinds`.

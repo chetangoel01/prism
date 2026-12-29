@@ -49,7 +49,8 @@ SERVICES = [e('jellyfin', 'done', 'Movies and Shows libraries, hardware encoding
             e('sonarr', 'done', 'Folders and download client set.', progress=0.48),
             e('prowlarr', 'done', 'Linked to Radarr and Sonarr.', progress=0.54)]
 SEERR = e('seerr', 'running', 'Building, about a minute.', progress=0.58, left=360)
-REST = [e('seerr', 'done', 'Set up.', progress=0.7), e('audiobookshelf', 'done', 'Set up.', progress=0.76),
+REST = [e('seerr', 'done', 'Set up.', progress=0.7), e('audiobookshelf', 'done', 'Set up.', progress=0.74),
+        e('shelfmark', 'done', 'Set up.', progress=0.78),
         e('qbittorrent', 'done', 'Set up behind the VPN.', progress=0.82),
         e('bazarr', 'done', 'Set up.', progress=0.86),
         e('frontdoor', 'done', 'Your devices can connect.', progress=0.9)]
@@ -64,6 +65,20 @@ STOPPED = 'Setup stopped. Run it again to carry on where it left off.'
 TODO = [{'id': 'indexer', 'url': 'http://127.0.0.1:9696'}, {'id': 'password', 'new': True}, {'id': 'vpn'},
         {'id': 'autologin'}]
 RUNNING = START + ROOT_STEP + PYTHON + SIGNED_IN + SERVICES + [SEERR]
+# A server for books alone: what only movies and shows need is skipped, and its rows aren't there.
+UNNEEDED = [e(service, 'skipped', 'The kinds of media chosen don’t need it.', unneeded=True)
+            for service in ('jellyfin', 'radarr', 'sonarr', 'seerr', 'bazarr')]
+BOOKS_ONLY = {**ANSWERS, 'kinds': ['books']}
+RUNNING_BOOKS = START + ROOT_STEP + PYTHON + UNNEEDED + SIGNED_IN + [
+    e('prowlarr', 'done', 'Set up.', progress=0.5),
+    e('audiobookshelf', 'done', 'Set up.', progress=0.6),
+    e('shelfmark', 'running', 'Building and setting up Shelfmark, which takes a few minutes.', progress=0.7, left=200)]
+# One for movies alone: Radarr's row is its own.
+MOVIES_ONLY = {**ANSWERS, 'kinds': ['movies']}
+RUNNING_MOVIES = START + ROOT_STEP + PYTHON + [
+    e(service, 'skipped', 'The kinds of media chosen don’t need it.', unneeded=True)
+    for service in ('sonarr', 'audiobookshelf', 'shelfmark')] + SIGNED_IN + SERVICES[:2] + [
+    e('prowlarr', 'done', 'Linked to Radarr.', progress=0.54), SEERR]
 # In Terminal: setup.sh's part, then setup.py, which asks for the password itself.
 TERMINAL = [e('run', 'running', mode='terminal', pid=5151), e('checks', 'done'),
             e('questions', 'done', 'Media Drive, Studio, a VPN with port forwarding.'), e('clt', 'skipped'),
@@ -119,6 +134,17 @@ SHOTS = {
                    {'notes.conf': 'Proton VPN, account notes\n'}),
     # TVs on this home network said yes to: the toggle comes on from the answers file.
     'b1-tvs': ('setup:questions', [], {**ANSWERS, 'tvs': True}, 'Removable Volumes', {}),
+    # Books alone ticked, from the answers file: Movies and TV Shows unticked, Books greyed, as one must stay, and the
+    # line under them and the media folder's name only what books need.
+    'b1-books-only': ('setup:questions', [], BOOKS_ONLY, 'Removable Volumes', {}),
+    'b2-books-only': ('setup:install', RUNNING_BOOKS, BOOKS_ONLY, 'Removable Volumes', {}),
+    'b3-books-only': ('setup:install', RUNNING_BOOKS + [
+        e('shelfmark', 'done', 'Set up.', progress=0.8), e('qbittorrent', 'done', 'Set up behind the VPN.'),
+        e('frontdoor', 'done', 'Your devices can connect.', progress=0.9),
+        e('allow.audiobookshelf', 'done', listed='Audiobookshelf', pane='Removable Volumes', progress=0.92),
+        e('allow.shelfmark', 'asking', listed='shelfmark', pane='Removable Volumes', progress=0.94)],
+        BOOKS_ONLY, 'Removable Volumes', {}),
+    'b2-movies-only': ('setup:install', RUNNING_MOVIES, MOVIES_ONLY, 'Removable Volumes', {}),
     'b2-password': ('setup:install', START + [
         e('password', 'asking', 'Prism’s setup needs your Mac’s password once, for Tailscale and the VPN.')], ANSWERS,
         'Removable Volumes', {}),

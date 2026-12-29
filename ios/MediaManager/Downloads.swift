@@ -81,8 +81,8 @@ struct DownloadsList: View {
             } else if store.downloads == nil {
                 ProgressView().frame(maxWidth: .infinity)
             } else if problems.isEmpty, going.isEmpty, finding.isEmpty, later.isEmpty {
-                Text(!ServerParts.shared.has("vpn") ? ServerParts.shared.cannotDownload : ServerParts.shared.has("books")
-                     ? "Requested movies, shows and books download here." : "Requested movies and shows download here.").foregroundStyle(.secondary)
+                Text(!ServerParts.shared.has("vpn") ? ServerParts.shared.cannotDownload
+                     : "Requested \(ServerParts.shared.requestable.lowercased()) download here.").foregroundStyle(.secondary)
             }
             ForEach(finding) { title in
                 opening(title.picture) { FindingRow(finding: title) }
@@ -115,7 +115,7 @@ struct DownloadsList: View {
         if !coming.isEmpty || phone.titles.isEmpty {
             Section("To This \(UIDevice.current.model)") {
                 if coming.isEmpty {
-                    Text("Download a movie or an episode from its page to watch it without \(Helper.serverName).").foregroundStyle(.secondary)
+                    Text("Download \(keepable) from its page to play it without \(Helper.serverName).").foregroundStyle(.secondary)
                 }
                 ForEach(coming) { wanted in
                     let isFinishing = phone.state(of: wanted.playable) == .downloading(1)
@@ -144,6 +144,14 @@ struct DownloadsList: View {
     }
 
     private func symbol(_ playable: Playable) -> String { playable.kind.symbol }
+
+    /// "a movie, an episode or a book": what this phone can keep, of the kinds of media the server is for.
+    private var keepable: String {
+        let names = [("movies", "a movie"), ("shows", "an episode"), ("books", "a book")]
+            .filter { ServerParts.shared.offers($0.0) }.map(\.1)
+        guard let last = names.last else { return "a title" }
+        return names.count > 1 ? names.dropLast().joined(separator: ", ") + " or " + last : last
+    }
 
     // MARK: History
 

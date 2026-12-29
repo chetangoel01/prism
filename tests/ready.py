@@ -99,7 +99,7 @@ def run(h):
     }
     for action, reply in replies.items():
         h.ACTIONS[action] = (fake(action, reply), h.ACTIONS[action][1])
-    h.server_parts = lambda: ['books']
+    h.server_parts = lambda: ['movies', 'shows', 'books']
     h.kept_preferences = lambda: ({}, 0)
     h.hidden_services = lambda: ''
     own_read_again = h.read_again

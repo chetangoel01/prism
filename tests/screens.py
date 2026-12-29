@@ -75,6 +75,15 @@ SHOTS = {
     'books-token-new': ('new', 'Books', 'books:discover hardcover:add parts:books,vpn,smallerCopies', 'Both'),
     'books-token-wrong': ('new', 'Books', 'books:discover hardcover:wrong parts:books,vpn,smallerCopies', 'Light'),
     'settings-books-new': ('new', 'Home', 'window:settings settings:books parts:books,vpn,smallerCopies', 'Both'),
+    # A server set up for some kinds of media only ("media:", as setup's answers name them): for books alone, the tabs
+    # are Home, Books and Downloads, and Home and Downloads point to Books; for movies alone, no TV Shows tab, and Home
+    # says No Movies Yet. Settings has no Discover page without movies or shows.
+    'home-books-only': ('new', 'Home', 'media:books', 'Both'),
+    'home-books-only-busy': ('busy', 'Home', 'media:books', 'Both'),
+    'downloads-books-only': ('new', 'Downloads', 'media:books', 'Light'),
+    'settings-books-only': ('new', 'Home', 'window:settings settings:books media:books', 'Light'),
+    'home-movies-only': ('new', 'Home', 'media:movies', 'Both'),
+    'discover-movies-only': ('busy', 'Discover', 'media:movies', 'Light'),
     'home-real': ('real', 'Home', '', 'Both'),
     'home-real-narrow': ('real', 'Home', 'size:940x600', 'Both'),
     'home-real-end': ('real', 'Home', 'scroll:end', 'Both'),
@@ -221,6 +230,13 @@ SHOTS = {
     'downloads-without-parts': ('busy', 'Downloads', 'parts:smallerCopies', 'Light'),
     'popover-without-parts': ('busy', 'Home', 'popover:1 parts:smallerCopies', 'Both'),
     'server-details-without-parts': ('busy', 'Home', 'window:server parts:smallerCopies', 'Both'),
+    # On the server's own Mac, set up for books alone: Kinds of Media, and its Change… with movies and TV shows ticked
+    # too; then one for all three with books unticked.
+    'server-details-kinds': ('new', 'Home', 'window:server servermac:books media:books', 'Both'),
+    'server-details-kinds-more': ('new', 'Home', 'window:server servermac:books media:books kinds:movies,shows,books',
+                                  'Both'),
+    'server-details-kinds-fewer': ('busy', 'Home', 'window:server servermac:movies,shows,books kinds:movies,shows',
+                                   'Light'),
     'settings-without-parts': ('busy', 'Home', 'window:settings settings:downloads parts:smallerCopies', 'Both'),
     # ⌘5 and ⌘6 from Home, once the server has said what it has (⌘9, which is nothing, three times to wait): without
     # Books, ⌘5 is Downloads and ⌘6 nothing; with Books, ⌘5 is Books and ⌘6 Downloads.
@@ -470,6 +486,9 @@ def shoot(name, shot):
     parts = next((word[6:] for word in state.split() if word.startswith('parts:')), None)
     if parts is not None:
         environment['MEDIA_MANAGER_STAND_IN_PARTS'] = '' if parts == 'none' else parts
+    media = next((word[6:] for word in state.split() if word.startswith('media:')), None)
+    if media is not None:
+        environment['MEDIA_MANAGER_STAND_IN_MEDIA'] = media
     sites = next((word[10:] for word in state.split() if word.startswith('vpn-sites:')), None)
     if sites:
         environment['MEDIA_MANAGER_FIXTURE_VPN_SITES'] = sites.replace('+', ' ')

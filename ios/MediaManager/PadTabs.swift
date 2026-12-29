@@ -6,9 +6,22 @@ struct PadTabs: View {
     enum Section: String {
         case home, requests, movies, shows, books, downloads, search
 
-        /// The Mac's six, in its order, which ⌘1 to ⌘6 follow; five where the server has no books.
+        /// The Mac's six, in its order, which ⌘1 to ⌘6 follow: those of the kinds of media the server is for.
         static var numbered: [Section] {
-            [.home, .requests, .movies, .shows, .books, .downloads].filter { $0 != .books || ServerParts.shared.has("books") }
+            [.home, .requests, .movies, .shows, .books, .downloads].filter(\.isOffered)
+        }
+
+        /// Whether the server is for what this tab shows: Books only with Audiobookshelf, Movies and TV Shows each for
+        /// its kind, and Discover and its search for either.
+        var isOffered: Bool {
+            let parts = ServerParts.shared
+            switch self {
+            case .books: return parts.has("books")
+            case .movies: return parts.offers("movies")
+            case .shows: return parts.offers("shows")
+            case .requests, .search: return parts.offersVideo
+            case .home, .downloads: return true
+            }
         }
 
         var name: String {
@@ -38,15 +51,23 @@ struct PadTabs: View {
     var body: some View {
         TabView(selection: $pad.section) {
             Tab(Section.home.name, systemImage: "house", value: Section.home) { PadHome().isPageOfTab() }
-            Tab(Section.requests.name, systemImage: "sparkles", value: Section.requests) { PadDiscover().isPageOfTab() }
-            Tab(Section.movies.name, systemImage: "film", value: Section.movies) { PadLibrary(kind: .movies).isPageOfTab() }
-            Tab(Section.shows.name, systemImage: "tv", value: Section.shows) { PadLibrary(kind: .shows).isPageOfTab() }
+            if Section.requests.isOffered {
+                Tab(Section.requests.name, systemImage: "sparkles", value: Section.requests) { PadDiscover().isPageOfTab() }
+            }
+            if Section.movies.isOffered {
+                Tab(Section.movies.name, systemImage: "film", value: Section.movies) { PadLibrary(kind: .movies).isPageOfTab() }
+            }
+            if Section.shows.isOffered {
+                Tab(Section.shows.name, systemImage: "tv", value: Section.shows) { PadLibrary(kind: .shows).isPageOfTab() }
+            }
             if ServerParts.shared.has("books") {
                 Tab(Section.books.name, systemImage: "books.vertical", value: Section.books) { PadBooks().isPageOfTab() }
             }
             Tab(Section.downloads.name, systemImage: "arrow.down.circle", value: Section.downloads) { PadDownloads().isPageOfTab() }
                 .needsYou(store.problems, counted: pad.showsSidebar)
-            Tab(value: Section.search, role: .search) { PadSearch().isPageOfTab() }
+            if Section.search.isOffered {
+                Tab(value: Section.search, role: .search) { PadSearch().isPageOfTab() }
+            }
         }
         .tabViewStyle(.sidebarAdaptable)
         .defaultAdaptableTabBarPlacement(Preview.word("sidebar") == nil ? .tabBar : .sidebar)
@@ -61,9 +82,10 @@ struct PadTabs: View {
         // pages keep the app's own colour (isPageOfTab).
         .tint(pad.showsSidebar && scheme == .dark ? Color(white: 0.46) : .primary)
         .onChange(of: pad.section, initial: true) { places.tab = pad.section }
-        // Books on show, and the server turns out to have none.
-        .onChange(of: ServerParts.shared.has("books")) { _, has in
-            if !has, pad.section == .books { pad.section = .home }
+        // A tab on show, and the server turns out not to be for what it shows: Books without Audiobookshelf, Movies or
+        // TV Shows without its kind, Discover and its search without either.
+        .onChange(of: [ServerParts.shared.has("books"), ServerParts.shared.offers("movies"), ServerParts.shared.offers("shows")]) {
+            if !pad.section.isOffered { pad.section = .home }
         }
         // A tapped notification about a download, or about the server.
         .onChange(of: store.following, initial: true) {

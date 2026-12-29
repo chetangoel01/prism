@@ -25,7 +25,9 @@ struct SettingsView: View {
             if ServerParts.shared.has("books") {
                 SwiftUI.Tab("Books", systemImage: "book", value: Page.books) { BookSettings() }
             }
-            SwiftUI.Tab("Discover", systemImage: "sparkles", value: Page.discover) { DiscoverSettings() }
+            if ServerParts.shared.offersVideo {
+                SwiftUI.Tab("Discover", systemImage: "sparkles", value: Page.discover) { DiscoverSettings() }
+            }
             SwiftUI.Tab("Devices", systemImage: "laptopcomputer.and.iphone", value: Page.devices) {
                 Form { DeviceSettings() }.settingsPage()
             }

@@ -31,7 +31,7 @@ STATE=$SERVER/state
 LOGS=$HOME/Library/Logs/media-server
 SIGNING=$HOME/Library/Keychains/media-manager-signing.keychain-db
 # The programs setup signs, by their signing identifiers, which macOS's privacy settings list.
-SIGNED='helper audiobookshelf seerr bazarr radarr sonarr prowlarr qbittorrent-nox'
+SIGNED='helper audiobookshelf shelfmark seerr bazarr radarr sonarr prowlarr qbittorrent-nox'
 # Caches that builds setup ran made before setup kept them in ~/media-server/apps: npm's, pnpm's, node-gyp's, pip's, and
 # Next.js's settings. Each goes only if it was made while setup ran (uninstall-root.sh's rule).
 CACHES='.npm Library/pnpm Library/Caches/pnpm Library/Caches/node-gyp Library/Caches/pip Library/Preferences/nextjs-nodejs'

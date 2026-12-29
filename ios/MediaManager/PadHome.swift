@@ -127,16 +127,38 @@ struct PadHome: View {
         }
     }
 
-    /// The library read with no movie or show in it, or not read though the downloads were.
+    /// The library read with no movie or show in it, or not read though the downloads were. On a server for books
+    /// alone, the books read with none in them.
     private var hasNoTitles: Bool {
+        guard ServerParts.shared.offersVideo else { return store.books?.books.isEmpty == true }
         guard let library = store.library else { return store.libraryFailure != nil }
         return (library.movies ?? []).isEmpty && (library.shows ?? []).isEmpty
     }
 
-    /// No movie or show to show: why, and the way to one. `isComing` while something is on its way.
+    /// None of what the server is for to show: why, and the way to some. `isComing` while something is on its way.
     @ViewBuilder private func noTitles(isComing: Bool) -> some View {
-        let silent = [("radarr", "Radarr"), ("sonarr", "Sonarr")].filter { store.library?.errors.contains($0.0) == true }.map(\.1)
-        if store.library == nil {
+        let parts = ServerParts.shared, nothing = parts.nothingYet
+        let silent = parts.managers.filter { store.library?.errors.contains($0.id) == true }.map(\.name)
+        if !parts.offersVideo {
+            if let books = store.books?.books {
+                if books.isEmpty {
+                    EmptyScreen(title: nothing.title, symbol: nothing.symbol,
+                                message: isComing ? "What’s downloading shows here once it’s done."
+                                                  : "\(nothing.find) It shows here once it has downloaded.",
+                                action: ("Go to Books", { pad.section = .books }))
+                } else {
+                    // Books, and none of them started or on its way.
+                    EmptyScreen(title: "Nothing Started Yet", symbol: "books.vertical",
+                                message: "The books you read or listen to show here.",
+                                action: ("Go to Books", { pad.section = .books }))
+                }
+            } else if let failure = store.booksFailure {
+                EmptyScreen(title: "Couldn’t Load Your Books", symbol: "exclamationmark.triangle", message: failure,
+                            action: ("Try Again", { Task { await store.refreshEverything() } }))
+            } else {
+                ProgressView()
+            }
+        } else if store.library == nil {
             if let failure = store.libraryFailure {
                 EmptyScreen(title: "Couldn’t Load Your Library", symbol: "exclamationmark.triangle", message: failure,
                             action: ("Try Again", { Task { await store.refreshEverything() } }))
@@ -148,9 +170,9 @@ struct PadHome: View {
                         message: silent.count == 1 ? "\(silent[0]) isn’t answering." : "Radarr and Sonarr aren’t answering.",
                         action: ("Open Settings", { pad.settings = SettingsPage.services.path }))
         } else {
-            EmptyScreen(title: "No Movies or Shows Yet", symbol: "film.stack",
+            EmptyScreen(title: nothing.title, symbol: nothing.symbol,
                         message: isComing ? "What’s downloading shows here once it’s done."
-                                          : "Find something to watch in Discover. It shows here once it has downloaded.",
+                                          : "\(nothing.find) It shows here once it has downloaded.",
                         action: ("Go to Discover", { pad.section = .requests }))
         }
     }

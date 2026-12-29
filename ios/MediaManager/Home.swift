@@ -2,10 +2,11 @@ import SwiftUI
 
 /// What's going on: what needs attention, what the person is part way through, what is
 /// downloading, what just arrived and the person's own videos. With no movie or show yet, it says so, and how to get
-/// one, rather than show nothing.
+/// one, rather than show nothing; on a server for books alone, with no book yet or none started.
 struct HomeScreen: View {
     let openDownloads: () -> Void
     let openDiscover: () -> Void
+    var openBooks: () -> Void = {}
     @Environment(Store.self) private var store
     /// The page Settings opens on, while it is open.
     @State private var settings = Preview.word("settings").map { SettingsPage(rawValue: $0)?.path ?? [] }
@@ -125,16 +126,20 @@ struct HomeScreen: View {
     /// No movie or show to show: why, and the way to one. With nothing read from the server at all, the screen says
     /// that it isn't answering instead, below.
     @ViewBuilder private var noTitles: some View {
-        if let library = store.library {
+        let parts = ServerParts.shared
+        if !parts.offersVideo {
+            noBooks
+        } else if let library = store.library {
             if (library.movies ?? []).isEmpty, (library.shows ?? []).isEmpty {
-                let silent = [("radarr", "Radarr"), ("sonarr", "Sonarr")].filter { library.errors.contains($0.0) }.map(\.1)
+                let silent = parts.managers.filter { library.errors.contains($0.id) }.map(\.name)
+                let nothing = parts.nothingYet
                 if !silent.isEmpty {
                     EmptyScreen(title: "Couldn’t Read Your Library", symbol: "exclamationmark.triangle",
                                 message: silent.count == 1 ? "\(silent[0]) isn’t answering." : "Radarr and Sonarr aren’t answering.",
                                 action: ("Open Settings", { settings = SettingsPage.services.path }))
                 } else {
-                    let screen = EmptyScreen(title: "No Movies or Shows Yet", symbol: "film.stack",
-                                             message: coming.isEmpty ? "Find something to watch in Discover. It shows here once it has downloaded."
+                    let screen = EmptyScreen(title: nothing.title, symbol: nothing.symbol,
+                                             message: coming.isEmpty ? "\(nothing.find) It shows here once it has downloaded."
                                                                      : "What’s downloading shows here once it’s done.",
                                              action: ("Go to Discover", openDiscover))
                     if coming.isEmpty, (library.videos ?? []).isEmpty {
@@ -149,6 +154,20 @@ struct HomeScreen: View {
         } else if let failure = store.libraryFailure, store.downloads != nil {
             EmptyScreen(title: "Couldn’t Load Your Library", symbol: "exclamationmark.triangle", message: failure,
                         action: ("Try Again", { Task { await store.refreshEverything() } }))
+        }
+    }
+
+    /// On a server for books alone, with nothing started or on its way: that there's no book yet, or none started,
+    /// and the way to Books. In most of the screen, so it sits in the middle.
+    @ViewBuilder private var noBooks: some View {
+        if let books = store.books?.books, store.listening.isEmpty, coming.isEmpty {
+            let nothing = ServerParts.shared.nothingYet
+            let screen = books.isEmpty
+                ? EmptyScreen(title: nothing.title, symbol: nothing.symbol,
+                              message: "\(nothing.find) It shows here once it has downloaded.", action: ("Go to Books", openBooks))
+                : EmptyScreen(title: "Nothing Started Yet", symbol: "books.vertical",
+                              message: "The books you read or listen to show here.", action: ("Go to Books", openBooks))
+            screen.containerRelativeFrame(.vertical) { length, _ in length * 0.8 }
         }
     }
 

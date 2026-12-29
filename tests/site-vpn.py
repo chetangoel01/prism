@@ -564,7 +564,7 @@ def setup_checks(home):
 
     def said():
         try:
-            setup.docker_checks(True)
+            setup.docker_checks(True, setup.ALL_NEEDED)
         except Stopped as words:
             return str(words)
         return None

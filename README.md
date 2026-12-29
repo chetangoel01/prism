@@ -122,7 +122,9 @@ Server Details. The window follows the Mac's light or dark appearance.
   audiobook reads along: Listen Along plays it under the text, the sentence being read is marked, and a click on a
   sentence moves the audiobook there.
 - **Server Details** is a window from the capsule's popover: the VPN's state and country, the speed limits, whether each
-  service is running, and which indexers are failing. A service can be restarted from there after a confirmation.
+  service is running, and which indexers are failing. A service can be restarted from there after a confirmation. On
+  the server's own Mac, when setup made it, it also has Setup: Kinds of Media, whose Change… asks setup's first
+  question again with what the server is for ticked and runs setup with the new answer; Repair…; and the VPN file.
 - **Settings** (⌘,) has General, Playback, Downloads, Books, Discover and Devices. What a page marks All devices is
   kept on the server, so every Mac, iPhone and iPad uses the same: audio and subtitle languages, the shows whose picks
   are remembered, the reader's look, the audiobook speed, your streaming services and which ratings show. The rest is
@@ -240,7 +242,7 @@ has: the helper lists them as `parts`, and refuses an action for a part it hasn'
 | Audiobookshelf | The Books tab | Setup |
 | A VPN | Downloads, speed limits, the queue and the VPN's country | Setup, with a WireGuard config |
 | Jellyfin's ffmpeg | Smaller copies to download (1440p, 1080p, 720p), and away streams that keep HDR | Setup on a Mac (Jellyfin's own, with VideoToolbox) |
-| Shelfmark | Book downloads, Get Ebook and Get Audiobook | `shelfmark` in `settings.json`: its `url` and `login` |
+| Shelfmark | Book downloads, Get Ebook and Get Audiobook | Setup, on a server for books; or `shelfmark` in `settings.json`: its `url` and `login`, and `sources`, the release source for each of `ebook` and `audiobook` (Prowlarr for both on a server setup made; `audiobookbay` for audiobooks where none are given) |
 | A Hardcover token | Book ratings, reviews and Books' Discover | Add Hardcover Token… in Books' Discover or Settings › Books, or `hardcover.token` in `settings.json` (a Hardcover API token without `Bearer`) |
 | A KOReader sync login | Reading places shared with KOReader | `koreader` in `settings.json`: `url`, `user` and `key`, the MD5 of the password |
 | The read-along aligner | Read Along and Listen Along | `aligner` in `settings.json`: the path of Storyteller's `align` |
@@ -515,8 +517,9 @@ either one's is higher (a file without the line counts as 0).
   never needs sudo on Linux. Without Docker's buildx, setup says so and uses Docker's older builder; install buildx
   (`docker-buildx-plugin` from Docker, `docker-buildx` on Ubuntu) to keep setup working once Docker removes that
   builder.
-- **What it asks.** Where the movies, shows and books go (`~/Media` unless you say), what your devices should call the
-  server, and where the VPN's WireGuard config file is. Downloads need a WireGuard VPN with port forwarding, such as
+- **What it asks.** What the server is for: movies, TV shows and books, each a yes unless you say no, and at least one
+  (run again, Return keeps the answers from before). Then where they go (`~/Media` unless you say), what your devices
+  should call the server, and where the VPN's WireGuard config file is. Downloads need a WireGuard VPN with port forwarding, such as
   Proton VPN; on Linux it has to be Proton VPN, the provider Gluetun asks for the port. The config can be skipped: the
   server then streams and takes requests but doesn't download, and running setup again with a config turns downloads on.
   A path to no file, or to a file that isn't a WireGuard config, is asked for again, and a file dragged in from Finder
@@ -526,21 +529,28 @@ either one's is higher (a file without the line counts as 0).
   apostrophe in its path is asked for again, as Docker can't be given one. A media folder in Documents, Desktop
   or Downloads, which macOS asks each service about, gets a word on that before setup makes anything there, and "Use it
   anyway? [Y/n]".
-- **What it sets up.** Jellyfin, Radarr, Sonarr, Prowlarr, Bazarr, Seerr and Audiobookshelf, each joined to the others,
-  and with a config, qBittorrent behind the VPN; then the helper and the front door, shared on your tailnet with
+- **What it sets up.** What the kinds of media chosen need, each joined to the others: for movies, Radarr; for TV shows,
+  Sonarr; for either, Jellyfin to watch them, Seerr for requests and Bazarr for subtitles; for books, Audiobookshelf
+  and Shelfmark, which finds books through Open Library and gets them through Prowlarr's sites and qBittorrent, into
+  the book folder (no direct-download sites).
+  Every server has Prowlarr, and with a config, qBittorrent behind the VPN; then the helper and the front door, shared on your tailnet with
   `tailscale serve`. Everything is in `~/media-server`: `data/` holds the services' own settings, `state/` the helper's
   (with `settings.json`), and on a Mac `apps/` the programs themselves. Setup's log is
   `~/Library/Logs/media-server/setup.log` on a Mac and `~/media-server/logs/setup.log` on Linux. A command that fails
   stops setup with the last five lines it printed and the log's place. Setup and the apps say Prism; the server's own
   parts keep the name Media Manager: the LaunchAgents `local.media-manager.*`, the folder `~/media-server`, the
-  container `media-manager`, and the API key and app name Jellyfin lists.
+  container `media-manager`, and the API key and app name Jellyfin lists. Set up again with more kinds (in Terminal,
+  or Kinds of Media in Server Details on the server's Mac), setup adds what the new ones need; with fewer, it stops
+  the services only the others needed and keeps their media, settings and programs; the apps then show only the kinds
+  the server is for (no TV Shows tab on a server for movies alone, and no Discover on one for books alone).
   - On a Mac, each service is a LaunchAgent (`local.media-manager.<service>`) that starts at login, and Tailscale,
     unless it is already signed in, runs as Homebrew's root service, so it starts at boot. The VPN is a WireGuard tunnel
     run by a root LaunchDaemon (`server/vpn.py`, installed by `server/install-vpn.sh`), which keeps qBittorrent on the
     tunnel and on the port it forwards, and binds it to nothing while the tunnel is down. Programs that use the media
     are signed with an identity setup makes on that Mac, so a permission macOS gives them outlasts updates. As each
     service starts, macOS shows a notice and lists it under Login Items in System Settings, as setup says: by the
-    service's name, as Seerr and Audiobookshelf run on copies of Node named for them, while the weekly update and the
+    service's name, as Seerr and Audiobookshelf run on copies of Node named for them and Bazarr and Shelfmark on copies
+    of Python, while the weekly update and the
     VPN's daemon show as python3. A Mac comes set to sleep, and a server asleep can't be reached, so setup's root step
     keeps it awake while it's plugged in (`pmset -c sleep 0`; the display still sleeps) and, where the Mac can, has it
     start up by itself after a power cut (`pmset -a autorestart 1`). Turn on automatic login, as setup's last lines
@@ -563,6 +573,7 @@ either one's is higher (a file without the line counts as 0).
   | Prowlarr | 9696 |
   | Seerr | 5055 |
   | Audiobookshelf | 13378 |
+  | Shelfmark | 8084 |
   | Bazarr | 6767 |
   | qBittorrent | 8080 |
   | The front door | 4171, and 4172 for the tailnet forward |
@@ -595,8 +606,10 @@ says so; setup writes its own files whole or not at all.
 Set Up writes the answers to `~/media-server/state/setup-answers.json` (mode 600): `media`, the folder's full path,
 `name`, `vpn`, the path of the app's copy of the WireGuard file, `~/media-server/state/setup-vpn.conf` (mode 600,
 deleted once the tunnel has its own), or null, and `tvs`, true or false, whether TVs on the home network use the
-server. Without `tvs`, as from a Prism from before it, the front door keeps the door it had. The app makes `movies`, `shows`, `books` and `downloads` in the folder,
-so setup never touches it and macOS asks only about the programs that use it. It copies its own `setup.sh` and `server/`
+server, and `kinds`, what the server is for: one or more of `movies`, `shows` and `books`. Without `tvs`, as from a
+Prism from before it, the front door keeps the door it had; without `kinds`, setup keeps the ones given before, or on a
+server set up before it asked, all three. The app makes a folder for each kind and `downloads` in the folder, so setup
+never touches it and macOS asks only about the programs that use it. It copies its own `setup.sh` and `server/`
 to `~/media-server/source`, so an update to the app can't change them mid-run, and starts
 `sh ~/media-server/source/setup.sh --answers <answers file>` as the LaunchAgent `local.media-manager.setup`, loaded
 with `launchctl bootstrap` from `~/media-server/state/setup-agent.plist`, so it never runs at login; its output goes to
@@ -628,12 +641,13 @@ JSON event:
 - By step: `run` carries the run's `mode` (`app` or `terminal`) and `pid`, setup.py's own once it starts, which Stop
   signals; `password` asking, in a run Prism started, carries the `parts` that need root and the `app`'s process;
   `tailscale` asking carries the sign-in's `link`; `allow.<program>` (helper, jellyfin, radarr, sonarr,
-  qbittorrent, audiobookshelf, bazarr) carries `listed`, the program as macOS names it, and `pane`, its Files & Folders
+  qbittorrent, audiobookshelf, shelfmark, bazarr) carries `listed`, the program as macOS names it, and `pane`, its Files & Folders
   setting, or one `allow` skipped stands for them all when the folder is on this Mac's own disk outside Documents,
   Desktop and Downloads; `ready` carries the server's `name` and `todo`: `indexer` (with `url`, while Prowlarr has
   none), `vpn`, `autologin` and `password`.
 - The other steps are `checks`, `questions`, `password`, `clt`, `homebrew`, `python`, `vpn`, `jellyfin`, `radarr`,
-  `sonarr`, `prowlarr`, `bazarr`, `seerr`, `audiobookshelf`, `qbittorrent` and `frontdoor`. A run ends with `run` done,
+  `sonarr`, `prowlarr`, `bazarr`, `seerr`, `audiobookshelf`, `shelfmark`, `qbittorrent` and `frontdoor`; a service the
+  kinds chosen don't need is skipped with `unneeded`. A run ends with `run` done,
   failed or stopped; one with no end whose process is gone stopped with its Terminal or the Mac. `setup.py --update`
   writes none.
 

@@ -10,16 +10,27 @@ struct SetupInstall: View {
         ("Apple’s command line tools", ["clt"]), ("Homebrew", ["homebrew", "python"]), ("Tailscale", ["tailscale"]),
         ("VPN tunnel", ["vpn"]), ("Jellyfin", ["jellyfin"]), ("Radarr and Sonarr", ["radarr", "sonarr"]),
         ("Prowlarr", ["prowlarr"]), ("Seerr", ["seerr"]), ("Audiobookshelf", ["audiobookshelf"]),
-        ("qBittorrent", ["qbittorrent"]), ("Bazarr", ["bazarr"]), ("Prism", ["frontdoor"]),
+        ("Shelfmark", ["shelfmark"]), ("qBittorrent", ["qbittorrent"]), ("Bazarr", ["bazarr"]), ("Prism", ["frontdoor"]),
     ]
     /// The steps A2 counts as Installing.
     static let services = ["vpn", "jellyfin", "radarr", "sonarr", "prowlarr", "bazarr", "seerr", "audiobookshelf",
-                           "qbittorrent", "frontdoor"]
+                           "shelfmark", "qbittorrent", "frontdoor"]
     /// Each program macOS asks about the media folder, in the order setup asks.
     static let programs: [(id: String, name: String)] = [
         ("helper", "Prism"), ("jellyfin", "Jellyfin"), ("radarr", "Radarr"), ("sonarr", "Sonarr"),
-        ("qbittorrent", "qBittorrent"), ("audiobookshelf", "Audiobookshelf"), ("bazarr", "Bazarr"),
+        ("qbittorrent", "qBittorrent"), ("audiobookshelf", "Audiobookshelf"), ("shelfmark", "Shelfmark"),
+        ("bazarr", "Bazarr"),
     ]
+
+    /// The rows of what setup installs for the kinds of media chosen: "Radarr" alone on a server for movies alone.
+    private var rows: [(name: String, steps: [String])] {
+        let kinds = setup.chosenKinds
+        return Self.rows.compactMap { row in
+            let steps = row.steps.filter { Setup.isNeeded($0, by: kinds) }
+            guard !steps.isEmpty else { return nil }
+            return (steps == row.steps ? row.name : steps.map(\.capitalized).joined(separator: " and "), steps)
+        }
+    }
 
     private var skipsAllow: Bool { setup.latest("allow")?.state == "skipped" }
     /// allow.helper asks early and the rest near the end, so B3 comes, gives way to B2, and comes back.
@@ -56,8 +67,9 @@ struct SetupInstall: View {
                 }
                 // Two columns, so every row is in sight in a window of a usual size; in a short one, they scroll as one.
                 ScrollView {
+                    let rows = rows, half = (rows.count + 1) / 2
                     HStack(alignment: .top, spacing: 12) {
-                        ForEach([Self.rows.prefix(6), Self.rows.suffix(6)], id: \.first?.name) { column in
+                        ForEach([rows.prefix(half), rows.dropFirst(half)], id: \.first?.name) { column in
                             GroupBox {
                                 VStack(alignment: .leading, spacing: 0) {
                                     ForEach(Array(column.enumerated()), id: \.element.name) { index, row in
@@ -96,7 +108,9 @@ struct SetupInstall: View {
     }
 
     private var allow: some View {
-        let events = Self.programs.map { (program: $0, event: setup.latest("allow." + $0.id)) }
+        let kinds = setup.chosenKinds
+        let events = Self.programs.filter { Setup.isNeeded($0.id, by: kinds) }
+            .map { (program: $0, event: setup.latest("allow." + $0.id)) }
         // In the order macOS asks; the ones still to come after.
         let ordered = events.filter { $0.event != nil }.sorted { $0.event!.t < $1.event!.t }
             + events.filter { $0.event == nil }

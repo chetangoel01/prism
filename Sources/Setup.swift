@@ -59,6 +59,44 @@ import SwiftUI
     private(set) var answers: [String: String] = [:]
     /// Its answer for TVs on this home network, which connect through the front door's door there, without Tailscale.
     private(set) var tvs = false
+    /// Its answer for what the server is for, in setup's words and order: movies, shows and books. None from a Prism
+    /// from before it asked, and setup keeps the kinds given before.
+    private(set) var kinds: [String]?
+    /// The kinds of media setup offers, in its order, as its answers name them.
+    static let allKinds = ["movies", "shows", "books"]
+    /// The services each kind needs, as setup.py's NEEDED has them. Any other, such as Prowlarr, every server has.
+    static let needs = ["movies": ["jellyfin", "radarr", "seerr", "bazarr"], "shows": ["jellyfin", "sonarr", "seerr", "bazarr"],
+                        "books": ["audiobookshelf", "shelfmark"]]
+
+    /// Each kind of media setup offers, as its answers name it and as the apps show it, in setup's order.
+    static let kindNames = [("movies", "Movies"), ("shows", "TV Shows"), ("books", "Books")]
+
+    /// Whether setup installs this service for these kinds of media.
+    static func isNeeded(_ service: String, by kinds: [String]) -> Bool {
+        !needs.values.joined().contains(service) || kinds.contains { needs[$0]?.contains(service) == true }
+    }
+
+    /// "Jellyfin, Radarr, Seerr and Bazarr": the programs Prism installs for these kinds, beside Prowlarr and the
+    /// downloads, which every server has.
+    static func programs(for kinds: [String]) -> String {
+        listed(["Jellyfin", "Radarr", "Sonarr", "Seerr", "Bazarr", "Audiobookshelf", "Shelfmark"]
+            .filter { isNeeded($0.lowercased(), by: kinds) })
+    }
+
+    /// "Movies, TV Shows and Books": these kinds by their names, in setup's order.
+    static func named(_ kinds: [String]) -> String {
+        listed(kindNames.filter { kinds.contains($0.0) }.map(\.1))
+    }
+
+    /// "movies and TV shows": these kinds as a sentence says them, as setup.py's MEDIA_KINDS does.
+    static func inWords(_ kinds: [String]) -> String {
+        listed(kindNames.filter { kinds.contains($0.0) }.map { $0.0 == "shows" ? "TV shows" : $0.0 })
+    }
+
+    /// Words as a sentence lists them: "a, b and c".
+    static func listed(_ words: [String]) -> String {
+        words.count < 2 ? words.joined() : words.dropLast().joined(separator: ", ") + " and " + words.last!
+    }
     /// The job is loaded, or the run's process is alive and is setup.
     private(set) var isAlive = false
     /// Stored, not worked out from the events, so the app's scenes are drawn again only when it changes.
@@ -190,6 +228,8 @@ import SwiftUI
         if given != answers { answers = given }
         let givenTVs = (object as? [String: Any])?["tvs"] as? Bool ?? false
         if givenTVs != tvs { tvs = givenTVs }
+        let givenKinds = (object as? [String: Any])?["kinds"] as? [String]
+        if givenKinds != kinds { kinds = givenKinds }
         if showsDetails {
             let tail = (try? FileHandle(forReadingFrom: Self.log)).flatMap { handle -> Data? in
                 defer { try? handle.close() }
@@ -250,8 +290,9 @@ import SwiftUI
 
     // MARK: Starting and stopping
 
-    /// Set Up: the media folders, the WireGuard file and the answers, then the job.
-    func start(media: URL, name: String, vpn: URL?, tvs: Bool) async throws {
+    /// Set Up: the media folders, the WireGuard file and the answers, then the job. `kinds` is what the server is for,
+    /// from `allKinds`.
+    func start(media: URL, name: String, vpn: URL?, tvs: Bool, kinds: [String]) async throws {
         guard !Self.isReplay else { return }
         let files = FileManager.default
         var isFolder: ObjCBool = false
@@ -259,8 +300,11 @@ import SwiftUI
             throw Helper.Failure.refused("“\(media.lastPathComponent)” isn’t a folder. Choose the folder for your media.")
         }
         try files.createDirectory(at: Self.state, withIntermediateDirectories: true)
-        // Made here, so setup never touches the media folder and macOS asks only about the programs that use it.
-        for folder in ["movies", "shows", "books", "downloads"] {
+        // Made here, so setup never touches the media folder and macOS asks only about the programs that use it. Only
+        // the kinds' own, so a server for books alone has no movies or shows folder.
+        let kinds = Self.allKinds.filter(kinds.contains)
+        guard !kinds.isEmpty else { throw Helper.Failure.refused("Choose Movies, TV Shows or Books.") }
+        for folder in kinds + ["downloads"] {
             try files.createDirectory(at: media.appending(path: folder), withIntermediateDirectories: true)
         }
         // Copied, because macOS asks a program launchd starts before it reads ~/Downloads.
@@ -271,7 +315,7 @@ import SwiftUI
             try? files.removeItem(at: Self.vpnCopy)     // Else setup.sh installs the one left waiting from before.
         }
         if vpn != nil { try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.vpnCopy.path) }
-        try writeAnswers(media: media.path, name: name, vpn: vpn == nil ? nil : Self.vpnCopy.path, tvs: tvs)
+        try writeAnswers(media: media.path, name: name, vpn: vpn == nil ? nil : Self.vpnCopy.path, tvs: tvs, kinds: kinds)
         try await launch()
     }
 
@@ -283,39 +327,66 @@ import SwiftUI
         guard let media = answers["media"], let name = answers["name"] else {
             throw Helper.Failure.refused("Setup’s answers are gone. Choose Change Answers.")
         }
-        try writeAnswers(media: media, name: name, vpn: answers["vpn"], tvs: tvs)
+        try writeAnswers(media: media, name: name, vpn: answers["vpn"], tvs: tvs, kinds: kinds)
         try await launch()
     }
 
     /// Choose VPN File… after a run without one, or Change VPN File… in Server Details: the same answers with this file,
     /// and setup again, which carries on, puts the new file in the tunnel's place and does only what's missing.
     func addVPN(_ vpn: URL) async throws {
-        let (media, name, tvs) = try given("Run setup again in Terminal with the VPN file.")
-        try await start(media: URL(filePath: media), name: name, vpn: vpn, tvs: tvs)
+        let (media, name, tvs, kinds) = try given("Run setup again in Terminal with the VPN file.")
+        try await start(media: URL(filePath: media), name: name, vpn: vpn, tvs: tvs, kinds: kinds)
     }
 
     /// Repair… in Server Details: setup again with the answers it was given and no new VPN file, which keeps the
     /// tunnel's, or the copy still waiting from a run that stopped before the tunnel took it. Each step does only
     /// what's missing, so it puts back whatever went.
     func repair() async throws {
-        let (media, name, tvs) = try given("Run setup again in Terminal.")
-        let waiting = FileManager.default.fileExists(atPath: Self.vpnCopy.path) ? Self.vpnCopy : nil
-        try await start(media: URL(filePath: media), name: name, vpn: waiting, tvs: tvs)
+        try await change(kinds: chosenKinds)
     }
 
-    /// The answers setup was given: this app's, or for a server set up in Terminal, setup.json's.
-    private func given(_ otherwise: String) throws -> (media: String, name: String, tvs: Bool) {
-        let saved = (try? Data(contentsOf: Self.state.appending(path: "setup.json")))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+    /// Kinds of Media's Change… in Server Details: setup again with its other answers as they were and these kinds. A
+    /// kind added gets what it needs, which setup installs as for a new server; one left out has the services only it
+    /// needed stopped, and its media, their settings and programs kept, so adding it again starts them as they were.
+    func change(kinds: [String]) async throws {
+        let (media, name, tvs, _) = try given("Run setup again in Terminal.")
+        let waiting = FileManager.default.fileExists(atPath: Self.vpnCopy.path) ? Self.vpnCopy : nil
+        try await start(media: URL(filePath: media), name: name, vpn: waiting, tvs: tvs, kinds: kinds)
+    }
+
+    /// Whether setup has the answers it was given, so Repair and Change… can run it again: not on a server set up
+    /// some other way, which keeps it as it is.
+    var hasAnswers: Bool { Preview.word("servermac") != nil || (try? given("")) != nil }
+
+    /// The answers setup was given: this app's, or for a server set up in Terminal, setup.json's. A server whose
+    /// answers name no kinds, set up before setup asked, is for all three.
+    func given(_ otherwise: String) throws -> (media: String, name: String, tvs: Bool, kinds: [String]) {
+        let saved = saved
         guard let media = answers["media"] ?? saved["media"] as? String,
               let name = answers["name"] ?? saved["name"] as? String else {
             throw Helper.Failure.refused("Setup’s answers are gone. " + otherwise)
         }
-        return (media, name, answers.isEmpty ? saved["tvs"] as? Bool ?? false : tvs)
+        return (media, name, answers.isEmpty ? saved["tvs"] as? Bool ?? false : tvs, chosenKinds)
     }
 
-    private func writeAnswers(media: String, name: String, vpn: String?, tvs: Bool) throws {
-        let written: [String: Any] = ["media": media, "name": name, "vpn": vpn ?? NSNull(), "tvs": tvs]
+    /// What the server is for: this app's answer, or setup.json's for a server set up in Terminal, or all three for
+    /// one set up before setup asked.
+    var chosenKinds: [String] {
+        let given = Preview.word("servermac").map { $0.split(separator: ",").map(String.init) }
+        let kinds = Self.allKinds.filter((given ?? kinds ?? saved["kinds"] as? [String] ?? Self.allKinds).contains)
+        return kinds.isEmpty ? Self.allKinds : kinds
+    }
+
+    /// What setup keeps of its runs, answers included: setup.json.
+    private var saved: [String: Any] {
+        (try? Data(contentsOf: Self.state.appending(path: "setup.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+    }
+
+    /// `kinds` nil, from a Prism from before setup asked, names none, and setup keeps the ones given before.
+    private func writeAnswers(media: String, name: String, vpn: String?, tvs: Bool, kinds: [String]?) throws {
+        var written: [String: Any] = ["media": media, "name": name, "vpn": vpn ?? NSNull(), "tvs": tvs]
+        if let kinds { written["kinds"] = kinds }
         let data = try JSONSerialization.data(withJSONObject: written)
         try? FileManager.default.removeItem(at: Self.answersFile)
         guard FileManager.default.createFile(atPath: Self.answersFile.path, contents: data,
@@ -323,6 +394,7 @@ import SwiftUI
         else { throw Helper.Failure.refused("Setup couldn’t save its answers in \(Self.state.path).") }
         answers = ["media": media, "name": name].merging(vpn.map { ["vpn": $0] } ?? [:]) { $1 }
         self.tvs = tvs
+        self.kinds = kinds
     }
 
     /// Copies the bundled setup, so an update to the app can't change it mid-run, and starts it in this person's

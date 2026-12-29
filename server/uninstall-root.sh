@@ -49,10 +49,10 @@ VPN_PLIST=/Library/LaunchDaemons/$VPN_LABEL.plist
 VPN_PARENT="/Library/Application Support/Media Manager"
 VPN_LOG=/Library/Logs/media-manager-vpn.log
 # The formulae setup installs by name (the rest come with them): setup.sh's Python, as-root.sh's, and setup.py's.
-KNOWN='python@3.* node@22 ffmpeg qrencode unar cmake ninja pkgconf boost libtorrent-rasterbar qtbase qttools tailscale
+KNOWN='python@3.* node@22 ffmpeg qrencode unar uv cmake ninja pkgconf boost libtorrent-rasterbar qtbase qttools tailscale
 wireguard-go wireguard-tools'
 # The server's LaunchAgents, by the label's end: each service, the weekly update, and setup's own jobs.
-AGENTS='jellyfin radarr sonarr prowlarr bazarr seerr audiobookshelf qbittorrent frontdoor update setup media media-check'
+AGENTS='jellyfin radarr sonarr prowlarr bazarr seerr audiobookshelf shelfmark qbittorrent frontdoor update setup media media-check'
 
 usage() {
   echo "Usage: sh uninstall-root.sh list HOME [APP]"

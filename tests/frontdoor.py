@@ -316,7 +316,8 @@ def its_log(server):
 def missing_parts(server):
     """A server with none of the optional parts says so, and refuses their actions before anything runs."""
     data = server.helper({'action': 'serverInfo'}).get('data') or {}
-    check('serverInfo lists no optional parts', data.get('parts') == [], data)
+    # Its settings have Radarr and Sonarr, so it is for movies and shows, which parts names first.
+    check('serverInfo lists no optional parts, only the kinds it’s for', data.get('parts') == ['movies', 'shows'], data)
     for action, fields, sentence in (('restart', {'service': 'shelfmark'}, 'Media Server doesn’t have Shelfmark.'),
                                      ('restart', {'service': 'audiobookshelf'}, 'Media Server doesn’t have Audiobookshelf.'),
                                      ('restart', {'service': 'radarr'}, 'Media Server doesn’t have radarr.'),

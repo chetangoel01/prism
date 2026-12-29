@@ -12,6 +12,8 @@ on 127.0.0.1:4186, with streams on 4187. The TV starts with no key, for Connect,
 through the stand-in's own `allow`, as an iPhone would allow it. Nothing real changes. Look at the
 pictures: this is the check for how the app looks. They are in the TV's own look, as simctl can't change a TV's.
 MEDIA_MANAGER_FIXTURE=new runs the stand-in as a server just set up, with nothing in its library yet ("home").
+MEDIA_MANAGER_STAND_IN_MEDIA=books (or =movies, =shows, or two of them, comma-separated) runs it as a server set up for
+those kinds of media only: the sidebar then has only their tabs, and one for books alone opens on Audiobooks.
 """
 import importlib.util
 import os

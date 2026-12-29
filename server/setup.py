@@ -460,17 +460,34 @@ def media_check(media):
         event('allow.helper', 'done', listed=listed, pane=where)
 
 
+def formulae():
+    """Homebrew's formulae, or None where it can't say."""
+    listed = subprocess.run([BREW, 'list', '--formula', '-1'], capture_output=True, text=True)
+    return None if listed.returncode else set(listed.stdout.split())
+
+
 def brew(*packages, cask=False):
     """Homebrew's packages that are missing, installed, and in setup-added.txt with the formulae that came with them,
-    for the uninstall, which removes only what setup installed."""
-    missing = [p for p in packages if subprocess.run([BREW, 'list', *(['--cask'] if cask else []), p],
-                                                     capture_output=True).returncode]
+    for the uninstall, which removes only what setup installed: what Homebrew installed, also where it then failed, and
+    where it can't list its formulae, then or after, of those asked for, the ones installed."""
+    kind = ['--cask'] if cask else []
+
+    def there(name, listed=None):
+        return name in listed if listed is not None else not subprocess.run([BREW, 'list', *kind, name],
+                                                                            capture_output=True).returncode
+    missing = [p for p in packages if not there(p)]
     if missing:
-        before = set(output(BREW, 'list', '--formula', '-1').split())
-        run(BREW, 'install', '--quiet', *(['--cask'] if cask else []), *missing)
-        added = set(output(BREW, 'list', '--formula', '-1').split()) - before
-        with ADDED.open('a') as file:
-            file.writelines([f'cask {name}\n' for name in missing if cask] + [f'formula {name}\n' for name in sorted(added)])
+        before = formulae()
+        try:
+            run(BREW, 'install', '--quiet', *kind, *missing)
+        finally:
+            after = formulae()
+            installed = [name for name in missing if there(name, None if cask else after)]
+            added = (after - before if before is not None and after is not None else
+                     set() if cask else set(installed))
+            with ADDED.open('a') as file:
+                file.writelines([f'cask {name}\n' for name in installed if cask]
+                                + [f'formula {name}\n' for name in sorted(added)])
 
 
 def agent(service, arguments, environment=None, folder=None, after=None):

@@ -9,7 +9,9 @@
 # Tailscale and Apple's command line tools where setup installed them (server/uninstall-root.sh, which knows which).
 # Prism goes too, with its settings, pictures and offline downloads. What was on the Mac before setup stays, and so
 # does the media, unless the second question, or --media, says to delete it: the movies, shows, books and downloads
-# folders in the media folder setup made.
+# folders in the media folder setup made, by those names as setup wrote them, so never ~/Movies or ~/Downloads. Where
+# the part that needs root leaves something, setup's record of what it installed stays in ~/media-server, so the
+# uninstall, run again, can finish.
 #
 #     sh uninstall.sh [--list] [--yes] [--media | --keep-media]
 #
@@ -18,9 +20,10 @@
 #
 # Prism runs it as `uninstall.sh --yes [--media] --after-root --progress FILE --wait PID`, once it has run that part
 # itself (its own dialog names Prism). Each step goes to FILE, a line each, as uninstall-root.sh writes them: `step
-# SENTENCE` and `left SENTENCE`, then `quit` when only Prism's own files are left, which go once process PID, Prism,
-# has quit, and `end` after them. --list says, for Prism, `part SENTENCE` for each thing that goes, `stays SENTENCE`,
-# `media PATH` and `media-size SIZE` where there's media, and `root` when the part that needs root has something to do.
+# SENTENCE` and `left SENTENCE`, then `quit` when only Prism's own files are left, which go once process PID, Prism, has
+# quit, and `end` after them, or `end` alone where it stopped before. --list says, for Prism, `part SENTENCE` for each
+# thing that goes, `stays SENTENCE`, `media PATH` and `media-size SIZE` where there's media, and `root` when the part
+# that needs root has something to do.
 set -eu
 SOURCE=${PRISM_SOURCE:-https://raw.githubusercontent.com/chetangoel01/prism/main}
 SERVER=$HOME/media-server
@@ -119,25 +122,49 @@ prism_files() {
   done
 }
 
-# The size of the paths on stdin, a line each, as Finder gives it.
+# A command, ended after SECONDS, for one a slow disk can keep going, as du on a network disk: its status, or 143.
+within() {
+  seconds=$1
+  shift
+  "$@" &
+  pid=$!
+  (sleep "$seconds"; kill "$pid" 2>/dev/null) >/dev/null 2>&1 &
+  watch=$!
+  wait "$pid" && status=0 || status=$?
+  kill "$watch" 2>/dev/null || true
+  return "$status"
+}
+# The size of the paths on stdin, a line each, as Finder gives it, or nothing when du takes more than a minute.
 size() {
+  set --
   while IFS= read -r path; do
-    [ ! -e "$path" ] || du -sk "$path" 2>/dev/null || true
-  done | awk '{kb += $1} END {
+    [ ! -e "$path" ] || set -- "$@" "$path"
+  done
+  [ $# -gt 0 ] || { echo "0 KB"; return 0; }
+  # du says 1 where it can't read a folder, and sizes the rest.
+  sizes=$(within 60 du -sk "$@" 2>/dev/null) && status=0 || status=$?
+  [ "$status" -le 1 ] || return 0
+  printf '%s\n' "$sizes" | awk '{kb += $1} END {
     b = kb * 1024
     if (b >= 1e9) printf "%.1f GB", b / 1e9; else if (b >= 1e6) printf "%.0f MB", b / 1e6; else printf "%.0f KB", b / 1e3 }'
 }
+# A size, as " (SIZE)", where there is one.
+sized() { [ -z "$1" ] || printf ' (%s)' "$1"; }
 birth() { stat -f %B "$1" 2>/dev/null; }
 
-# The media folder setup made, from its answers, and the folders setup made in it.
+# The media folder setup made, from its answers, and the folders setup made in it, by their names as setup wrote them:
+# a Mac's disk ignores case, so in a home folder given as the media folder, movies is ~/Movies, which isn't setup's.
 media_folder=''
 if [ -f "$STATE/setup.json" ]; then
   media_folder=$(plutil -extract media raw -o - "$STATE/setup.json" 2>/dev/null) || media_folder=''
 fi
 media_parts=''
-if [ -n "$media_folder" ]; then
+if [ -n "$media_folder" ] && [ -d "$media_folder" ]; then
+  named=$(ls -1A "$media_folder" 2>/dev/null) || named=''
   for name in movies shows books downloads; do
-    [ ! -d "$media_folder/$name" ] || media_parts="$media_parts $name"
+    if [ -d "$media_folder/$name" ] && [ ! -L "$media_folder/$name" ] && printf '%s\n' "$named" | grep -qx "$name"; then
+      media_parts="$media_parts $name"
+    fi
   done
 fi
 
@@ -196,10 +223,10 @@ part() { parts="$parts$1
 stay() { stays="$stays$1
 "; }
 if [ -n "$(prism_files)" ]; then
-  part "Prism, with its settings, pictures and offline downloads ($(prism_files | size))"
+  part "Prism, with its settings, pictures and offline downloads$(sized "$(prism_files | size)")"
 fi
 if has services || [ -d "$SERVER" ]; then
-  part "The server’s services, and ~/media-server, with their apps, settings and logs ($(printf '%s\n' "$SERVER" "$LOGS" | size))"
+  part "The server’s services, and ~/media-server, with their apps, settings and logs$(sized "$(printf '%s\n' "$SERVER" "$LOGS" | size)")"
 fi
 has vpn && part "The VPN tunnel for downloads"
 has tailscale && part "Tailscale, which setup installed: this Mac leaves your tailnet"
@@ -233,7 +260,7 @@ stay "Anything that was on this Mac before setup"
 media_size='' media_stays=''
 if [ -n "$media_parts" ]; then
   media_size=$(for name in $media_parts; do echo "$media_folder/$name"; done | size)
-  media_stays="Your media in $media_folder: $(for name in $media_parts; do echo "$name"; done | commas) ($media_size), unless you choose to delete it
+  media_stays="Your media in $media_folder: $(for name in $media_parts; do echo "$name"; done | commas)$(sized "$media_size"), unless you choose to delete it
 "
 fi
 
@@ -242,7 +269,7 @@ if $list; then
   printf '%s' "$stays" | sed -n 's/^./stays &/p'
   if [ -n "$media_parts" ]; then
     echo "media $media_folder"
-    echo "media-size $media_size"
+    [ -z "$media_size" ] || echo "media-size $media_size"
   fi
   if has root; then echo root; fi
   exit 0
@@ -270,7 +297,7 @@ if ! $yes; then
   ask "Uninstall Prism? [y/N]" || { echo "Nothing was removed."; exit 0; }
   if [ -n "$media_parts" ] && [ -z "$media" ]; then
     # shellcheck disable=SC2086
-    if ask "Also delete your media, $(for name in $media_parts; do echo "$name"; done | commas) in $media_folder ($media_size)? It can’t be undone. [y/N]"; then
+    if ask "Also delete your media, $(for name in $media_parts; do echo "$name"; done | commas) in $media_folder$(sized "$media_size")? It can’t be undone. [y/N]"; then
       media=yes
     fi
   fi
@@ -284,6 +311,7 @@ if [ -z "$wait" ] && pgrep -xq MediaManager; then
   for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -xq MediaManager || break; sleep 1; done
 fi
 
+root_left=false
 jellyfin=''
 if has 'cask jellyfin'; then
   jellyfin=$(defaults read /Applications/Jellyfin.app/Contents/Info CFBundleIdentifier 2>/dev/null) || jellyfin=''
@@ -302,11 +330,14 @@ if ! $after_root; then
   run "$folder/uninstall-root.sh" remove "$me" "$HOME" "$progress" "$system_app" || status=$?
   case $status in
     0) ;;
-    1) LEFT="$LEFT
-$status" ;;     # It said what it left.
-    *) fail "The uninstall stopped on something it didn’t expect, before Prism’s own files. Run it again." ;;
+    3) root_left=true ;;     # It said what it left.
+    *) fail "The uninstall stopped on something it didn’t expect, before Prism’s own files. Run it again: it goes on from there." ;;
   esac
+elif [ "$progress" != - ] && grep -q '^left ' "$progress" 2>/dev/null; then
+  root_left=true     # Prism ran it, and it said what it left.
 fi
+if $root_left; then LEFT="$LEFT
+root"; fi
 
 # The server's passwords in the login Keychain, and setup's signing keychain, which is on the search list.
 if [ -n "$(keychain_items)" ] || [ -e "$SIGNING" ]; then
@@ -339,18 +370,32 @@ fi
 
 if [ -n "$caches" ]; then
   step "Removing what setup and the server made outside ~/media-server."
-  printf '%s' "$caches" | while IFS= read -r cache; do
+  printf '%s' "$caches" > "$folder/caches"
+  while IFS= read -r cache; do
     [ -n "$cache" ] || continue     # Never the home folder itself.
-    rm -rf "${HOME:?}/$cache"
-  done
+    rm -rf "${HOME:?}/$cache" 2>/dev/null || left "Some of ~/$cache is still there: macOS kept it from being removed."
+  done < "$folder/caches"
   rmdir "$HOME/.aspnet" 2>/dev/null || true
 fi
 
 if [ -d "$SERVER" ] || [ -d "$LOGS" ]; then
   step "Removing ~/media-server."
   chmod -R u+w "$SERVER" 2>/dev/null || true
-  rm -rf "$SERVER" "$LOGS" 2>/dev/null || true
-  [ ! -e "$SERVER" ] || left "Some of ~/media-server is still there: macOS kept it from being removed."
+  if $root_left && [ -f "$STATE/setup-added.txt" ]; then
+    # All but setup's record and its answers, in the folders they were made in, as the uninstall, run again, reads
+    # what's setup's from them and from when the folder was made.
+    for path in "$SERVER"/* "$SERVER"/.[!.]*; do
+      [ "$path" = "$STATE" ] || rm -rf "$path" 2>/dev/null || true
+    done
+    for path in "$STATE"/* "$STATE"/.[!.]*; do
+      case ${path##*/} in setup-added.txt | setup.json) ;; *) rm -rf "$path" 2>/dev/null || true ;; esac
+    done
+    rm -rf "$LOGS" 2>/dev/null || true
+    left "Setup’s record of what it installed stays in ~/media-server, so the uninstall, run again, can remove what’s left."
+  else
+    rm -rf "$SERVER" "$LOGS" 2>/dev/null || true
+    [ ! -e "$SERVER" ] || left "Some of ~/media-server is still there: macOS kept it from being removed."
+  fi
 fi
 
 if [ "$media" = yes ] && [ -n "$media_parts" ]; then
@@ -359,9 +404,12 @@ if [ "$media" = yes ] && [ -n "$media_parts" ]; then
     chmod -R u+w "${media_folder:?}/$name" 2>/dev/null || true
     rm -rf "${media_folder:?}/$name" 2>/dev/null || left "Some of $media_folder/$name is still there."
   done
-  # The folder too, where only what Finder leaves is left in it.
-  rm -f "$media_folder/.DS_Store" "$media_folder/.localized" 2>/dev/null || true
-  rmdir "$media_folder" 2>/dev/null || true
+  # The folder too, where only what Finder leaves is left in it, but never the home folder.
+  case ${media_folder%/} in
+    "${HOME%/}" | '') ;;
+    *) rm -f "$media_folder/.DS_Store" "$media_folder/.localized" 2>/dev/null || true
+       rmdir "$media_folder" 2>/dev/null || true ;;
+  esac
 fi
 
 # Prism's own files, once it has quit.

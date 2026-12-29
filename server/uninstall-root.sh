@@ -24,18 +24,20 @@
 #
 # Only what setup added comes off. Setup writes what it installs outside ~/media-server to
 # ~/media-server/state/setup-added.txt (as-root.sh, setup.sh and setup.py's brew()), so what was on the Mac before
-# stays: `homebrew`, `clt`, `formula NAME`, `cask NAME`, and `power SLEEP RESTART`, the values it changed. A server set
-# up before setup kept that record has the rest by when each was installed: since setup first made ~/media-server (from
-# five minutes before, for a clock that moved) and before the record began, Homebrew and the command line tools by their
-# package receipts, and a formula by its INSTALL_RECEIPT.json, when it's one setup installs or came with one. Jellyfin's
-# cask is setup's when setup.json says setup installed Jellyfin, as setup never takes over one it didn't.
+# stays: `homebrew`, `clt`, `formula NAME`, `cask NAME`, and `power SLEEP RESTART`, the values it changed. The record is
+# the person's to change, and root acts on it, so `homebrew` and `clt` count only where their receipts say they were
+# installed after setup began. A server set up before setup kept that record has the rest by when each was installed:
+# since setup first made ~/media-server (from five minutes before, for a clock that moved) and before the record began,
+# Homebrew and the command line tools by their package receipts, and a formula by its INSTALL_RECEIPT.json, when it's
+# one setup installs or came with one. Jellyfin's cask is setup's when setup.json says setup installed Jellyfin, as
+# setup never takes over one it didn't.
 #
-# remove goes in order: the services stop first, so nothing they run is taken from under them; Tailscale signs out
-# while it still answers; Homebrew's packages go as PERSON, as Homebrew refuses root, all at once, or where one is
-# needed by a package that stays, each it can; Homebrew goes only once nothing else is in it, and Apple's tools only
-# once Homebrew, which needs them, is gone. A part that can't be done is said, and the rest go on: it exits 1 when
-# something was left. What it does goes to PROGRESS ("-" for none) as PERSON, a line each, `step SENTENCE` or `left
-# SENTENCE`, as uninstall.sh and Prism follow it, and to stdout.
+# remove goes in order: the services stop first, so nothing they run is taken from under them; Tailscale signs out while
+# it still answers; Homebrew's packages go as PERSON, as Homebrew refuses root, all at once, or where one is needed by a
+# package that stays, each it can; Homebrew goes only once nothing else is in it, and Apple's tools only once Homebrew,
+# which needs them, is gone. A part that can't be done is said, and the rest go on: it exits 3 when something was left,
+# apart from any other failure, after which uninstall.sh removes nothing. What it does goes to PROGRESS ("-" for none)
+# as PERSON, a line each, `step SENTENCE` or `left SENTENCE`, as uninstall.sh and Prism follow it, and to stdout.
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 BREW=/opt/homebrew/bin/brew
@@ -94,7 +96,7 @@ tell() {
 step() { tell step "$1"; }
 LEFT=0
 left() {
-  LEFT=1
+  LEFT=3
   tell left "$1"
 }
 # All a program said when it failed, for whoever looks into what was left: here, or in PROGRESS, where Prism skips it.
@@ -112,9 +114,10 @@ birth() { stat -f %B "$1" 2>/dev/null; }
 
 # When setup began on this Mac (its folder's birth, five minutes early for a clock that moved), and when its record
 # did: what setup installed in between is found by when it was installed. Without the folder, setup never ran here.
-SINCE='' UNTIL=''
+SINCE='' UNTIL='' BEGAN=''
 if [ -d "$SERVER" ]; then
   SINCE=$(($(birth "$SERVER") - 300))
+  BEGAN=$SINCE
   UNTIL=$(birth "$RECORD") || UNTIL=''
   UNTIL=${UNTIL:-9999999999}
   # A record begun as setup first ran, as setup.sh begins it, leaves nothing to find by time.
@@ -162,10 +165,14 @@ added_casks() {
   done
 }
 
-added() {     # homebrew or clt, recorded, or by its receipt's time
-  [ -f "$RECORD" ] && grep -qx "$1" "$RECORD" && return 0
+added() {     # homebrew or clt, by its receipt, PKG: recorded and installed since setup began, or in its unrecorded time
   time=$(installed_at "$2")
-  [ -n "$time" ] && unrecorded "$time"
+  [ -n "$time" ] || return 1
+  if [ -f "$RECORD" ] && grep -qx "$1" "$RECORD"; then
+    [ -n "$BEGAN" ] && [ "${time%.*}" -ge "$BEGAN" ]
+  else
+    unrecorded "$time"
+  fi
 }
 
 # The first values setup's power part found, which it changed.

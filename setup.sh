@@ -58,8 +58,19 @@ stop() {
   fail "$1"
 }
 
+# The formulae Homebrew installed since BEFORE, what `brew list --formula -1` said then, or - where it couldn't say,
+# added to setup-added.txt. Where Homebrew can't say, then or now, none are: setup can't tell what it installed.
+record_formulae() {
+  [ "$1" != - ] || return 0
+  now=$("$BREW" list --formula -1 2>/dev/null) || return 0
+  # From the environment, as macOS's awk takes no line break in a -v value.
+  printf '%s\n' "$now" | BEFORE=$1 awk '
+    BEGIN {n = split(ENVIRON["BEFORE"], had, "\n"); for (i = 1; i <= n; i++) seen[had[i]] = 1}
+    NF && !($0 in seen) {print "formula " $0}' >> "$ADDED" || true
+}
+
 # Homebrew's Python on a Mac, which setup.py and the helper run on, where it's missing: about half a minute. It goes in
-# setup-added.txt with what came with it.
+# setup-added.txt with what came with it, also where Homebrew then fails.
 homebrew_python() {
   step=python
   if [ -x "$PYTHON" ]; then
@@ -67,11 +78,12 @@ homebrew_python() {
   else
     printf '%s\n' "Installing Python with Homebrew."
     event python running "Installing Python."
-    before=$("$BREW" list --formula -1 2>/dev/null) || before=
-    "$BREW" install --quiet python || stop "Homebrew couldn’t install Python. Run setup again."
-    "$BREW" list --formula -1 2>/dev/null | awk -v before="$before" '
-      BEGIN {n = split(before, had, "\n"); for (i = 1; i <= n; i++) seen[had[i]] = 1}
-      !($0 in seen) {print "formula " $0}' >> "$ADDED"
+    before=$("$BREW" list --formula -1 2>/dev/null) || before=-
+    if ! "$BREW" install --quiet python; then
+      record_formulae "$before"
+      stop "Homebrew couldn’t install Python. Run setup again."
+    fi
+    record_formulae "$before"
     event python done ""
   fi
 }

@@ -40,6 +40,8 @@ import SwiftUI
     /// writes each step to.
     private let folder = URL.temporaryDirectory.appending(path: "prism-uninstall-\(getpid())")
     private var progress: URL { folder.appending(path: "progress") }
+    /// uninstall.sh, once it's started.
+    private var process: Process?
 
     private static let terminal = "curl -fsSL https://raw.githubusercontent.com/chetangoel01/prism/main/uninstall.sh | sh"
 
@@ -99,7 +101,7 @@ import SwiftUI
         let following = Task { await follow() }
         if plan.needsRoot {
             switch await runAsRoot() {
-            case 0, 1: break     // 1: it left something, and said what.
+            case 0, 3: break     // 3: it left something, and said what.
             case -128: return stop("Nothing was removed: Prism needs your Mac’s password to uninstall.", following)
             case 86: return stop("Prism’s uninstall files don’t match this copy of Prism, so nothing was removed. In "
                                  + "Terminal, this line uninstalls it:\n\(Self.terminal)", following)
@@ -111,6 +113,7 @@ import SwiftUI
         Helper.keep(nil)
         try? await SMAppService.mainApp.unregister()
         let process = Process()
+        self.process = process
         process.executableURL = URL(filePath: "/bin/sh")
         process.arguments = [folder.appending(path: "uninstall.sh").path, "--yes", deletesMedia ? "--media" : "--keep-media",
                              "--progress", progress.path, "--wait", String(getpid())]
@@ -128,18 +131,21 @@ import SwiftUI
     }
 
     /// What stopped it, and the list again, as it stands now, to try again.
-    private func stop(_ problem: String, _ following: Task<Void, Never>) {
-        following.cancel()
+    private func stop(_ problem: String, _ following: Task<Void, Never>?) {
+        following?.cancel()
         self.problem = problem
         isRunning = false
         plan = nil
         Task { await load() }
     }
 
-    /// Each step as uninstall-root.sh and uninstall.sh write it; Prism quits when only its own files are left.
+    /// Each step as uninstall-root.sh and uninstall.sh write it; Prism quits when only its own files are left. Should
+    /// uninstall.sh end before that, it stopped, and the sheet says so, with what it left, and lets it go.
     private func follow() async {
         var read = 0
         while !Task.isCancelled {
+            // Whether it had ended before this read, so the read has all it wrote.
+            let ended = process.map { !$0.isRunning } ?? false
             let lines = ((try? String(contentsOf: progress, encoding: .utf8)) ?? "").split(separator: "\n")
             for line in lines.dropFirst(read) {
                 if line.hasPrefix("step ") { steps.append(String(line.dropFirst(5))) }
@@ -150,10 +156,20 @@ import SwiftUI
                     NSApp.terminate(nil)
                     return
                 }
+                if line == "end" { return stopped() }
             }
             read = lines.count
+            if ended { return stopped() }
             try? await Task.sleep(for: .milliseconds(300))
         }
+    }
+
+    /// uninstall.sh ended before only Prism's own files were left: what it left, and the list as it stands now.
+    private func stopped() {
+        let said = left.map { "• \($0)\n" }.joined()
+        process = nil
+        stop("The uninstall stopped before it finished.\n\(said)In Terminal, this line goes on from there:\n\(Self.terminal)",
+             nil)
     }
 
     /// As Setup.runAsRoot: root copies uninstall-root.sh into a folder only it can change and runs it only once it
@@ -256,7 +272,7 @@ struct UninstallSheet: View {
                 Toggle(isOn: $uninstall.deletesMedia) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Also delete my media")
-                        Text("The movies, shows, books and downloads in \((media as NSString).abbreviatingWithTildeInPath), \(plan.mediaSize). This can’t be undone.")
+                        Text("The movies, shows, books and downloads in \((media as NSString).abbreviatingWithTildeInPath)\(plan.mediaSize.isEmpty ? "" : ", \(plan.mediaSize)"). This can’t be undone.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

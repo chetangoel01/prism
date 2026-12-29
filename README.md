@@ -648,8 +648,10 @@ installed that one of yours needs stays too, and the uninstall says which.
 
 The media stays unless you ask: in the app, Also delete my media, which is off; in Terminal, a second question,
 `[y/N]`, or `--media` (`--keep-media` to keep it without asking, `--yes` to ask nothing). It deletes only the
-`movies`, `shows`, `books` and `downloads` folders setup made in the media folder, and that folder if nothing else is
-left in it. macOS keeps its own record that Apple's command line tools were installed (their receipts in
+`movies`, `shows`, `books` and `downloads` folders setup made in the media folder, by those names as setup wrote them
+(a Mac's disk ignores case, so with your home folder as the media folder, `~/Movies` and `~/Downloads` stay), and that
+folder if nothing else is left in it, unless it's your home folder. Where a size would take du more than a minute, as
+on a slow network disk, the list goes without it. macOS keeps its own record that Apple's command line tools were installed (their receipts in
 `/Library/Apple`) and their empty `/Library/Developer` folder, so Software Update may still offer them after they're
 gone.
 
@@ -659,10 +661,14 @@ Homebrew installed, those that came with one too, `cask NAME`, and `power SLEEP 
 On a server set up before that file, the uninstall finds the rest by when each was installed: since `~/media-server`
 was made and before the file was, Homebrew and the command line tools by their package receipts and a formula by its
 `INSTALL_RECEIPT.json`, when it's one setup installs or came with one; and Jellyfin by `setup.json`, as setup never
-takes over a Jellyfin it didn't install. The caches its builds left in your home folder before they kept them in
+takes over a Jellyfin it didn't install. As the file is yours to change and root acts on it, `homebrew` and `clt` count
+only where their receipts say they were installed after setup began. Where Homebrew can't list its formulae, setup
+records only those it asked for; and what Homebrew installed before it failed is recorded too. The caches its builds left in your home folder before they kept them in
 `~/media-server/apps` go the same way, and so do the keys Jellyfin's .NET keeps in `~/.aspnet/DataProtection-Keys`.
 When something can't go, the uninstall says what and why; Prism also writes what the program it ran said, as `detail`
-lines in its progress file. `server/uninstall-root.sh` holds these rules and does the part that needs root;
+lines in its progress file. Then `setup-added.txt` and `setup.json` stay in `~/media-server`, and the rest of it goes,
+so running the uninstall again, once what kept it is fixed, finishes. Should the part that needs root stop on anything
+else, the uninstall removes nothing more, and running it again goes on from there. `server/uninstall-root.sh` holds these rules and does the part that needs root;
 Prism runs it as it runs setup's (see [How Prism's setup window runs setup](#how-prisms-setup-window-runs-setup)),
 checked against `UninstallRootSHA256` in its `Info.plist`, then starts `uninstall.sh` from a copy of its own and quits
 when only Prism's own files are left, which `uninstall.sh` removes once it has. The uninstall is for a Mac: a server on

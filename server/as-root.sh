@@ -70,11 +70,22 @@ missing() { ! as_person "$BREW" list "$@" >/dev/null 2>&1; }
 
 ADDED=$(dirname -- "$PROGRESS")/setup-added.txt
 added() { sudo -u "$PERSON" /bin/sh -c 'cat >> "$1"' sh "$ADDED"; }
-formulae() { as_person "$BREW" list --formula -1 2>/dev/null || true; }
-# The formulae installed since BEFORE, what formulae() said then, as lines of setup-added.txt.
+formulae() { as_person "$BREW" list --formula -1 2>/dev/null; }
+# The formulae installed since BEFORE, what formulae() said then, or - where it couldn't say, as lines of
+# setup-added.txt; where it can't say, then or now, of NAMES, those asked for, the ones now installed. BEFORE comes in
+# from the environment, as macOS's awk takes no line break in a -v value.
 new_formulae() {
-  formulae | awk -v before="$1" 'BEGIN {n = split(before, had, "\n"); for (i = 1; i <= n; i++) seen[had[i]] = 1}
-    !($0 in seen) {print "formula " $0}'
+  before=$1
+  shift
+  if [ "$before" != - ] && now=$(formulae); then
+    printf '%s\n' "$now" | BEFORE=$before awk '
+      BEGIN {n = split(ENVIRON["BEFORE"], had, "\n"); for (i = 1; i <= n; i++) seen[had[i]] = 1}
+      NF && !($0 in seen) {print "formula " $0}'
+  else
+    for name in "$@"; do
+      if ! missing "$name"; then echo "formula $name"; fi
+    done
+  fi
 }
 
 event password done ""
@@ -136,9 +147,13 @@ if $tailscale; then
   step=tailscale
   event tailscale running "Installing Tailscale."
   if missing tailscale; then
-    before=$(formulae)
-    as_person "$BREW" install --quiet tailscale || stop "Homebrew couldn’t install Tailscale. Run setup again."
-    new_formulae "$before" | added
+    before=$(formulae) || before=-
+    # What it installed goes in the record also where it then failed.
+    if ! as_person "$BREW" install --quiet tailscale; then
+      new_formulae "$before" tailscale | added
+      stop "Homebrew couldn’t install Tailscale. Run setup again."
+    fi
+    new_formulae "$before" tailscale | added
   fi
   # Root has no Homebrew cache to read the formula from, so it reads PERSON's. What it leaves there, PERSON's next brew
   # rewrites.
@@ -157,10 +172,15 @@ if $vpn; then
   step=vpn
   event vpn running "Installing the VPN tunnel."
   if missing wireguard-go wireguard-tools; then
-    before=$(formulae)
-    as_person "$BREW" install --quiet wireguard-go wireguard-tools ||
+    wanted=$(for name in wireguard-go wireguard-tools; do if missing "$name"; then echo "$name"; fi; done)
+    before=$(formulae) || before=-
+    # shellcheck disable=SC2086     # One word each.
+    if ! as_person "$BREW" install --quiet wireguard-go wireguard-tools; then
+      new_formulae "$before" $wanted | added
       stop "Homebrew couldn’t install WireGuard. Run setup again."
-    new_formulae "$before" | added
+    fi
+    # shellcheck disable=SC2086
+    new_formulae "$before" $wanted | added
   fi
   # Its last line says why: the address clash, or where its log is.
   if said=$(sh "$HERE/install-vpn.sh" "$CONFIG" "$STATE" "$QBITTORRENT" "$INI" 2>&1); then

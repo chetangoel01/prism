@@ -519,7 +519,8 @@ private struct ServicesSection: View {
         isSyncing = true
         Task {
             do {
-                store.services = try await Helper.call("syncSites", timeout: 90)
+                let _: ServiceStatus = try await Helper.call("syncSites", timeout: 90)
+                await store.loadServices()
             } catch {
                 store.alert = changeProblem(error)
             }

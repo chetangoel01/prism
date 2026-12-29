@@ -196,6 +196,8 @@ private struct SetupQuestions: View {
     @State private var name: String
     @State private var vpn: URL?
     @State private var tvs: Bool
+    /// What the server is for, from `Setup.allKinds`: never none.
+    @State private var kinds: Set<String>
     /// Which Choose… opened the panel. Kept until the next, as the panel's result comes after it closes.
     @State private var picking = Picking.media
     @State private var isPicking = false
@@ -215,6 +217,31 @@ private struct SetupQuestions: View {
             FileManager.default.fileExists(atPath: $0) ? URL(filePath: $0) : nil
         })
         _tvs = State(initialValue: Setup.shared.tvs)
+        _kinds = State(initialValue: Set(Setup.shared.chosenKinds))
+    }
+
+    /// Each kind of media setup offers, as its answers name it and as this page does.
+    static let kindNames = [("movies", "Movies"), ("shows", "TV Shows"), ("books", "Books")]
+
+    private func isChosen(_ kind: String) -> Binding<Bool> {
+        Binding {
+            kinds.contains(kind)
+        } set: { isOn in
+            if isOn { kinds.insert(kind) } else if kinds.count > 1 { kinds.remove(kind) }
+        }
+    }
+
+    /// The programs Prism installs for the kinds chosen, beside Prowlarr and the downloads, which every server has.
+    private var programs: String {
+        let names = ["Jellyfin", "Radarr", "Sonarr", "Seerr", "Bazarr", "Audiobookshelf"]
+            .filter { Setup.isNeeded($0.lowercased(), by: Array(kinds)) }
+        return names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names.last!
+    }
+
+    /// "movies, books and downloads": the folders Prism makes in the media folder.
+    private var folders: String {
+        let names = Setup.allKinds.filter(kinds.contains) + ["downloads"]
+        return names.dropLast().joined(separator: ", ") + " and " + names.last!
     }
 
     private var vpnFile: Setup.VPNFile? { vpn.map(Setup.check) }
@@ -223,6 +250,21 @@ private struct SetupQuestions: View {
     var body: some View {
         SetupPage(step: 0, title: "A few questions first", subtitle: "Then Prism does the rest.") {
             Form {
+                Section {
+                    HStack(spacing: 20) {
+                        ForEach(Self.kindNames, id: \.0) { kind, name in
+                            Toggle(name, isOn: isChosen(kind))
+                                .toggleStyle(.checkbox)
+                                .disabled(kinds == [kind])
+                        }
+                        Spacer()
+                    }
+                } header: {
+                    Text("What do you want on this server?")
+                } footer: {
+                    Text("Prism installs \(programs) for these, and nothing the others need.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Section {
                     HStack(spacing: 12) {
                         let isDrive = media.flatMap(Setup.pane)?.hasSuffix("Volumes") == true
@@ -254,7 +296,7 @@ private struct SetupQuestions: View {
                                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                             }
                         }
-                        Text("Prism makes movies, shows, books and downloads folders inside it.")
+                        Text("Prism makes \(folders) folders inside it.")
                             .foregroundStyle(.secondary)
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -374,7 +416,7 @@ private struct SetupQuestions: View {
         failure = nil
         Task {
             do {
-                try await Setup.shared.start(media: media, name: trimmed, vpn: vpn, tvs: tvs)
+                try await Setup.shared.start(media: media, name: trimmed, vpn: vpn, tvs: tvs, kinds: Array(kinds))
                 started()
             } catch {
                 failure = error.localizedDescription

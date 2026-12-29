@@ -493,8 +493,9 @@ either one's is higher (a file without the line counts as 0).
   never needs sudo on Linux. Without Docker's buildx, setup says so and uses Docker's older builder; install buildx
   (`docker-buildx-plugin` from Docker, `docker-buildx` on Ubuntu) to keep setup working once Docker removes that
   builder.
-- **What it asks.** Where the movies, shows and books go (`~/Media` unless you say), what your devices should call the
-  server, and where the VPN's WireGuard config file is. Downloads need a WireGuard VPN with port forwarding, such as
+- **What it asks.** What the server is for: movies, TV shows and books, each a yes unless you say no, and at least one
+  (run again, Return keeps the answers from before). Then where they go (`~/Media` unless you say), what your devices
+  should call the server, and where the VPN's WireGuard config file is. Downloads need a WireGuard VPN with port forwarding, such as
   Proton VPN; on Linux it has to be Proton VPN, the provider Gluetun asks for the port. The config can be skipped: the
   server then streams and takes requests but doesn't download, and running setup again with a config turns downloads on.
   A path to no file, or to a file that isn't a WireGuard config, is asked for again, and a file dragged in from Finder
@@ -504,14 +505,17 @@ either one's is higher (a file without the line counts as 0).
   apostrophe in its path is asked for again, as Docker can't be given one. A media folder in Documents, Desktop
   or Downloads, which macOS asks each service about, gets a word on that before setup makes anything there, and "Use it
   anyway? [Y/n]".
-- **What it sets up.** Jellyfin, Radarr, Sonarr, Prowlarr, Bazarr, Seerr and Audiobookshelf, each joined to the others,
-  and with a config, qBittorrent behind the VPN; then the helper and the front door, shared on your tailnet with
+- **What it sets up.** What the kinds of media chosen need, each joined to the others: for movies, Radarr; for TV shows,
+  Sonarr; for either, Jellyfin to watch them, Seerr for requests and Bazarr for subtitles; for books, Audiobookshelf.
+  Every server has Prowlarr, and with a config, qBittorrent behind the VPN; then the helper and the front door, shared on your tailnet with
   `tailscale serve`. Everything is in `~/media-server`: `data/` holds the services' own settings, `state/` the helper's
   (with `settings.json`), and on a Mac `apps/` the programs themselves. Setup's log is
   `~/Library/Logs/media-server/setup.log` on a Mac and `~/media-server/logs/setup.log` on Linux. A command that fails
   stops setup with the last five lines it printed and the log's place. Setup and the apps say Prism; the server's own
   parts keep the name Media Manager: the LaunchAgents `local.media-manager.*`, the folder `~/media-server`, the
-  container `media-manager`, and the API key and app name Jellyfin lists.
+  container `media-manager`, and the API key and app name Jellyfin lists. Set up again with fewer kinds, setup stops
+  the services only the others needed and keeps their media, settings and programs; the apps then show only the kinds
+  the server is for (no TV Shows tab on a server for movies alone, and no Discover on one for books alone).
   - On a Mac, each service is a LaunchAgent (`local.media-manager.<service>`) that starts at login, and Tailscale,
     unless it is already signed in, runs as Homebrew's root service, so it starts at boot. The VPN is a WireGuard tunnel
     run by a root LaunchDaemon (`server/vpn.py`, installed by `server/install-vpn.sh`), which keeps qBittorrent on the
@@ -573,8 +577,10 @@ says so; setup writes its own files whole or not at all.
 Set Up writes the answers to `~/media-server/state/setup-answers.json` (mode 600): `media`, the folder's full path,
 `name`, `vpn`, the path of the app's copy of the WireGuard file, `~/media-server/state/setup-vpn.conf` (mode 600,
 deleted once the tunnel has its own), or null, and `tvs`, true or false, whether TVs on the home network use the
-server. Without `tvs`, as from a Prism from before it, the front door keeps the door it had. The app makes `movies`, `shows`, `books` and `downloads` in the folder,
-so setup never touches it and macOS asks only about the programs that use it. It copies its own `setup.sh` and `server/`
+server, and `kinds`, what the server is for: one or more of `movies`, `shows` and `books`. Without `tvs`, as from a
+Prism from before it, the front door keeps the door it had; without `kinds`, setup keeps the ones given before, or on a
+server set up before it asked, all three. The app makes a folder for each kind and `downloads` in the folder, so setup
+never touches it and macOS asks only about the programs that use it. It copies its own `setup.sh` and `server/`
 to `~/media-server/source`, so an update to the app can't change them mid-run, and starts
 `sh ~/media-server/source/setup.sh --answers <answers file>` as the LaunchAgent `local.media-manager.setup`, loaded
 with `launchctl bootstrap` from `~/media-server/state/setup-agent.plist`, so it never runs at login; its output goes to

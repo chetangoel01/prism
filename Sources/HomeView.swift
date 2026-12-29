@@ -92,7 +92,7 @@ struct HomeView: View {
                 HomeSearch(query: query, found: found, isFinding: finding != nil, failure: findFailure)
             }
         }
-        .findable($query, prompt: "Find a movie, show or book") { Task { await find() } }
+        .findable($query, prompt: "Find \(ServerParts.shared.findable)") { Task { await find() } }
         .onChange(of: query) { (found, finding, findFailure) = (nil, nil, nil) }
         // Its results have no picture; Home comes back at its top, and says so itself.
         .onChange(of: query.isEmpty) { if !query.isEmpty { store.heroesUnderToolbar.remove(.home) } }
@@ -171,17 +171,30 @@ struct HomeView: View {
         }
     }
 
-    /// The library read with no movie or show in it, or not read though the downloads were.
+    /// The library read with no movie or show in it, or not read though the downloads were. On a server for books
+    /// alone, the books read with none in them.
     private var hasNoTitles: Bool {
+        guard ServerParts.shared.offersVideo else { return shelf.books?.isEmpty == true }
         guard let library else { return failure != nil }
         return (library.movies ?? []).isEmpty && (library.shows ?? []).isEmpty
     }
 
-    /// No movie or show to show: why, and the way to one. `isComing` while something is on its way.
+    /// None of what the server is for to show: why, and the way to some. `isComing` while something is on its way.
     @ViewBuilder private func noTitles(isComing: Bool) -> some View {
-        let silent = [("radarr", "Radarr"), ("sonarr", "Sonarr")].filter { library?.errors.contains($0.0) == true }.map(\.1)
-        if library == nil {
-            Placeholder(isLoading: failure == nil, failure: failure)
+        let parts = ServerParts.shared, nothing = parts.nothingYet
+        let silent = parts.managers.filter { library?.errors.contains($0.id) == true }.map(\.name)
+        if parts.offersVideo ? library == nil : shelf.books == nil {
+            Placeholder(isLoading: parts.offersVideo ? failure == nil : shelf.failure == nil,
+                        failure: parts.offersVideo ? failure : shelf.failure)
+        } else if !parts.offersVideo, shelf.books?.isEmpty == false {
+            // Books, and none of them started or on its way.
+            ContentUnavailableView {
+                Label("Nothing Started Yet", systemImage: "books.vertical")
+            } description: {
+                Text("The books you read or listen to show here.")
+            } actions: {
+                Button("Go to Books") { store.section = .books }
+            }
         } else if !silent.isEmpty {
             ContentUnavailableView {
                 Label("Couldn’t Read Your Library", systemImage: "exclamationmark.triangle")
@@ -192,12 +205,12 @@ struct HomeView: View {
             }
         } else {
             ContentUnavailableView {
-                Label("No Movies or Shows Yet", systemImage: "film.stack")
+                Label(nothing.title, systemImage: nothing.symbol)
             } description: {
                 Text(isComing ? "What’s downloading shows here once it’s done."
-                              : "Find something to watch in Discover. It shows here once it has downloaded.")
+                              : "\(nothing.find) It shows here once it has downloaded.")
             } actions: {
-                Button("Go to Discover") { store.section = .requests }
+                Button("Go to \(nothing.place)") { store.section = parts.offersVideo ? .requests : .books }
             }
         }
     }
@@ -621,7 +634,7 @@ struct HomeView: View {
     /// What Discover has for the search, below what the library has.
     private func find() async {
         let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !wanted.isEmpty else { return }
+        guard !wanted.isEmpty, ServerParts.shared.offersVideo else { return }     // Discover finds movies and shows.
         (finding, findFailure) = (wanted, nil)
         do {
             let results: SearchResults = try await Helper.call("search", ["query": wanted])

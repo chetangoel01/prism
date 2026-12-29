@@ -22,6 +22,8 @@ an iPad's request to connect over Home. The stand-in says where it is with Bonjo
 MEDIA_MANAGER_STAND_IN_PARTS=smallerCopies (with MEDIA_MANAGER_SHOTS naming another folder) photographs a server with
 none of the other optional parts: no Books tab, no VPN, no speed limits.
 MEDIA_MANAGER_STAND_IN_PARTS=+koreaderSync adds KOReader sync to the rest, for the "koreader-" states.
+MEDIA_MANAGER_STAND_IN_MEDIA=books (or =movies, =shows, or two of them, comma-separated) photographs a server set up for
+those kinds of media only: "home" and "downloads" then show only its tabs and name only what it has.
 """
 import hashlib
 import json

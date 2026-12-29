@@ -74,6 +74,15 @@ SHOTS = {
     'books-token-new': ('new', 'Books', 'books:discover hardcover:add parts:books,vpn,smallerCopies', 'Both'),
     'books-token-wrong': ('new', 'Books', 'books:discover hardcover:wrong parts:books,vpn,smallerCopies', 'Light'),
     'settings-books-new': ('new', 'Home', 'window:settings settings:books parts:books,vpn,smallerCopies', 'Both'),
+    # A server set up for some kinds of media only ("media:", as setup's answers name them): for books alone, the tabs
+    # are Home, Books and Downloads, and Home and Downloads point to Books; for movies alone, no TV Shows tab, and Home
+    # says No Movies Yet. Settings has no Discover page without movies or shows.
+    'home-books-only': ('new', 'Home', 'media:books', 'Both'),
+    'home-books-only-busy': ('busy', 'Home', 'media:books', 'Both'),
+    'downloads-books-only': ('new', 'Downloads', 'media:books', 'Light'),
+    'settings-books-only': ('new', 'Home', 'window:settings settings:books media:books', 'Light'),
+    'home-movies-only': ('new', 'Home', 'media:movies', 'Both'),
+    'discover-movies-only': ('busy', 'Discover', 'media:movies', 'Light'),
     'home-real': ('real', 'Home', '', 'Both'),
     'home-real-narrow': ('real', 'Home', 'size:940x600', 'Both'),
     'home-real-end': ('real', 'Home', 'scroll:end', 'Both'),
@@ -461,6 +470,9 @@ def shoot(name, shot):
     parts = next((word[6:] for word in state.split() if word.startswith('parts:')), None)
     if parts is not None:
         environment['MEDIA_MANAGER_STAND_IN_PARTS'] = '' if parts == 'none' else parts
+    media = next((word[6:] for word in state.split() if word.startswith('media:')), None)
+    if media is not None:
+        environment['MEDIA_MANAGER_STAND_IN_MEDIA'] = media
     door = front_door(state, environment)
     app = subprocess.Popen([APP, '-ApplePersistenceIgnoreState', 'YES'],
                            env=environment, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)

@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Movies or TV shows in the library, as a wall of posters, newest first, picked at the top as the TV app's Library
-/// does, with a filter and an order in the bar, all remembered. A poster opens its details.
+/// does, with a filter and an order in the bar, all remembered. A poster opens its details. On a server for one of them
+/// alone, that one, with nothing to pick.
 struct LibraryScreen: View {
     static let segment = "librarySegment"
 
@@ -17,14 +18,16 @@ struct LibraryScreen: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                Picker("Library", selection: $kind) {
-                    Text(LibraryKind.movies.title).tag(LibraryKind.movies)
-                    Text(LibraryKind.shows.title).tag(LibraryKind.shows)
+                if ServerParts.shared.offers("movies"), ServerParts.shared.offers("shows") {
+                    Picker("Library", selection: $kind) {
+                        Text(LibraryKind.movies.title).tag(LibraryKind.movies)
+                        Text(LibraryKind.shows.title).tag(LibraryKind.shows)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 400)
+                    .pageMargins()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 400)
-                .pageMargins()
                 if order.filter != .all { filtered }
                 content
             }
@@ -41,6 +44,10 @@ struct LibraryScreen: View {
                 }
             }
             .onChange(of: genres, initial: true) { order.drop(unless: genres) }
+            // The one the server is for, where it's for one alone.
+            .onChange(of: ServerParts.shared.media, initial: true) {
+                if !ServerParts.shared.offers(kind.rawValue) { kind = kind == .movies ? .shows : .movies }
+            }
             .refreshable { await store.pulled("library") { await store.loadLibrary() } }
             .task { if store.library == nil { await store.loadLibrary() } }
             .task(id: store.library != nil) {

@@ -113,7 +113,8 @@ struct PrismTVApp: App {
 
 /// The TV's tabs, in the system's own sidebar, as Apple's TV app has them: eight are more than tvOS's tab bar shows at
 /// once, and the sidebar folds into a small pill over the screen once a tab is chosen. Audiobooks shows once the server
-/// has any, and from then on as the app opens.
+/// has any, and from then on as the app opens. Only the tabs of the kinds of media the server is for show: on one for
+/// books alone, Audiobooks, Downloads and Settings, opening on Audiobooks.
 struct TVTabs: View {
     enum Section: String { case home, movies, shows, books, discover, downloads, search, settings }
 
@@ -128,20 +129,40 @@ struct TVTabs: View {
     }
 
     var body: some View {
+        let parts = ServerParts.shared
         TabView(selection: $section) {
-            Tab("Home", systemImage: "house", value: .home) { HomeScreen() }
-            Tab("Movies", systemImage: "film", value: .movies) { LibraryGrid(kind: .movies) }
-            Tab("TV Shows", systemImage: "tv", value: .shows) { LibraryGrid(kind: .shows) }
-            if hasAudiobooks || section == .books {
+            if parts.offersVideo {
+                Tab("Home", systemImage: "house", value: .home) { HomeScreen() }
+            }
+            if parts.offers("movies") {
+                Tab("Movies", systemImage: "film", value: .movies) { LibraryGrid(kind: .movies) }
+            }
+            if parts.offers("shows") {
+                Tab("TV Shows", systemImage: "tv", value: .shows) { LibraryGrid(kind: .shows) }
+            }
+            if hasAudiobooks || section == .books || !parts.offersVideo && parts.has("books") {
                 Tab("Audiobooks", systemImage: "headphones", value: .books) { BooksScreen() }
             }
-            Tab("Discover", systemImage: "sparkles", value: .discover) { DiscoverScreen() }
+            if parts.offersVideo {
+                Tab("Discover", systemImage: "sparkles", value: .discover) { DiscoverScreen() }
+            }
             Tab("Downloads", systemImage: "arrow.down.circle", value: .downloads) { DownloadsScreen() }
-            Tab(value: .search, role: .search) { SearchScreen() }
+            if parts.offersVideo {
+                Tab(value: .search, role: .search) { SearchScreen() }
+            }
             Tab("Settings", systemImage: "gearshape", value: .settings) { SettingsScreen() }
         }
         .tabViewStyle(.sidebarAdaptable)
         .environment(store)
+        // A tab of a kind the server isn't for: Home, or on a server for books alone, Audiobooks.
+        .onChange(of: [parts.offers("movies"), parts.offers("shows"), parts.has("books")], initial: true) {
+            let isGone: Bool = switch section {
+            case .home, .discover, .search: !parts.offersVideo
+            case .movies, .shows: !parts.offers(section.rawValue)
+            case .books, .downloads, .settings: false
+            }
+            if isGone { section = parts.offersVideo ? .home : parts.has("books") ? .books : .downloads }
+        }
         .task { await store.refreshEverything() }
         .onChange(of: store.books?.books.contains { $0.audiobook != nil }) { _, has in
             if let has { hasAudiobooks = has }

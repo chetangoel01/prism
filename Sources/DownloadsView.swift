@@ -136,7 +136,7 @@ struct DownloadsView: View {
             } else if !search.isEmpty, problems.isEmpty, going.isEmpty, finished.isEmpty, waiting.isEmpty, found.isEmpty {
                 ContentUnavailableView.search(text: search)
             } else if isBare {
-                NothingDownloading { store.section = .requests }
+                NothingDownloading { store.section = .requests } openBooks: { store.section = .books }
             }
         }
         .findable($search, prompt: "Search downloads")

@@ -86,7 +86,7 @@ struct PadDownloads: View {
                         ProgressView()
                     }
                 } else if isBare {
-                    NothingDownloading { pad.section = .requests }
+                    NothingDownloading { pad.section = .requests } openBooks: { pad.section = .books }
                 }
             }
             .refreshable { await store.pulled { await store.loadDownloads() } }

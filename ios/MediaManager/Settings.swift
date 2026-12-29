@@ -43,7 +43,7 @@ struct SettingsScreen: View {
                     row(.downloads, "Downloads", "arrow.down", .blue,
                         value: Downloaded.shared.overCellular ? "Cellular Too" : "Wi-Fi Only")
                     if ServerParts.shared.has("books") { row(.books, "Books", "book.fill", .orange) }
-                    row(.discover, "Discover", "sparkles", .purple)
+                    if ServerParts.shared.offersVideo { row(.discover, "Discover", "sparkles", .purple) }
                 }
                 Section {
                     row(.notifications, "Notifications", "bell.fill", .pink, value: Notify.summary)

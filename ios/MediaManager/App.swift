@@ -337,15 +337,20 @@ struct MainTabs: View {
     var body: some View {
         TabView(selection: $section) {
             Tab("Home", systemImage: "house", value: Section.home) {
-                HomeScreen(openDownloads: { section = .downloads }, openDiscover: { section = .requests })
+                HomeScreen(openDownloads: { section = .downloads }, openDiscover: { section = .requests },
+                           openBooks: { section = .books })
             }
-            Tab("Library", systemImage: "play.rectangle.on.rectangle", value: Section.library) { LibraryScreen() }
+            if ServerParts.shared.offersVideo {
+                Tab("Library", systemImage: "play.rectangle.on.rectangle", value: Section.library) { LibraryScreen() }
+            }
             if ServerParts.shared.has("books") {
                 Tab("Books", systemImage: "books.vertical", value: Section.books) { BooksScreen() }
             }
             Tab("Downloads", systemImage: "arrow.down.circle", value: Section.downloads) { DownloadsScreen() }
                 .needsYou(store.problems)
-            Tab("Discover", systemImage: "sparkle.magnifyingglass", value: Section.requests, role: .search) { RequestsScreen() }
+            if ServerParts.shared.offersVideo {
+                Tab("Discover", systemImage: "sparkle.magnifyingglass", value: Section.requests, role: .search) { RequestsScreen() }
+            }
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
@@ -359,9 +364,12 @@ struct MainTabs: View {
             case .requests: .requests
             }
         }
-        // Books on show, and the server turns out to have none.
+        // Books on show, and the server turns out to have none; or the library or Discover, and it's for books alone.
         .onChange(of: ServerParts.shared.has("books")) { _, has in
             if !has, section == .books { section = .home }
+        }
+        .onChange(of: ServerParts.shared.offersVideo) { _, offers in
+            if !offers, [.library, .requests].contains(section) { section = .home }
         }
         // A tapped notification about a download, or about the server, whose settings are behind Home's gear.
         .onChange(of: store.following, initial: true) {

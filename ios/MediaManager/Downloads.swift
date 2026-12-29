@@ -81,8 +81,8 @@ struct DownloadsList: View {
             } else if store.downloads == nil {
                 ProgressView().frame(maxWidth: .infinity)
             } else if problems.isEmpty, going.isEmpty, finding.isEmpty, later.isEmpty {
-                Text(!ServerParts.shared.has("vpn") ? ServerParts.shared.cannotDownload : ServerParts.shared.has("books")
-                     ? "Requested movies, shows and books download here." : "Requested movies and shows download here.").foregroundStyle(.secondary)
+                Text(!ServerParts.shared.has("vpn") ? ServerParts.shared.cannotDownload
+                     : "Requested \(ServerParts.shared.requestable.lowercased()) download here.").foregroundStyle(.secondary)
             }
             ForEach(finding) { title in
                 opening(title.picture) { FindingRow(finding: title) }

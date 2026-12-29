@@ -350,6 +350,8 @@ cp build/qbittorrent-nox.app/Contents/MacOS/qbittorrent-nox ~/qbt/qbittorrent-no
        timeout=7200)
     vm('cat > ~/qbt/profile/qBittorrent/config/qBittorrent.ini', input=QBITTORRENT_INI)
     agent('qbittorrent', [f'{HOME}/qbt/qbittorrent-nox', f'--profile={HOME}/qbt/profile'], keep_alive=True)
+    # Without it, the base was saved without its last minute of writes: the link, qbittorrent-nox and its LaunchAgent.
+    vm('sync')
     subprocess.run(['tart', 'stop', BASE], check=True)
 
 

@@ -10,7 +10,8 @@ enum PadLook {
 }
 
 /// Home on the iPad, as the Mac's: the newest additions as a picture under the tab bar, then what needs attention,
-/// what is part way through, what is downloading and what just arrived.
+/// what is part way through, what is downloading, what just arrived and the person's own videos. With no movie or show
+/// yet, it says so, and how to get one, rather than show nothing.
 struct PadHome: View {
     /// A movie or a show, newest first.
     private enum Added: Identifiable {
@@ -80,6 +81,10 @@ struct PadHome: View {
         // Until the downloads list comes with the screen's reply, so Needs Attention is there first.
         let waiting = store.isAwaitingDownloads
         let heroes = waiting ? [] : heroes, watching = waiting ? [] : watching, listening = waiting ? [] : listening, going = going
+        let videos = waiting ? [] : Array((store.library?.videos ?? []).prefix(20))
+        // Nothing at all to show: what says why sits in the middle of the page, rather than at its top.
+        let isBare = !waiting && added.isEmpty && videos.isEmpty && !needsAttention && watching.isEmpty && listening.isEmpty
+            && going.isEmpty
         NavigationStack(path: $path) {
             PadHeroPage(hasHero: !heroes.isEmpty, scrolling: { isScrolling = $0 }) { height in
                 if !heroes.isEmpty {
@@ -90,12 +95,14 @@ struct PadHome: View {
                                isHeld: isScrolling || heroIsHovered || heroesRead != heroes.map(\.id))
                 }
                 if !waiting { attention }
+                if !waiting, !isBare, hasNoTitles { noTitles(isComing: !going.isEmpty).padding(.vertical, 24) }
                 if !watching.isEmpty { continueWatching(watching) }
                 if !listening.isEmpty { continueListening(listening) }
                 if !going.isEmpty { downloading(going) }
                 if !waiting { recentlyAdded }
+                HomeVideosShelf(videos: videos, width: 360, spacing: 20, margin: PadLook.page)
             }
-            .overlay { placeholder }
+            .overlay { placeholder(isBare: isBare) }
             .refreshable { await store.pulled("home") { await store.refreshEverything() } }
             .task(id: heroes.map(\.id)) { await read(heroes) }
             .serverItem()
@@ -105,7 +112,8 @@ struct PadHome: View {
         .pageHistory($path)
     }
 
-    @ViewBuilder private var placeholder: some View {
+    /// What Home says with nothing else to show: that it is reading, why it can't, or that there is nothing yet.
+    @ViewBuilder private func placeholder(isBare: Bool) -> some View {
         if store.isAwaitingDownloads || (store.library == nil && store.downloads == nil) {
             if store.libraryFailure != nil, store.server == .notAnswering {
                 EmptyScreen(title: store.server.title, symbol: "wifi.exclamationmark",
@@ -114,6 +122,36 @@ struct PadHome: View {
             } else {
                 ProgressView()
             }
+        } else if isBare {
+            noTitles(isComing: false)
+        }
+    }
+
+    /// The library read with no movie or show in it, or not read though the downloads were.
+    private var hasNoTitles: Bool {
+        guard let library = store.library else { return store.libraryFailure != nil }
+        return (library.movies ?? []).isEmpty && (library.shows ?? []).isEmpty
+    }
+
+    /// No movie or show to show: why, and the way to one. `isComing` while something is on its way.
+    @ViewBuilder private func noTitles(isComing: Bool) -> some View {
+        let silent = [("radarr", "Radarr"), ("sonarr", "Sonarr")].filter { store.library?.errors.contains($0.0) == true }.map(\.1)
+        if store.library == nil {
+            if let failure = store.libraryFailure {
+                EmptyScreen(title: "Couldn’t Load Your Library", symbol: "exclamationmark.triangle", message: failure,
+                            action: ("Try Again", { Task { await store.refreshEverything() } }))
+            } else {
+                ProgressView()
+            }
+        } else if !silent.isEmpty {
+            EmptyScreen(title: "Couldn’t Read Your Library", symbol: "exclamationmark.triangle",
+                        message: silent.count == 1 ? "\(silent[0]) isn’t answering." : "Radarr and Sonarr aren’t answering.",
+                        action: ("Open Settings", { pad.settings = SettingsPage.services.path }))
+        } else {
+            EmptyScreen(title: "No Movies or Shows Yet", symbol: "film.stack",
+                        message: isComing ? "What’s downloading shows here once it’s done."
+                                          : "Find something to watch in Discover. It shows here once it has downloaded.",
+                        action: ("Go to Discover", { pad.section = .requests }))
         }
     }
 
@@ -231,10 +269,8 @@ struct PadHome: View {
 
     /// The server not answering, or what needs attention on it, each opening where it gets sorted out.
     @ViewBuilder private var attention: some View {
-        let problems = store.problems
-        // Docker stopped is one of the problems.
-        let isSilent = store.server == .notAnswering && (store.library != nil || store.downloads != nil)
-        if isSilent || !problems.isEmpty {
+        let problems = store.problems, isSilent = self.isSilent
+        if needsAttention {
             VStack(alignment: .leading, spacing: 8) {
                 SectionTitle("Needs Attention")
                 VStack(spacing: 0) {
@@ -261,6 +297,11 @@ struct PadHome: View {
             }
         }
     }
+
+    /// The server not answering, with something read from it before. Docker stopped is one of the problems.
+    private var isSilent: Bool { store.server == .notAnswering && (store.library != nil || store.downloads != nil) }
+
+    private var needsAttention: Bool { isSilent || !store.problems.isEmpty }
 
     /// The whole row opens where it gets sorted out, which its end names.
     private func attentionRow(symbol: String, title: String, detail: String, place: String, action: (() -> Void)?) -> some View {

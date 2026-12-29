@@ -834,8 +834,9 @@ by 768 screen leaves it, where each page's buttons must still show. `tests/previ
 every request fulfilled, no shows in the library), `warning`, `offline`, `trouble` (settings warnings, a failed VPN
 change, services and indexers that need attention, failed book downloads, Hardcover not answering, and playing refused),
 `changing` (a VPN change running), `down` (Docker not running: downloads, requests and books fail as the helper's do,
-and the library is as last read, while the server answers), `adding` (Jellyfin still adding the newest movie) and `empty`
-(no books) show those states.
+and the library is as last read, while the server answers), `adding` (Jellyfin still adding the newest movie), `empty`
+(no books), `new` (a server just set up: nothing in its library, nothing downloading or requested) and `first` (the same,
+with its first request being looked for) show those states.
 
 ### The helper and the front door
 

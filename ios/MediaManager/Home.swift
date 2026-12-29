@@ -1,9 +1,11 @@
 import SwiftUI
 
 /// What's going on: what needs attention, what the person is part way through, what is
-/// downloading and what just arrived.
+/// downloading, what just arrived and the person's own videos. With no movie or show yet, it says so, and how to get
+/// one, rather than show nothing.
 struct HomeScreen: View {
     let openDownloads: () -> Void
+    let openDiscover: () -> Void
     @Environment(Store.self) private var store
     /// The page Settings opens on, while it is open.
     @State private var settings = Preview.word("settings").map { SettingsPage(rawValue: $0)?.path ?? [] }
@@ -20,11 +22,13 @@ struct HomeScreen: View {
                             ProgressView().frame(maxWidth: .infinity).padding(.top, 120)
                         } else {
                             attention
+                            noTitles
                             continueWatching
                             continueListening
                             onThisDevice.id("downloaded")
                             downloading
                             recentlyAdded
+                            HomeVideosShelf(videos: Array((store.library?.videos ?? []).prefix(20)))
                             if store.library == nil, store.libraryFailure != nil, store.downloads == nil {
                                 EmptyScreen(title: "\(Helper.serverName) Isn’t Answering", symbol: "wifi.exclamationmark",
                                             message: "Check that Tailscale is on, on this \(UIDevice.current.model), and that \(Helper.serverName) is awake.",
@@ -113,6 +117,31 @@ struct HomeScreen: View {
             path.append(DownloadRoute(hash: download.hash))
         } else {
             openDownloads()
+        }
+    }
+
+    // MARK: Nothing yet
+
+    /// No movie or show to show: why, and the way to one. With nothing read from the server at all, the screen says
+    /// that it isn't answering instead, below.
+    @ViewBuilder private var noTitles: some View {
+        if let library = store.library {
+            if (library.movies ?? []).isEmpty, (library.shows ?? []).isEmpty {
+                let silent = [("radarr", "Radarr"), ("sonarr", "Sonarr")].filter { library.errors.contains($0.0) }.map(\.1)
+                if !silent.isEmpty {
+                    EmptyScreen(title: "Couldn’t Read Your Library", symbol: "exclamationmark.triangle",
+                                message: silent.count == 1 ? "\(silent[0]) isn’t answering." : "Radarr and Sonarr aren’t answering.",
+                                action: ("Open Settings", { settings = SettingsPage.services.path }))
+                } else {
+                    EmptyScreen(title: "No Movies or Shows Yet", symbol: "film.stack",
+                                message: coming.isEmpty ? "Find something to watch in Discover. It shows here once it has downloaded."
+                                                        : "What’s downloading shows here once it’s done.",
+                                action: ("Go to Discover", openDiscover))
+                }
+            }
+        } else if let failure = store.libraryFailure, store.downloads != nil {
+            EmptyScreen(title: "Couldn’t Load Your Library", symbol: "exclamationmark.triangle", message: failure,
+                        action: ("Try Again", { Task { await store.refreshEverything() } }))
         }
     }
 
@@ -283,15 +312,18 @@ struct HomeScreen: View {
         }
     }
 
-    /// What the server is getting: the titles the selector is finding a copy of, then the
-    /// downloads, what is moving first.
-    @ViewBuilder private var downloading: some View {
+    /// What the server is getting: the title the selector is busy finding a copy of, the downloads, what is moving
+    /// first, then the titles waiting their turn or for a copy to turn up.
+    private var coming: [Coming] {
         let going = (store.downloads?.downloads ?? []).filter { $0.isUnfinished && $0.group != .problem }
             .sorted { ($0.group == .active ? 0 : 1, $0.queuePosition) < ($1.group == .active ? 0 : 1, $1.queuePosition) }
-        // The title the selector is busy with, the downloads, then the titles waiting their turn or for a copy to turn up.
         let looking = store.downloads?.looking ?? []
-        let list = looking.filter(\.isWorking).map(Coming.finding) + going.map(Coming.server)
+        return looking.filter(\.isWorking).map(Coming.finding) + going.map(Coming.server)
             + looking.filter { !$0.isWorking }.map(Coming.finding)
+    }
+
+    @ViewBuilder private var downloading: some View {
+        let list = coming
         if !list.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 ShelfHeader("Downloading Now", action: openDownloads)

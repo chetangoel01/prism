@@ -11,7 +11,9 @@ The iPad has states of its own (PAD below), some held sideways, which ios/Turn's
 MEDIA_MANAGER_FIXTURE=trouble runs the stand-in as tests/fixture/stand-in.py describes, where downloads to the device
 fail: "downloads-list" on the iPad then shows Didn't Finish, and "request-stay" a request that wasn't taken. =adding has
 the newest movie still Getting Ready ("home", "movie"), =down Radarr, Sonarr and Seerr not answering ("home", "movies",
-"settings-discover"), and =odd and =apart a server whose movies the app can't all read ("movies"). Nothing real changes.
+"settings-discover"), =new a server just set up, with nothing in its library yet ("home"), =first the same with its first
+request being looked for ("home"), and =odd and =apart a server whose movies the app can't all read ("movies"). Nothing
+real changes.
 Look at the pictures: this is the check for how the app looks.
 
 Each device starts with no key, for the screens before it connects (UNPAIRED), then connects as a person would: Connect,

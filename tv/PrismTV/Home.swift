@@ -77,12 +77,22 @@ struct HomeScreen: View {
             .ignoresSafeArea(edges: [.top, .horizontal])
             .defaultFocus($isHeroFocused, true, priority: .userInitiated)
             .overlay {
-                if store.library == nil {
-                    if let failure = store.libraryFailure {
-                        ContentUnavailableView("Couldn’t Load Your Library", systemImage: "exclamationmark.triangle", description: Text(failure))
-                    } else {
-                        ProgressView()
+                if let library = store.library {
+                    // Nothing to show yet: said, rather than a screen that looks as if it broke.
+                    if (library.movies ?? []).isEmpty, (library.shows ?? []).isEmpty {
+                        let silent = [("radarr", "Radarr"), ("sonarr", "Sonarr")].filter { library.errors.contains($0.0) }.map(\.1)
+                        if !silent.isEmpty {
+                            ContentUnavailableView("Couldn’t Read Your Library", systemImage: "exclamationmark.triangle",
+                                                   description: Text(silent.count == 1 ? "\(silent[0]) isn’t answering." : "Radarr and Sonarr aren’t answering."))
+                        } else {
+                            ContentUnavailableView("No Movies or Shows Yet", systemImage: "film.stack",
+                                                   description: Text("Find something to watch in Discover. It shows here once it has downloaded."))
+                        }
                     }
+                } else if let failure = store.libraryFailure {
+                    ContentUnavailableView("Couldn’t Load Your Library", systemImage: "exclamationmark.triangle", description: Text(failure))
+                } else {
+                    ProgressView()
                 }
             }
             .libraryDestinations()

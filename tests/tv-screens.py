@@ -11,6 +11,7 @@ and its test pattern streams as HLS from 127.0.0.1:4179; the TV connects to its 
 on 127.0.0.1:4186, with streams on 4187. The TV starts with no key, for Connect, then asks to connect and is allowed
 through the stand-in's own `allow`, as an iPhone would allow it. Nothing real changes. Look at the
 pictures: this is the check for how the app looks. They are in the TV's own look, as simctl can't change a TV's.
+MEDIA_MANAGER_FIXTURE=new runs the stand-in as a server just set up, with nothing in its library yet ("home").
 """
 import importlib.util
 import os

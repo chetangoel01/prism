@@ -213,10 +213,12 @@ def for_real(h, home):
     check('A certificate that isn’t the site’s, for real', h.handshake('127.0.0.1', port, 'made-up-site.example') == 'certificate')
     check('Another name answers when not checked, for real', h.handshake('127.0.0.1', port, 'example.com', checked=False) == 'ok')
     check('Dropped for one name, for real', h.handshake('127.0.0.1', port, 'blocked.example') == 'dropped')
+    # A free port, closed again: macOS lets a connection to a port bound but not listening time out, not refuse it.
     unused = socket.socket()
-    unused.bind(('127.0.0.1', 0))     # A port of its own that nothing listens on.
-    check('Nothing listening, for real', h.handshake('127.0.0.1', unused.getsockname()[1], 'made-up-site.example') == 'refused')
+    unused.bind(('127.0.0.1', 0))
+    free = unused.getsockname()[1]
     unused.close()
+    check('Nothing listening, for real', h.handshake('127.0.0.1', free, 'made-up-site.example') == 'refused')
     listener.close()
 
 

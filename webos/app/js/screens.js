@@ -443,14 +443,15 @@ function codeScreen(state) {
 // The tabs
 
 /**
- * Along the top, as on Google TV: Home, Movies, TV Shows, Search and Settings. Each tab keeps its place while another
+ * Along the top, as on Google TV: Home, Movies, TV Shows, Bollywood, Audiobooks, Discover, Downloads, Search and
+ * Settings. Each tab keeps its place while another
  * shows. Audiobooks shows once the server has audiobooks, as it had them last time until they are read, so the tabs
  * don't move under the highlight. Moving along the tabs shows each; Down goes into what's under it. Back from a tab's content goes up to the
  * tabs (and its content back to its top), from another tab to Home, and from Home it leaves the app, as LG asks.
  */
 var Tabs = {
-    names: [['home', 'Home'], ['movies', 'Movies'], ['shows', 'TV Shows'], ['books', 'Audiobooks'], ['discover', 'Discover'],
-            ['downloads', 'Downloads'], ['search', 'Search'], ['settings', 'Settings']],
+    names: [['home', 'Home'], ['movies', 'Movies'], ['shows', 'TV Shows'], ['bollywood', 'Bollywood'], ['books', 'Audiobooks'],
+            ['discover', 'Discover'], ['downloads', 'Downloads'], ['search', 'Search'], ['settings', 'Settings']],
     selected: 0,
     el: null,
     bar: null,
@@ -513,6 +514,7 @@ var Tabs = {
         });
         var name = Tabs.names[Tabs.selected][0];
         if (name === 'discover') Discover.entered();
+        if (name === 'bollywood') Bollywood.entered();
         if (name === 'books') Books.entered();
         if (!Tabs.views[name]) {
             Tabs.views[name] = Tabs.make(name);
@@ -532,7 +534,7 @@ var Tabs = {
 
     make: function (name) {
         var view = name === 'home' ? homeView() : name === 'movies' ? libraryView(false) : name === 'shows' ? libraryView(true)
-            : name === 'books' ? booksView() : name === 'discover' ? discoverView() : name === 'downloads' ? downloadsView()
+            : name === 'bollywood' ? bollywoodView() : name === 'books' ? booksView() : name === 'discover' ? discoverView() : name === 'downloads' ? downloadsView()
             : name === 'search' ? searchView() : settingsView();
         Array.prototype.forEach.call(view.querySelectorAll('[data-scroll="y"]'), function (scroller) {
             scroller.addEventListener('scroll', Tabs.updateAway);
@@ -687,13 +689,28 @@ function watchingCard(watching) {
 
 // Movies, TV Shows and Search
 
-/** Movies or TV Shows: every poster in the library, newest first. */
+/**
+ * Movies or TV Shows: every poster in the library, newest first, under filters: the order (Recently Added, Title,
+ * Release Year), a genre, a decade, the language it was made in and, for movies, watched or not, from what the library has.
+ */
 function libraryView(shows) {
     var library = Store.library;
     if (!library) return waitingView(Store.failure);
-    var titles = (shows ? library.shows : library.movies).slice().sort(function (a, b) { return b.added - a.added; });
-    return h('div.scroller.grid-page', { attrs: { 'data-scroll': 'y', 'data-key': shows ? 'shows-scroll' : 'movies-scroll', 'data-under': '160' } },
-        h('div.grid', {}, titles.map(function (item) { return titleCard(shows ? 'shows' : 'movies', item); })));
+    var choice = shows ? LibraryChoices.shows : LibraryChoices.movies;
+    var all = shows ? library.shows : library.movies;
+    var titles = chooseTitles(choice, all.slice());
+    var kind = shows ? 'show' : 'movie';
+    var count = choice.isNarrowed() ? titles.length + ' of ' + all.length + ' ' + kind + 's' : plural(all.length, kind);
+    var scroller = h('div.scroller.grid-page.filtered', { attrs: { 'data-scroll': 'y', 'data-key': shows ? 'shows-scroll' : 'movies-scroll', 'data-under': '160' } });
+    if (all.length) {
+        scroller.appendChild(filterBar(shows ? 'shows-filters' : 'movies-filters', libraryFilters(choice, all, !shows),
+            choice.isNarrowed() ? function () { choice.clear(); } : null, count));
+    }
+    if (all.length && !titles.length) {
+        scroller.appendChild(h('p.quiet.nothing', { text: 'Nothing in ' + Connection.serverName() + ' matches these filters.' }));
+    }
+    scroller.appendChild(h('div.grid', {}, titles.map(function (item) { return titleCard(shows ? 'shows' : 'movies', item); })));
+    return scroller;
 }
 
 /**

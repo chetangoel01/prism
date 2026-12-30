@@ -52,6 +52,9 @@ SHOTS = {
     'home': ('tab:home', 6),
     'movies': ('tab:movies', 5),
     'shows': ('tab:shows', 5),
+    'movies-filtered': ('tab:movies genre:Comedy', 5),
+    'bollywood': ('tab:bollywood', 8),
+    'bollywood-list': ('tab:bollywood open:bollywood-list row:1', 8),
     'search': ('tab:search search:the', 5),
     'search-request': ('tab:search search:hanks', 6),
     'settings': ('tab:settings', 4),
@@ -100,8 +103,8 @@ WALK = [
     ('19-shows-tab', ['back', 'right'], 4),
     ('20-show-page', ['down', 'ok'], 5),
     ('21-show-episodes', ['down', 'down'], 2),
-    # TV Shows to Settings, past Audiobooks, Discover, Downloads and Search.
-    ('22-settings-tab', ['back', 'back', 'right', 'right', 'right', 'right', 'right'], 3),
+    # TV Shows to Settings, past Bollywood, Audiobooks, Discover, Downloads and Search.
+    ('22-settings-tab', ['back', 'back', 'right', 'right', 'right', 'right', 'right', 'right'], 3),
     ('23-quality', ['down', 'ok'], 3),
     ('24-quality-back', ['back'], 2),
     ('25-audiobooks-tab', ['back', 'left', 'left', 'left', 'left'], 4),
@@ -122,6 +125,18 @@ WALK = [
     ('40-download-looking-back', ['back'], 2),
     ('41-download-choices', ['down', 'down', 'ok'], 2),
     ('42-download-closed', ['back'], 2),
+    # Bollywood, right of TV Shows: its rows, a title to ask for, and back.
+    ('43-bollywood-tab', ['back', 'left', 'left', 'left'], 8),
+    ('44-bollywood-rows', ['down', 'down'], 2),
+    ('45-bollywood-title', ['ok'], 5),
+    ('46-bollywood-back', ['back'], 2),
+    # Movies' filters, the first thing Down reaches: a genre from its choices at the side, the movies narrowed to it,
+    # then Clear, which leaves the highlight on the filters.
+    ('47-movies-filters', ['back', 'left', 'left', 'down'], 4),
+    ('48-genre-choices', ['right', 'ok'], 2),
+    ('49-genre-chosen', ['down', 'down', 'down', 'ok'], 3),
+    ('50-filtered-grid', ['down'], 2),
+    ('51-cleared', ['up', 'right', 'right', 'right', 'right', 'ok'], 3),
 ]
 
 
@@ -275,8 +290,8 @@ def shoot(page, path, words, wait):
 
 
 def walk(page):
-    """The remote's buttons through Home, the player, Movies, a show, Settings, an audiobook's Now Playing, Discover and
-    Downloads; pictures remote-NN-<step>.png."""
+    """The remote's buttons through Home, the player, Movies, a show, Settings, an audiobook's Now Playing, Discover,
+    Downloads, Bollywood and Movies' filters; pictures remote-NN-<step>.png."""
     page.open('')
     for name, keys, wait in WALK:
         for key in keys:
@@ -305,7 +320,7 @@ def kept_place(page):
         after = page.evaluate(where)
         if after[1] != before[1]:
             break
-    page.picture(OUT / 'remote-43-discover-kept-place.png')
+    page.picture(OUT / f'remote-{len(WALK) + 1:02d}-discover-kept-place.png')
     if after[1] == before[1]:
         raise SystemExit('Discover: the trending title at the top did not move on by itself.')
     if before[0] < 200 or abs(after[0] - before[0]) > 1:

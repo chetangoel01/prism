@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -340,17 +341,23 @@ private fun born(date: String): String =
     runCatching { "Born " + LocalDate.parse(date).format(DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.US)) }.getOrNull() ?: ""
 
 /**
- * A top list, in its order, or Explore's most popular movies or shows by genre or streaming service, a page at a time
- * as the remote nears the end. Movies or shows are a choice at the top, where both can be listed.
+ * A top list, in its order, or Explore's movies or shows (by genre, by streaming service, Bollywood's or all of them), a
+ * page at a time as the remote nears the end, under filters. Explore's are the phone's: Movies or Shows where both can
+ * be listed, the order, genre, decade, lowest score, streaming service and language; what the page was opened for stays
+ * (Bollywood's language, a service's service) unless it is a filter too. A top list's are its decade, and hiding what the
+ * library has.
  */
 @Composable
 fun ListPage(listing: Listing) {
-    val both = listing.chart == null && (listing.service != null || (listing.genre?.movie != null && listing.genre.tv != null))
-    var type by remember { mutableStateOf(if (listing.genre != null && listing.genre.movie == null) "tv" else "movie") }
-    val titles = remember(type) { mutableStateListOf<Found>() }
-    var pageCount by remember(type) { mutableIntStateOf(1) }
-    var read by remember(type) { mutableIntStateOf(0) }
-    var failure by remember(type) { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { Discover.loadGenres() }
+    var choice by remember { mutableStateOf(listing.start) }
+    var hideOwned by remember { mutableStateOf(false) }
+    var chartDecade by remember { mutableStateOf<Int?>(null) }
+    var services by remember { mutableStateOf(Discover.rows?.services.orEmpty()) }
+    val titles = remember(choice) { mutableStateListOf<Found>() }
+    var pageCount by remember(choice) { mutableIntStateOf(1) }
+    var read by remember(choice) { mutableIntStateOf(0) }
+    var failure by remember(choice) { mutableStateOf<String?>(null) }
     val grid = rememberLazyGridState()
     val nearEnd by remember { derivedStateOf { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= grid.layoutInfo.totalItemsCount - 12 } }
 
@@ -359,42 +366,105 @@ fun ListPage(listing: Listing) {
         val page = read + 1
         try {
             val reply = (if (listing.chart != null) FrontDoor.call("chart", mapOf("list" to listing.chart), timeoutSeconds = 60)
-            else FrontDoor.call("explore", mapOf("type" to type, "sort" to "popular", "page" to page,
-                "genre" to (if (type == "movie") listing.genre?.movie else listing.genre?.tv), "decade" to null, "rating" to null,
-                "service" to listing.service?.id, "language" to null), timeoutSeconds = 60)) as? JSONObject ?: return
+            else FrontDoor.call("explore", choice.fields(page), timeoutSeconds = 60)) as? JSONObject ?: return
             val seen = titles.map { it.key }.toSet()
             titles.addAll(Found.list(reply.optJSONArray("results")).filter { it.key !in seen }.distinctBy { it.key })
             pageCount = if (listing.chart != null) 1 else reply.optInt("pages", 1).coerceAtMost(20)
             read = page
             failure = null
+            if (services.isEmpty()) {
+                services = reply.optJSONArray("services").each { Service(it.optInt("id"), it.optString("name"), it.text("picture")) }
+                    .filter { it.id > 0 }.distinctBy { it.id }
+            }
         } catch (error: Failure) {
             failure = error.message
         }
     }
-    LaunchedEffect(type, nearEnd, read) { if (read == 0 || (nearEnd && read < pageCount)) more() }
+    LaunchedEffect(choice, nearEnd, read) { if (read == 0 || (nearEnd && read < pageCount)) more() }
+
+    val isChart = listing.chart != null
+    val shown = if (!isChart) titles.toList() else titles.filter { title ->
+        (!hideOwned || Discover.status(title) !in 4..5) &&
+            (chartDecade == null || (title.year.toIntOrNull() ?: 0) in chartDecade!!..chartDecade!! + 9)
+    }
+    // Where Clear goes back to: what the page is for, in the order and for the kind chosen since.
+    val cleared = listing.base.copy(type = choice.type, sort = choice.sort).let { if (it.genreId == null) it.copy(genre = null) else it }
+    val narrowed = if (isChart) hideOwned || chartDecade != null else choice != cleared
+    val filters = if (isChart) chartFilters(hideOwned, chartDecade, { hideOwned = !hideOwned }, { chartDecade = it })
+        else exploreFilters(listing, choice, services) { choice = it }
+    val clear = if (!narrowed) null else if (isChart) ({ hideOwned = false; chartDecade = null }) else ({ choice = cleared })
+    // The heading follows the genre chosen.
+    val heading = when {
+        isChart || listing.service != null -> listing.name
+        listing.bollywood -> "Bollywood" + (choice.genre?.let { " · ${it.name}" } ?: "")
+        else -> choice.genre?.name ?: if (choice.type == "movie") "All Movies" else "All Shows"
+    }
 
     Column(Modifier.fillMaxSize().padding(top = 40.dp)) {
-        Row(Modifier.padding(horizontal = TvLook.margin), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(listing.name, style = MaterialTheme.typography.headlineSmall)
-            if (both) {
-                for ((value, words) in listOf("movie" to "Movies", "tv" to "Shows")) {
-                    FilterChip(selected = type == value, onClick = { type = value }) { Text(words) }
+        Text(heading, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = TvLook.margin))
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(TvLook.poster), state = grid, modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = TvLook.margin, end = TvLook.margin, top = 12.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(TvLook.gap), verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+                FilterBar(filters, clear, if (isChart && narrowed && read > 0) "${shown.size} of ${titles.size}" else null, inset = 0.dp)
+            }
+            if (shown.isEmpty()) {
+                item(key = "nothing", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(when {
+                        failure != null -> failure!!
+                        read == 0 -> "Loading…"
+                        narrowed -> "Nothing matches these filters."
+                        else -> "Nothing here yet."
+                    }, color = Color.Gray, modifier = Modifier.padding(top = 40.dp))
                 }
             }
-        }
-        when {
-            titles.isEmpty() && failure != null -> Waiting(failure)
-            titles.isEmpty() -> Waiting(if (read > 0) "Nothing here yet." else null)
-            else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(TvLook.poster), state = grid, modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = TvLook.margin, end = TvLook.margin, top = 20.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(TvLook.gap), verticalArrangement = Arrangement.spacedBy(24.dp),
-            ) {
-                items(titles, key = { it.key }) { title ->
-                    FoundCard(title, title.rank?.let { rank -> facts("#$rank", title.year) })
+            items(shown, key = { it.key }) { title ->
+                FoundCard(title, title.rank?.let { rank -> facts("#$rank", title.year) })
+            }
+            if (shown.isNotEmpty() && failure != null) {
+                item(key = "failure", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(failure!!, color = Color(0xFFFFB340), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
     }
+}
+
+/** A top list's filters: hiding what the library has, and a decade, both read from the list itself. */
+private fun chartFilters(hideOwned: Boolean, decade: Int?, toggle: () -> Unit, choose: (Int?) -> Unit): List<Filter> = listOf(
+    Filter("Hide", "Hide What You Have", hideOwned) { toggle() },
+    Filter("Decade", decadeName(decade), decade != null, decade?.toString().orEmpty(),
+        listOf("" to "Any Decade") + DECADES.map { it.toString() to decadeName(it) }) { choose(it.toIntOrNull()) },
+)
+
+/** Explore's filters, as the phone's: what the page was opened for (Bollywood's language, a service) has no chip. */
+private fun exploreFilters(listing: Listing, choice: ExploreChoice, services: List<Service>, change: (ExploreChoice) -> Unit): List<Filter> {
+    val bothKinds = !listing.bollywood && (listing.genre == null || (listing.genre.movie != null && listing.genre.tv != null))
+    val genres = Discover.genres.filter { if (choice.type == "movie") it.movie != null else it.tv != null }
+    return listOfNotNull(
+        if (!bothKinds) null else Filter("Movies or Shows", if (choice.type == "movie") "Movies" else "Shows", false, choice.type,
+            listOf("movie" to "Movies", "tv" to "Shows")) { change(choice.of(it)) },
+        Filter("Sort By", ORDERS.first { it.first == choice.sort }.second, false, choice.sort, ORDERS) { change(choice.copy(sort = it)) },
+        if (genres.isEmpty() && choice.genre == null) null else
+            Filter("Genre", choice.genre?.name ?: "Any Genre", choice.genre != null, choice.genre?.name.orEmpty(),
+                listOf("" to "Any Genre") + genres.map { it.name to it.name }) { name ->
+                change(choice.copy(genre = genres.firstOrNull { it.name == name }))
+            },
+        Filter("Decade", decadeName(choice.decade), choice.decade != null, choice.decade?.toString().orEmpty(),
+            listOf("" to "Any Decade") + DECADES.map { it.toString() to decadeName(it) }) { change(choice.copy(decade = it.toIntOrNull())) },
+        Filter("Rating", choice.rating?.let { "$it and Up" } ?: "Any Rating", choice.rating != null, choice.rating?.toString().orEmpty(),
+            listOf("" to "Any Rating") + listOf(8, 7, 6).map { it.toString() to "$it and Up" }) { change(choice.copy(rating = it.toIntOrNull())) },
+        if (listing.service != null || services.isEmpty()) null else
+            Filter("Streaming On", choice.service?.name ?: "Any Service", choice.service != null, choice.service?.id?.toString().orEmpty(),
+                listOf("" to "Any Service") + services.map { it.id.toString() to it.name }) { id ->
+                change(choice.copy(service = services.firstOrNull { it.id.toString() == id }))
+            },
+        if (listing.bollywood) null else
+            Filter("Language", choice.language?.let(::exploreLanguageName) ?: "Any Language", choice.language != null,
+                choice.language.orEmpty(), listOf("" to "Any Language") + EXPLORE_LANGUAGES.map { it to exploreLanguageName(it) }) {
+                change(choice.copy(language = it.ifEmpty { null }))
+            },
+    )
 }

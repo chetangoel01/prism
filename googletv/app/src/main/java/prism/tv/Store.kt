@@ -69,6 +69,9 @@ object Connection {
         Store.clear()
         Books.clear()
         Discover.clear()
+        Bollywood.clear()
+        LibraryChoice.movies.reset()
+        LibraryChoice.shows.reset()
         Downloads.clear()
         pages.clear()
         Opener.last = null

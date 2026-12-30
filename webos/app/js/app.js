@@ -1,6 +1,6 @@
 /*
- * Prism on an LG TV: Connect until the TV has a key, then the tabs (Home, Movies, TV Shows, Audiobooks, Discover,
- * Downloads, Search, Settings), with pages over them, and the player or an audiobook's Now Playing over everything. As
+ * Prism on an LG TV: Connect until the TV has a key, then the tabs (Home, Movies, TV Shows, Bollywood, Audiobooks,
+ * Discover, Downloads, Search, Settings), with pages over them, and the player or an audiobook's Now Playing over everything. As
  * the Google TV app's MainActivity.
  *
  * Each screen is drawn again from what the app knows whenever that changes (App.changed()), keeping the highlight on
@@ -220,12 +220,20 @@ var App = {
         else if (!Bridge.isDev()) window.close();
     },
 
-    /** A preview's "open:" a movie, a show, a title from Discover, a person, a top list, Explore's titles or a book, and
-     *  "play:" a movie, an episode or a book, once what they need is read. */
+    /** A preview's "open:" a movie, a show, a title from Discover, a person, a top list, Explore's titles, a Bollywood
+     *  row's See All ("open:bollywood-list row:N") or a book, "play:" a movie, an episode or a book, once what they need is
+     *  read, and the library's filters. */
     openPreview: function () {
         var library = Store.library;
         // Not before the first read is all in: Continue Watching, which "play:episode" plays from, comes last.
         if (!library || !App.everythingRead) return;
+        // "genre:Comedy", "decade:1920" and "sort:title" set Movies' and TV Shows' filters.
+        [LibraryChoices.movies, LibraryChoices.shows].forEach(function (choice) {
+            if (Preview.word('genre')) choice.genre = Preview.word('genre');
+            if (Preview.word('decade')) choice.decade = Number(Preview.word('decade'));
+            if (['added', 'title', 'year'].indexOf(Preview.word('sort')) >= 0) choice.order = Preview.word('sort');
+        });
+        Preview.words.genre = Preview.words.decade = Preview.words.sort = null;
         var open = Preview.word('open');
         var play = Preview.word('play');
         // Discover's and the books' wait for them.
@@ -252,6 +260,9 @@ var App = {
         } else if (open === 'explore') {
             var service = rows.services[0];
             if (service) App.open({ kind: 'list', name: 'On ' + service.name, service: service });
+        } else if (open === 'bollywood-list') {
+            var row = Bollywood.ROWS[Number(Preview.word('row')) || 0];
+            if (row) App.open({ kind: 'list', name: 'Bollywood', bollywood: true, start: row.choice });
         } else if (open === 'book') {
             var book = Books.listening()[0] || Books.added()[0];
             if (book) App.open({ kind: 'book', book: book });

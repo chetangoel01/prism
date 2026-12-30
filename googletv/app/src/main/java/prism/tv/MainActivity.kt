@@ -143,12 +143,12 @@ private const val KEPT_PAGES = 4
 /** Whether a page is the newest, the one on screen; one under it shows nothing of its own, such as a dialog. */
 val LocalOnTop = compositionLocalOf { true }
 
-private val allTabs = listOf("home" to "Home", "movies" to "Movies", "shows" to "TV Shows", "books" to "Audiobooks",
-    "discover" to "Discover", "downloads" to "Downloads", "search" to "Search", "settings" to "Settings")
+private val allTabs = listOf("home" to "Home", "movies" to "Movies", "shows" to "TV Shows", "bollywood" to "Bollywood",
+    "books" to "Audiobooks", "discover" to "Discover", "downloads" to "Downloads", "search" to "Search", "settings" to "Settings")
 
 /**
- * Google TV's own way along the top: Home, Movies, TV Shows, Audiobooks (where the server has them), Discover, Downloads,
- * Search and Settings, as text tabs. Each tab keeps its place
+ * Google TV's own way along the top: Home, Movies, TV Shows, Bollywood, Audiobooks (where the server has them),
+ * Discover, Downloads, Search and Settings, as text tabs. Each tab keeps its place
  * while another shows. A movie's or a show's page opens over the tabs, and Back closes it, putting focus back on what
  * opened it. Back from a tab's content goes up to the tabs, from another tab to Home, and from Home it leaves the app,
  * as Google asks.
@@ -199,6 +199,7 @@ fun TvTabs() {
                     "home" -> HomeScreen()
                     "movies" -> LibraryGrid(shows = false)
                     "shows" -> LibraryGrid(shows = true)
+                    "bollywood" -> BollywoodScreen()
                     "books" -> BooksScreen()
                     "discover" -> DiscoverScreen()
                     "downloads" -> DownloadsScreen()
@@ -316,10 +317,17 @@ fun TvTabs() {
 }
 
 /** A preview's "open:movie", "open:show", "open:discover-movie", "open:discover-show", "open:person", "open:list",
- *  "open:book", "ask:seasons", "play:movie", "play:episode" and "play:book", once the library is read. */
+ *  "open:explore" (a service's titles), "open:bollywood-list" (with "row:N", Bollywood's Nth row's See All), "open:book",
+ *  "ask:seasons", "play:movie", "play:episode" and "play:book", and the library's filters, once the library is read. */
 private suspend fun openPreview() {
     val library = Store.library ?: return
     Preview.word("at")?.toDoubleOrNull()?.let { Player.startPreviewAt(it) }
+    // "genre:Comedy", "decade:1920" and "sort:title" set Movies' and TV Shows' filters.
+    for (choice in listOf(LibraryChoice.movies, LibraryChoice.shows)) {
+        Preview.word("genre")?.let { choice.genre = it }
+        Preview.word("decade")?.toIntOrNull()?.let { choice.decade = it }
+        Preview.word("sort")?.let { if (it in listOf("added", "title", "year")) choice.order = it }
+    }
     when (Preview.word("open")) {
         "movie" -> library.movies.firstOrNull { it.backdrop != null }?.let { pages.add(Page.OfMovie(it)) }
         "show" -> library.shows.firstOrNull { it.owned > 0 }?.let { pages.add(Page.OfShow(it)) }
@@ -334,6 +342,12 @@ private suspend fun openPreview() {
             if (Discover.rows == null) Discover.load()
             Discover.rows?.charts?.firstOrNull()?.let { pages.add(Page.OfList(Listing(it.name, chart = it.id))) }
         }
+        "explore" -> {
+            if (Discover.rows == null) Discover.load()
+            Discover.rows?.services?.firstOrNull()?.let { pages.add(Page.OfList(Listing("On ${it.name}", service = it))) }
+        }
+        "bollywood-list" -> Bollywood.ROWS.getOrNull(Preview.word("row")?.toIntOrNull() ?: 0)
+            ?.let { pages.add(Page.OfList(Listing("Bollywood", choice = it.choice, bollywood = true))) }
     }
     if (Preview.word("open") == "book" || Preview.word("play") == "book") {
         if (Books.library == null) Books.load()

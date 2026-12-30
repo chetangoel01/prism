@@ -73,6 +73,9 @@ fun PlayerScreen() {
                         setShutterBackgroundColor(android.graphics.Color.BLACK)
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         subtitleView?.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 1.15f)
+                        // Placed by the padding below instead: WebVTT's lines sit on the view's bottom edge whatever
+                        // this fraction says.
+                        subtitleView?.setBottomPaddingFraction(0f)
                         player = exo
                     }
                 },
@@ -80,9 +83,13 @@ fun PlayerScreen() {
                     if (view.player !== exo) view.player = exo
                     // Awake while it plays or starts; paused, the TV's screensaver may come on.
                     view.keepScreenOn = Player.isPlaying || Player.isStarting
-                    // Subtitles move up out of the controls' way.
-                    view.subtitleView?.setBottomPaddingFraction(if (PlayerUi.controls || PlayerUi.panel == "episodes") 0.3f
-                        else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION)
+                    // Subtitles sit inside the TV's safe area, and move up out of the controls' way. Padding moves
+                    // every line, WebVTT's too, which keep to the bottom edge of the space they're given.
+                    view.subtitleView?.let { subtitles ->
+                        val lifted = PlayerUi.controls || PlayerUi.panel == "episodes"
+                        val bottom = (view.resources.displayMetrics.heightPixels * (if (lifted) 0.3f else 0.07f)).toInt()
+                        if (subtitles.paddingBottom != bottom) subtitles.setPadding(0, 0, 0, bottom)
+                    }
                 },
                 modifier = Modifier.fillMaxSize(),
             )

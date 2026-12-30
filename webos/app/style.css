@@ -395,6 +395,9 @@ img.picture.loaded { opacity: 1; }
 .player video::-webkit-media-text-track-container { transform: translateY(-72px); transition: transform 0.3s ease; }
 .player.lifted video::-webkit-media-text-track-container { transform: translateY(-300px); }
 .player.shelf-open video::-webkit-media-text-track-container { transform: translateY(-500px); }
+/* Beside a list, in the picture left of it; under the picture of a place, out of the way. */
+.player.panel-open video::-webkit-media-text-track-container { transform: translate(-372px, -300px); }
+.player.previewing video::-webkit-media-text-track-container { opacity: 0; }
 .spinner { width: 72px; height: 72px; border-radius: 50%; border: 6px solid rgba(255, 255, 255, 0.25); border-top-color: #FFFFFF; animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .time { flex: none; width: 140px; font-size: 26px; font-variant-numeric: tabular-nums; color: #E4E4EA; }

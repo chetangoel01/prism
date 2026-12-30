@@ -148,6 +148,14 @@ var Player = {
         video.addEventListener('canplay', function () {
             Player.waitingSince = 0;
             if (Player.switching && video.paused) Player.switching = null;
+            // A new stream while paused is at its start without playing: a seek now moves the picture, not the start.
+            if (video.paused && Player.startAt !== null && !Player.onMetadata && Player.playback) {
+                Player.startAt = null;
+                if (Player.pendingSeek !== null) {
+                    video.currentTime = Player.pendingSeek;
+                    Player.pendingSeek = null;
+                }
+            }
             if (Player.switching === null && !Player.pictureShown && video.paused && Player.playback && Player.what !== 'book') {
                 Player.pictureShown = true;
                 PlayerUi.started();

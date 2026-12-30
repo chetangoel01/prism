@@ -45,8 +45,9 @@ var PlayerUi = {
     /** Keys held down: when each went down, and when it last came again. */
     held: {},
     seen: {},
-    /** A preview's slow network, which the stream's own coming doesn't end. */
+    /** A preview's slow network, which the stream's own coming doesn't end; its controls, which stay up. */
     previewSlow: false,
+    previewHeld: false,
     /** What the starting screen, the trouble screen, Up Next and the ticks were drawn for. */
     drawn: {},
 
@@ -291,6 +292,7 @@ var PlayerUi = {
         if (ask === 'paused') {
             Player.pause();
         } else if (ask === 'controls') {
+            PlayerUi.previewHeld = true;
             PlayerUi.show('play');
         } else if (['subtitles', 'audio', 'quality', 'chapters', 'episodes'].indexOf(ask) >= 0) {
             Player.pause();
@@ -357,6 +359,7 @@ var PlayerUi = {
         PlayerUi.hover = null;
         PlayerUi.pointerOver = false;
         PlayerUi.previewSlow = false;
+        PlayerUi.previewHeld = false;
         clearTimeout(PlayerUi.going);
         PlayerUi.scrubTo = null;
         PlayerUi.held = {};
@@ -369,7 +372,8 @@ var PlayerUi = {
         if (!PlayerUi.ready()) return;
         var now = Date.now();
         var idle = !PlayerUi.panel && PlayerUi.scrubTo === null;
-        if (PlayerUi.controls && idle && !Player.video.paused && now - PlayerUi.touched > 5000 && !(Nav.pointer && PlayerUi.pointerOver)) {
+        if (PlayerUi.controls && idle && !Player.video.paused && now - PlayerUi.touched > 5000 && !(Nav.pointer && PlayerUi.pointerOver)
+                && !PlayerUi.previewHeld) {
             PlayerUi.hide();
         } else if (PlayerUi.controls && idle && Player.video.paused && now - PlayerUi.touched > 60000) {
             PlayerUi.rest();
@@ -569,7 +573,7 @@ var PlayerUi = {
 
     hideAll: function () {
         var p = PlayerUi.parts;
-        Player.el.classList.remove('controls', 'scrub-only', 'resting', 'lifted', 'shelf-open', 'panel-open', 'waiting');
+        Player.el.classList.remove('controls', 'scrub-only', 'resting', 'lifted', 'shelf-open', 'panel-open', 'waiting', 'previewing');
         [p.starting, p.trouble, p.loading, p.notice, p.rest, p.panel, p.shelf, p.corner].forEach(function (el) { el.classList.remove('shown'); });
     },
 
@@ -602,6 +606,7 @@ var PlayerUi = {
         if (Player.notice) set(p.notice, Player.notice);
         if (!playback || !ready && !Player.switching) {
             p.corner.classList.remove('shown');
+            el.classList.remove('previewing');
             return;
         }
         PlayerUi.drawControls(playback);
@@ -662,6 +667,8 @@ var PlayerUi = {
         // The picture of the place moved to, or under the pointer.
         var previewAt = scrub !== null ? scrub : hover;
         p.preview.classList.toggle('shown', previewAt !== null);
+        // The subtitles there would be under the picture of the place, and are of where it was anyway.
+        Player.el.classList.toggle('previewing', previewAt !== null);
         if (previewAt !== null) {
             var picture = Thumbs.at(playback, previewAt, 448);
             p.shot.classList.toggle('shown', !!picture);
@@ -759,7 +766,7 @@ var PlayerUi = {
         p.nextPlay.setAttribute('data-first', '');
         return h('div.pl-upnext', {},
             h('div.pl-upnext-still', {}, picture(pictureUrl(still)),
-                episode && episode.runtime > 0 ? h('span.pl-upnext-length', { text: episode.runtime + ' min' }) : null),
+                episode && episode.runtime > 0 ? h('span.pl-upnext-length', { text: runtime(episode.runtime) }) : null),
             h('div.pl-upnext-body', {},
                 h('div.pl-upnext-label', { text: 'Up next · ' + next.subtitle.split(' · ').pop() }),
                 h('div.pl-upnext-name', { text: next.title }),
@@ -927,7 +934,7 @@ var PlayerUi = {
                 : episode.position > 0 && span > 0 ? episode.position / span : null;
             var note = playing ? timeLeft(Player.length() - Player.position())
                 : episode.position > 0 && !episode.played && span > 0 ? timeLeft(span - episode.position)
-                : episode.runtime > 0 ? episode.runtime + ' min' : '';
+                : runtime(episode.runtime);
             var card = focusable(h('div.pl-ep', {},
                 h('div.pl-ep-still', {}, picture(pictureUrl(episode.still || (found.show && found.show.backdrop ? 'wide:' + found.show.backdrop : null))),
                     part !== null ? h('div.pl-ep-progress', {}, h('div', { style: { width: Math.max(2, Math.min(100, part * 100)) + '%' } })) : null,

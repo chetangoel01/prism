@@ -4,6 +4,7 @@ package prism.tv
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -97,7 +98,9 @@ object TrackRules {
 
     /** "Japanese", in this TV's language; the server's name for the track when it has no language. */
     fun languageName(code: String): String =
-        if (code.isEmpty()) "" else Locale.forLanguageTag(code).getDisplayLanguage(Locale.getDefault()).ifEmpty { code.uppercase() }
+        // Through code(), so Jellyfin's "fre" and "ger" read as French and German.
+        if (code.isEmpty()) "" else Locale.forLanguageTag(code(code)).getDisplayLanguage(Locale.getDefault())
+            .takeIf { it.isNotEmpty() && !it.equals(code(code), ignoreCase = true) } ?: code.uppercase()
 
     /** What a track's name says beyond its language: "English - AAC - Stereo - Default" is "AAC · Stereo". */
     fun details(title: String, language: String): String? {
@@ -140,6 +143,8 @@ object Thumbs {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var title: String? = null
     private val sheets = HashMap<Int, Bitmap?>()
+    /** When a sheet last failed to come. */
+    private val failed = HashMap<Int, Long>()
     private var cut: Pair<Int, ImageBitmap>? = null
     /** Moves on as each sheet comes, so the picture over the timeline shows it. */
     var version by mutableIntStateOf(0)
@@ -151,6 +156,7 @@ object Thumbs {
         if (key != title) {
             title = key
             sheets.clear()
+            failed.clear()
             cut = null
         }
         val index = (seconds / laid.interval).toInt().coerceIn(0, laid.count - 1)
@@ -158,6 +164,8 @@ object Thumbs {
         val each = laid.columns * laid.rows
         val number = index / each
         if (!sheets.containsKey(number)) {
+            // A sheet the server couldn't give is asked for again only after a while, not on every frame.
+            if (SystemClock.uptimeMillis() - (failed[number] ?: Long.MIN_VALUE / 2) < 30_000) return null
             sheets[number] = null
             fetch(playback, laid, number, key)
             return null
@@ -181,7 +189,10 @@ object Thumbs {
                 withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
             }.getOrNull()
             if (title != key) return@launch
-            if (sheet == null) sheets.remove(number) else sheets[number] = sheet
+            if (sheet == null) {
+                sheets.remove(number)
+                failed[number] = SystemClock.uptimeMillis()
+            } else sheets[number] = sheet
             version++
         }
     }

@@ -142,7 +142,11 @@ fun PlayerScreen() {
     // Focus follows what shows: the controls' Play or timeline as they come up, the pill that opened a panel once it
     // closes, and the resting place once they hide.
     LaunchedEffect(PlayerUi.controls, PlayerUi.wantFocus, Player.pictureShown) {
-        if (!Player.pictureShown) return@LaunchedEffect
+        // While it starts, the remote stays in the player, not on the page under it.
+        if (!Player.pictureShown) {
+            if (Player.trouble == null) runCatching { idle.requestFocus() }
+            return@LaunchedEffect
+        }
         val want = PlayerUi.wantFocus
         if (PlayerUi.controls && want != null) {
             delay(50)

@@ -181,13 +181,25 @@ object Player {
     /** Counts plays and closes: an answer to an older play, or to one closed while it started, is dropped. */
     private var generation = 0
 
+    /** Whether the title playing was asked for from its start (Start Over, the next episode), not where it was left. */
+    var fromStart by mutableStateOf(false)
+        private set
+
+    /** Counts new streams asked for while a title plays: only the latest one's answer is used. */
+    private var restreams = 0
+    /** What the latest new stream asks for, so the next one builds on it before its answer comes. */
+    private var wantedAudio = -1
+    private var wantedBurn = -1
+    private var wantedCap = -1
+
     /** Plays a title or a book: where the person left it, from its start, or from `at` seconds (a book's chapter).
      *  `picture` is a book's cover, as the library has it. */
     fun play(what: String, id: String, fromStart: Boolean = false, at: Double? = null, picture: String? = null) {
         // A title from the tabs starts at Settings' quality; the next episode, or another picked in the player, keeps
         // what the person picked there.
-        if (!isOpen || what == "book") cap = Preferences.quality
+        if (!isOpen || what == "book" || this.what == "book") cap = Preferences.quality
         val mine = ++generation
+        this.fromStart = fromStart
         // Shown at once: Now Playing or the player, waiting for the server's answer.
         this.what = what
         playing = id
@@ -216,6 +228,9 @@ object Player {
         subtitlesPicked = false
         audioChoice = -1
         burn = -1
+        wantedAudio = -1
+        wantedBurn = -1
+        wantedCap = cap
         retries = 0
         setSleepTimer(null)
         time = previewAt ?: at ?: 0.0
@@ -304,6 +319,7 @@ object Player {
         isPlaying = true
         this.playback = playback
         audioChoice = playback.audioIndex ?: -1
+        wantedAudio = audioChoice
         time = start
         startsAt = start
         length = playback.duration
@@ -354,28 +370,35 @@ object Player {
      * cap. The picture stays as it was, with `saying` over it, until the new one comes; the old stream's session is told
      * it ended. False if the server refused, and then the old stream plays on.
      */
-    private suspend fun restream(saying: String?, at: Double = currentTime(), audio: Int = audioChoice, burn: Int = this.burn,
-                                 cap: Int = this.cap): Boolean {
+    private suspend fun restream(saying: String?, at: Double = currentTime(), audio: Int = wantedAudio, burn: Int = wantedBurn,
+                                 cap: Int = wantedCap): Boolean? {
         val what = what?.takeIf { it != "book" } ?: return false
         val id = playing ?: return false
         val mine = generation
+        val ticket = ++restreams
+        wantedAudio = audio
+        wantedBurn = burn
+        wantedCap = cap
         switching = saying
         val reply = try {
             ask(what, id, false, cap, burn, audio)
         } catch (error: Failure) {
-            if (mine == generation) switching = null
+            if (mine != generation || ticket != restreams) return null
+            switching = null
+            unwant()
             Log.w(TAG, "A new stream of $what $id was refused: ${error.message}")
             lastRefusal = error.message
             return false
         }
-        if (mine != generation) {
+        if (mine != generation || ticket != restreams) {
             reply?.let { Playback.from(it) }?.let { abandoned(it) }
-            return false
+            return null
         }
         val next = reply?.let { Playback.from(it) }
         val player = exo
         if (next == null || player == null) {
             switching = null
+            unwant()
             return false
         }
         val keepPlaying = player.playWhenReady || trouble != null || player.playbackState == Media3Player.STATE_IDLE
@@ -385,6 +408,7 @@ object Player {
         this.audioChoice = next.audioIndex ?: audio
         this.burn = burn
         this.cap = cap
+        unwant()
         trouble = null
         player.setMediaItem(mediaItem(next), (at * 1000).toLong())
         player.prepare()
@@ -393,6 +417,13 @@ object Player {
         length = next.duration
         watch(next)
         return true
+    }
+
+    /** Nothing more asked for than what plays. */
+    private fun unwant() {
+        wantedAudio = audioChoice
+        wantedBurn = burn
+        wantedCap = cap
     }
 
     /** What the server said when it last refused a new stream. */
@@ -426,7 +457,7 @@ object Player {
             scope.launch {
                 delay(1500L * retries)
                 if (mine != generation) return@launch
-                if (!restream("Trying again…", at)) stopped(words + (if (retries >= 2) " Prism tried again twice." else ""), lastRefusal ?: detail, at)
+                if (restream("Trying again…", at) == false) stopped(words + (if (retries >= 2) " Prism tried again twice." else ""), lastRefusal ?: detail, at)
             }
         } else {
             stopped("$words Prism tried again twice by itself.", detail, at)
@@ -444,14 +475,14 @@ object Player {
         if (playback == null) {
             val what = what ?: return
             val id = playing ?: return
+            // Still open with the trouble shown, so play() keeps this cap; it starts as it was asked to.
             this.cap = cap
-            trouble = null
-            play(what, id, at = stopped.at.takeIf { it > 0 })
+            play(what, id, fromStart = fromStart && stopped.at <= 0, at = stopped.at.takeIf { it > 0 })
             return
         }
         trouble = null
         scope.launch {
-            if (!restream("Trying again…", stopped.at, cap = cap)) trouble = stopped.copy(detail = lastRefusal ?: stopped.detail)
+            if (restream("Trying again…", stopped.at, cap = cap) == false) trouble = stopped.copy(detail = lastRefusal ?: stopped.detail)
         }
     }
 
@@ -463,10 +494,10 @@ object Player {
 
     /** Streams at this quality instead, from where it is. Kept while the player is open, not in Settings. */
     fun chooseQuality(quality: Int) {
-        if (quality == cap && trouble == null) return
+        if (quality == wantedCap && trouble == null) return
         scope.launch {
             val name = Preferences.qualities.firstOrNull { it.first == quality }?.second ?: "${quality / 1_000_000} Mbps"
-            if (!restream("Switching to $name…", cap = quality)) say(lastRefusal ?: "That quality didn’t load.")
+            if (restream("Switching to $name…", cap = quality) == false) say(lastRefusal ?: "That quality didn’t load.")
         }
     }
 
@@ -474,12 +505,13 @@ object Player {
      *  picked follow it, as Settings has them. */
     fun chooseAudio(audio: Playback.Audio, remembering: Boolean = true) {
         val playback = playback ?: return
-        if (audio.index == audioChoice) return
+        if (audio.index == wantedAudio) return
         scope.launch {
             if (remembering && audio.language.isNotEmpty()) playback.show?.let { Preferences.remember(it, audio = audio.language) }
-            if (!restream("Switching to ${TrackRules.audioName(audio, playback)}…", audio = audio.index)) {
-                say(lastRefusal ?: "This audio didn’t load.")
-                return@launch
+            when (restream("Switching to ${TrackRules.audioName(audio, playback)}…", audio = audio.index)) {
+                false -> { say(lastRefusal ?: "This audio didn’t load."); return@launch }
+                null -> return@launch
+                true -> {}
             }
             val now = this@Player.playback ?: return@launch
             val remembered = now.show?.let { Preferences.tracks[it]?.subtitles }.orEmpty()
@@ -502,12 +534,13 @@ object Player {
         val before = this.subtitles
         this.subtitles = subtitles
         val wanted = if (subtitles?.burnIn == true) subtitles.index else -1
-        if (wanted != burn) {
+        if (wanted != wantedBurn) {
             val saying = if (wanted >= 0) "Adding ${subtitles!!.title} subtitles…" else "Taking the subtitles off the picture…"
-            if (!restream(saying, burn = wanted)) {
-                this.subtitles = if (before?.burnIn == true) before else null
-                say(lastRefusal ?: "These subtitles didn’t load.")
-                return
+            when (restream(saying, burn = wanted)) {
+                // The stream is as it was, and so are the subtitles on it.
+                false -> { this.subtitles = before; say(lastRefusal ?: "These subtitles didn’t load."); return }
+                null -> return
+                true -> {}
             }
         }
         showTextSubtitles()
@@ -613,6 +646,8 @@ object Player {
                 if (playback.next != null && length > 0) {
                     val shows = playback.credits?.start ?: (length - COUNTDOWN)
                     val plays = minOf(shows + COUNTDOWN, length)
+                    // Back before the credits, Up Next comes again when they do.
+                    if (creditsWatched && time < shows - 1) creditsWatched = false
                     if (Preferences.playNextEpisode && !creditsWatched && time >= plays) {
                         playNext()
                         break

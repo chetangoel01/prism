@@ -274,7 +274,7 @@ fun StartingScreen(shown: Shown?) {
             if (!shown?.kicker.isNullOrEmpty()) Text(shown!!.kicker, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Color(0xFFD8D8DE))
             Text(shown?.title.orEmpty(), fontSize = 44.sp, lineHeight = 50.sp, fontWeight = FontWeight.Bold, color = Color.White,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-            val at = Player.startsAt.takeIf { it > 1 } ?: shown?.resume?.takeIf { Player.playback == null && it > 1 }
+            val at = Player.startsAt.takeIf { it > 1 } ?: shown?.resume?.takeIf { Player.playback == null && !Player.fromStart && it > 1 }
             val length = Player.playback?.duration?.takeIf { it > 0 } ?: shown?.length
             Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spinner()

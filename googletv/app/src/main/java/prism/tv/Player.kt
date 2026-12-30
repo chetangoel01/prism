@@ -482,8 +482,9 @@ object Player {
  * HDR title as it is and as SDR copies at the same bitrate (Jellyfin's, and the server's own away stream with its SDR
  * twin), and Media3 would start on the last while it takes the network to be slow, an SDR copy the server has to make,
  * then move to the first once it has measured it: the picture changes, and the screen switches modes. This keeps the
- * first version, as listed (the title as it is), or the first in SDR on a screen that shows no HDR, as Apple's
- * players pick by the screen. Sound and subtitles are chosen as before.
+ * first version, as listed (the title as it is), or on a screen that shows no HDR, an HDR title's next, as Apple's
+ * players pick by the screen: the versions after an HDR title's first are its SDR copies, whatever their codec says
+ * (Jellyfin names its 8-bit HEVC copy as 10-bit HEVC, "hvc1.2"). Sound and subtitles are chosen as before.
  */
 @OptIn(UnstableApi::class)
 private class OneVersion(private val hdrScreen: () -> Boolean) : ExoTrackSelection.Factory {
@@ -498,13 +499,13 @@ private class OneVersion(private val hdrScreen: () -> Boolean) : ExoTrackSelecti
             val definition = definitions[i]
             if (definition == null || definition.tracks.size < 2 || definition.group.type != C.TRACK_TYPE_VIDEO) return@Array chosen[i]
             val versions = definition.tracks.sorted()
-            val sdr = versions.firstOrNull { !isHdr(definition.group.getFormat(it)) }
-            FixedTrackSelection(definition.group, if (hdrScreen()) versions.first() else sdr ?: versions.first())
+            val sdr = !hdrScreen() && isHdr(definition.group.getFormat(versions[0]))
+            FixedTrackSelection(definition.group, versions[if (sdr) 1 else 0])
         }
     }
 
-    /** Whether a version is HDR: by its colours, or as a list of streams names its codec, 10-bit HEVC (Main 10, as
-     *  Jellyfin and the server name their HDR) or Dolby Vision. */
+    /** Whether the title as it is (a list's first version) is HDR: by its colours, or as a list of streams names its
+     *  codec, 10-bit HEVC (Main 10, as Jellyfin and the server name their HDR) or Dolby Vision. */
     private fun isHdr(format: Format): Boolean {
         if (ColorInfo.isTransferHdr(format.colorInfo)) return true
         val codec = format.codecs?.substringBefore(',')?.lowercase() ?: return false

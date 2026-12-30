@@ -2039,7 +2039,8 @@ The small ones of the same review (Dec 23, 2026)
 738. A TV's player that reads two versions of an HDR title, as it is and as Jellyfin's SDR copy, gets one's pieces for
      the other's, and at another place in the title. (Jellyfin keeps one encoding a play session, and its list of streams
      names all its versions under one. The front door gives each version after the first a session of its own. Google
-     TV keeps to one version all through: the first, or on a screen without HDR the first in SDR.) `tests/frontdoor.py`;
+     TV keeps to one version all through: the first, or on a screen without HDR an HDR title's next, Jellyfin's SDR copy
+     however its codec is named.) `tests/frontdoor.py`;
      the Google TV emulator by hand, with the preview words screen:hdr and screen:sdr.
 739. A failure to play on Google TV says only the player's code ("io unspecified"), and nobody can tell why without a
      computer on the TV. (The cause underneath is in the log, whole, and under the notice.) By hand.

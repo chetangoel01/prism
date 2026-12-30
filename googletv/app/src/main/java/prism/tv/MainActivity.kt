@@ -76,9 +76,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** While something plays, each key goes to the player first, as Media3 asks of a TV app: its controls come up for
-     *  any key and take it, whatever Compose's focus is on once they hide. Back still closes it (PlayerScreen). While a
-     *  book plays, the remote's play, pause, rewind and fast-forward are the book's, wherever the person is. */
+    /** While a movie or an episode plays, each key goes to the player first (PlayerKeys): with its controls hidden, OK
+     *  pauses and Left and Right move the place, whatever Compose's focus is on. Back still closes it (PlayerScreen).
+     *  While a book plays, the remote's play, pause, rewind and fast-forward are the book's, wherever the person is. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         PlayerKeys.dispatch(event) || BookKeys.dispatch(event) || super.dispatchKeyEvent(event)
 

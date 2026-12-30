@@ -114,15 +114,31 @@ data class Playback(
     val segments: List<Segment>, val picture: String?, val stream: String?, val chapters: List<Chapter> = emptyList(),
     /** A book's file type, where the server knows it ("audio/mp4"). */
     val mime: String? = null,
+    /** The title's audio tracks, the one streaming (Jellyfin's number for it), and the title's original language ("jpn"). */
+    val audio: List<Audio> = emptyList(), val audioIndex: Int? = null, val original: String = "",
+    /** Its subtitles as the players list them: text ones, which the player draws, then picture ones, which the server
+     *  burns into a stream of their own. */
+    val subtitles: List<Subtitles> = emptyList(),
+    /** How Jellyfin's pictures of the title are laid out, for the picture over the timeline; none until it made them. */
+    val thumbnails: Thumbnails? = null,
+    /** The cap it streams under, in bits a second (0 for none), what streams, and where the server found the TV. */
+    val cap: Int? = null, val bitrate: Int? = null, val network: String? = null,
+    /** An episode's show, by Jellyfin's ID: what its picks are remembered by. */
+    val show: String? = null,
 ) {
     data class Next(val id: String, val title: String, val subtitle: String)
     /** An intro, a recap or the credits, as Intro Skipper found them on the server. */
     data class Segment(val kind: String, val start: Double, val end: Double)
-    /** A book's chapter, from where it starts. */
+    /** A book's or a title's chapter, from where it starts. */
     data class Chapter(val title: String, val start: Double)
+    data class Audio(val title: String, val index: Int, val language: String)
+    data class Subtitles(val title: String, val index: Int, val burnIn: Boolean, val language: String, val forced: Boolean)
+    /** Sheets of `columns` by `rows` pictures `width` by `height`, one every `interval` seconds, `count` in all. */
+    data class Thumbnails(val width: Int, val height: Int, val columns: Int, val rows: Int, val count: Int, val interval: Double)
 
     val credits: Segment? get() = segments.firstOrNull { it.kind == "credits" }
     val isBook: Boolean get() = what == "book"
+    val playingAudio: Audio? get() = audio.firstOrNull { it.index == audioIndex }
 
     /** The chapter playing at `time`: the last that starts by then. */
     fun chapterAt(time: Double): Int = chapters.indexOfLast { it.start <= time + 0.5 }.coerceAtLeast(0)
@@ -138,7 +154,19 @@ data class Playback(
             o.optJSONArray("segments").each { Segment(it.optString("kind"), it.optDouble("start"), it.optDouble("end")) },
             o.text("picture"), o.text("stream"),
             o.optJSONArray("chapters").each { Chapter(it.optString("title"), it.optDouble("start", 0.0)) }.sortedBy { it.start },
-            o.text("mime"))
+            o.text("mime"),
+            o.optJSONArray("audio").each { Audio(it.optString("title"), it.optInt("index", -1), it.text("language").orEmpty()) }
+                .filter { it.index >= 0 },
+            o.number("audioIndex")?.toInt(), o.text("original").orEmpty(),
+            o.optJSONArray("subtitles").each {
+                Subtitles(it.optString("title"), it.optInt("index", -1), it.optBoolean("burnIn"), it.text("language").orEmpty(),
+                    it.optBoolean("forced"))
+            }.filter { it.index >= 0 },
+            o.optJSONObject("thumbnails")?.let {
+                Thumbnails(it.optInt("width"), it.optInt("height"), it.optInt("columns"), it.optInt("rows"), it.optInt("count"),
+                    it.optDouble("interval", 0.0))
+            }?.takeIf { it.width > 0 && it.height > 0 && it.columns > 0 && it.rows > 0 && it.count > 0 && it.interval > 0 },
+            o.number("cap")?.toInt(), o.number("bitrate")?.toInt(), o.text("network"), o.text("show"))
     }
 }
 

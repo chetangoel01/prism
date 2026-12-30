@@ -9,6 +9,8 @@ import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
@@ -18,8 +20,12 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player as Media3Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
@@ -28,6 +34,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.trackselection.FixedTrackSelection
 import androidx.media3.exoplayer.upstream.BandwidthMeter
+import androidx.media3.session.MediaSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,9 +46,12 @@ import org.json.JSONObject
 
 /**
  * What plays, in Media3's player, as the iPhone's Player: the server picks the stream (`play`), the place is told back
- * to it (`played`) every minute, on pause and at the end, Skip Intro shows over an intro or a recap, and Next Episode
- * once the credits start, counting down when Play Next Episode is on. An audiobook plays as speech at the person's
- * speed, with its chapters and a sleep timer, and goes on when the person leaves Now Playing or the app (BookService).
+ * to it (`played`) every minute, on pause and at the end, Skip Intro shows over an intro or a recap, and Up Next
+ * once the credits start, counting down when Play Next Episode is on. A movie or an episode starts in the audio and
+ * with the subtitles the person's rules ask for (Settings, or what they picked in its show), and another language,
+ * picture subtitles or another quality is a new stream from the same place. A stream that breaks is asked for again,
+ * twice, before the player says what went wrong. An audiobook plays as speech at the person's speed, with its chapters
+ * and a sleep timer, and goes on when the person leaves Now Playing or the app (BookService).
  */
 object Player {
     /** How long Up Next counts down before the next episode plays. */
@@ -67,7 +77,53 @@ object Player {
     /** Seconds until the next episode plays (0 when it waits for the person), once the credits start. */
     var upNext by mutableStateOf<Double?>(null)
         private set
-    val isOpen: Boolean get() = isStarting || playback != null
+    /** Watch Credits: no Up Next for this episode; the next plays at its end, as Play Next Episode says. */
+    var creditsWatched by mutableStateOf(false)
+        private set
+    val isOpen: Boolean get() = isStarting || playback != null || trouble != null
+
+    /** The picture of this title has come (its first frame), so the starting screen gives way to it. */
+    var pictureShown by mutableStateOf(false)
+        private set
+    /** Since when (uptime ms) it has waited for the stream while meaning to play, after its picture came; 0 if not. */
+    var waitingSince by mutableLongStateOf(0L)
+        private set
+    /** Where it starts, for the starting screen. */
+    var startsAt by mutableDoubleStateOf(0.0)
+        private set
+    /** How far the stream has loaded, for the timeline. */
+    var loaded by mutableDoubleStateOf(0.0)
+        private set
+    /** What the player says while a new stream comes for another language, subtitles or quality. */
+    var switching by mutableStateOf<String?>(null)
+        private set
+    /** A word for a few seconds: "Skipped the intro". */
+    var notice by mutableStateOf<String?>(null)
+        private set
+    private var noticeJob: Job? = null
+
+    /** Why a movie or an episode isn't playing, said in the player with Try Again; `at` is where it stopped. */
+    data class Trouble(val words: String, val detail: String?, val at: Double)
+    var trouble by mutableStateOf<Trouble?>(null)
+        private set
+    private var retries = 0
+    private var steadySince = 0L
+
+    /** The audio streaming and the picture subtitles burned in, by Jellyfin's numbers (-1: the server's pick, none). */
+    var audioChoice by mutableIntStateOf(-1)
+        private set
+    var burn by mutableIntStateOf(-1)
+        private set
+    /** The quality asked for while the player is open: Settings' at first, then what the person picks in the player. */
+    var cap by mutableIntStateOf(-1)
+        private set
+    /** The subtitles showing: text ones Media3 draws, picture ones burned in; none for Off. */
+    var subtitles by mutableStateOf<Playback.Subtitles?>(null)
+        private set
+    /** Whether the person picked subtitles for this title, so a change of audio leaves them. */
+    private var subtitlesPicked = false
+    /** "Hey Google, pause", and Google TV's own controls, for a movie or an episode. */
+    private var videoSession: MediaSession? = null
 
     /** What is loaded: "movie", "episode" or "book", and its ID; nothing once closed. */
     var what by mutableStateOf<String?>(null)
@@ -128,6 +184,9 @@ object Player {
     /** Plays a title or a book: where the person left it, from its start, or from `at` seconds (a book's chapter).
      *  `picture` is a book's cover, as the library has it. */
     fun play(what: String, id: String, fromStart: Boolean = false, at: Double? = null, picture: String? = null) {
+        // A title from the tabs starts at Settings' quality; the next episode, or another picked in the player, keeps
+        // what the person picked there.
+        if (!isOpen || what == "book") cap = Preferences.quality
         val mine = ++generation
         // Shown at once: Now Playing or the player, waiting for the server's answer.
         this.what = what
@@ -146,18 +205,29 @@ object Player {
         playback = null
         failure = null
         failureDetail = null
+        trouble = null
         skippable = null
         upNext = null
+        creditsWatched = false
+        pictureShown = false
+        waitingSince = 0L
+        switching = null
+        subtitles = null
+        subtitlesPicked = false
+        audioChoice = -1
+        burn = -1
+        retries = 0
         setSleepTimer(null)
-        time = at ?: 0.0
+        time = previewAt ?: at ?: 0.0
+        startsAt = time
         length = 0.0
+        loaded = 0.0
+        if (what == "book") releaseVideoSession()
         val reply = try {
-            FrontDoor.call("play", mapOf(
-                "what" to what, "id" to (if (what == "movie") id.toIntOrNull() ?: 0 else id), "device" to (Connection.pairing?.name ?: "TV"),
-                "fromStart" to fromStart, "maxBitrate" to Preferences.quality, "burn" to -1, "audio" to -1), timeoutSeconds = 60) as? JSONObject
+            ask(what, id, fromStart, cap, -1, -1)
         } catch (error: Failure) {
             if (mine != generation) return
-            failed(error.message)
+            if (what == "book") failed(error.message) else stopped(error.message ?: "${Connection.serverName} didn’t answer.", null, at ?: 0.0)
             return
         }
         if (mine != generation) {
@@ -166,7 +236,8 @@ object Player {
             return
         }
         val playback = reply?.let { Playback.from(it) } ?: run {
-            failed("${Connection.serverName} could not play that.")
+            if (what == "book") failed("${Connection.serverName} could not play that.")
+            else stopped("${Connection.serverName} could not play that.", null, at ?: 0.0)
             return
         }
         val player = exo ?: newPlayer().also { made ->
@@ -181,39 +252,44 @@ object Player {
                     if (playWhenReady) keepGoing()
                 }
                 override fun onPlaybackStateChanged(state: Int) {
-                    if (state == Media3Player.STATE_ENDED) ended()
+                    when (state) {
+                        Media3Player.STATE_ENDED -> ended()
+                        Media3Player.STATE_BUFFERING ->
+                            if (pictureShown && waitingSince == 0L) waitingSince = android.os.SystemClock.uptimeMillis()
+                        Media3Player.STATE_READY -> {
+                            waitingSince = 0L
+                            switching = null
+                        }
+                    }
                 }
-                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                override fun onRenderedFirstFrame() {
+                    pictureShown = true
+                    switching = null
+                }
+                override fun onTracksChanged(tracks: Tracks) {
+                    showTextSubtitles()
+                }
+                override fun onPlayerError(error: PlaybackException) {
                     // The cause underneath, which the code name alone hides ("io unspecified"): in the log, whole, and
                     // under the notice, so it can be read off the screen of a TV no computer reaches.
                     Log.e(TAG, "${what ?: "Something"} $playing didn't play: ${error.errorCodeName}", error)
                     val cause = generateSequence(error.cause) { it.cause }.lastOrNull()
-                    // The player closes, so the tabs show why rather than a black screen.
-                    close()
-                    failure = "This didn’t play: ${error.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')}."
-                    failureDetail = cause?.let { listOfNotNull(it.javaClass.simpleName, it.message).joinToString(": ").take(200) }
+                    val detail = listOfNotNull(error.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' '),
+                        cause?.let { listOfNotNull(it.javaClass.simpleName, it.message).joinToString(": ") }).joinToString(" · ").take(200)
+                    if (isBook) {
+                        // The player closes, so the tabs show why rather than a black screen.
+                        close()
+                        failure = "This didn’t play: ${error.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')}."
+                        failureDetail = cause?.let { listOfNotNull(it.javaClass.simpleName, it.message).joinToString(": ").take(200) }
+                    } else {
+                        broke(error, detail)
+                    }
                 }
             })
             exo = made
         }
         val book = playback.isBook
-        val address = playback.master ?: playback.url
-        // What Google TV shows of a book playing, with its cover: from its site, or the server's copy as it is.
-        val cover = picture ?: playback.picture
-        val about = MediaMetadata.Builder().setTitle(playback.title).setSubtitle(playback.subtitle)
-            .apply {
-                if (book) {
-                    setArtist(playback.subtitle)
-                    pictureUrl(cover)?.let { setArtworkUri(Uri.parse(it)) }
-                        // Small enough to go between apps.
-                        ?: Books.coverData(cover)?.takeIf { it.size <= 512_000 }?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
-                }
-            }
-            .build()
-        val item = MediaItem.Builder().setUri(address)
-            .apply { if (address.contains(".m3u8")) setMimeType(MimeTypes.APPLICATION_M3U8) else if (book) playback.mime?.let { setMimeType(it) } }
-            .setMediaMetadata(about)
-            .build()
+        val item = mediaItem(playback)
         // A book is speech: other sound gives way to it, and it pauses for another app's, as a movie does too.
         player.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(if (book) C.AUDIO_CONTENT_TYPE_SPEECH else C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
@@ -227,13 +303,263 @@ object Player {
         player.playWhenReady = true
         isPlaying = true
         this.playback = playback
+        audioChoice = playback.audioIndex ?: -1
         time = start
+        startsAt = start
         length = playback.duration
         listened = 0.0
         isStarting = false
         // Keeps a book going once the person leaves the app or the screensaver starts.
-        if (book) BookService.start(context)
+        if (book) BookService.start(context) else {
+            if (videoSession == null) videoSession = runCatching { MediaSession.Builder(context, VideoControls(player)).setId("video").build() }.getOrNull()
+            // The audio and the subtitles the person's rules ask for, in this title.
+            scope.launch { startingTracks(mine, playback) }
+        }
         watch(playback)
+    }
+
+    /** The server's `play`: a stream of a title from where the person left it or its start, under a cap, with these
+     *  picture subtitles burned in and this audio (-1 for none and for the server's pick). */
+    private suspend fun ask(what: String, id: String, fromStart: Boolean, cap: Int, burn: Int, audio: Int): JSONObject? =
+        FrontDoor.call("play", mapOf(
+            "what" to what, "id" to (if (what == "movie") id.toIntOrNull() ?: 0 else id), "device" to (Connection.pairing?.name ?: "TV"),
+            "fromStart" to fromStart, "maxBitrate" to cap, "burn" to burn, "audio" to audio), timeoutSeconds = 60) as? JSONObject
+
+    /** What Media3 plays of a reply, with what Google TV shows of it. */
+    private fun mediaItem(playback: Playback): MediaItem {
+        val book = playback.isBook
+        val address = playback.master ?: playback.url
+        // What Google TV shows of a book playing, with its cover: from its site, or the server's copy as it is.
+        val cover = picture ?: playback.picture
+        val about = MediaMetadata.Builder().setTitle(playback.title).setSubtitle(playback.subtitle)
+            .apply {
+                if (book) {
+                    setArtist(playback.subtitle)
+                    pictureUrl(cover)?.let { setArtworkUri(Uri.parse(it)) }
+                        // Small enough to go between apps.
+                        ?: Books.coverData(cover)?.takeIf { it.size <= 512_000 }?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
+                } else {
+                    setDisplayTitle(playback.title)
+                }
+            }
+            .build()
+        return MediaItem.Builder().setUri(address)
+            .apply { if (address.contains(".m3u8")) setMimeType(MimeTypes.APPLICATION_M3U8) else if (book) playback.mime?.let { setMimeType(it) } }
+            .setMediaMetadata(about)
+            .build()
+    }
+
+    /**
+     * A new stream of what plays, from `at`: in another audio, with other picture subtitles burned in, or under another
+     * cap. The picture stays as it was, with `saying` over it, until the new one comes; the old stream's session is told
+     * it ended. False if the server refused, and then the old stream plays on.
+     */
+    private suspend fun restream(saying: String?, at: Double = currentTime(), audio: Int = audioChoice, burn: Int = this.burn,
+                                 cap: Int = this.cap): Boolean {
+        val what = what?.takeIf { it != "book" } ?: return false
+        val id = playing ?: return false
+        val mine = generation
+        switching = saying
+        val reply = try {
+            ask(what, id, false, cap, burn, audio)
+        } catch (error: Failure) {
+            if (mine == generation) switching = null
+            Log.w(TAG, "A new stream of $what $id was refused: ${error.message}")
+            lastRefusal = error.message
+            return false
+        }
+        if (mine != generation) {
+            reply?.let { Playback.from(it) }?.let { abandoned(it) }
+            return false
+        }
+        val next = reply?.let { Playback.from(it) }
+        val player = exo
+        if (next == null || player == null) {
+            switching = null
+            return false
+        }
+        val keepPlaying = player.playWhenReady || trouble != null || player.playbackState == Media3Player.STATE_IDLE
+        report(done = true)
+        watcher?.cancel()
+        this.playback = next
+        this.audioChoice = next.audioIndex ?: audio
+        this.burn = burn
+        this.cap = cap
+        trouble = null
+        player.setMediaItem(mediaItem(next), (at * 1000).toLong())
+        player.prepare()
+        player.playWhenReady = keepPlaying
+        time = at
+        length = next.duration
+        watch(next)
+        return true
+    }
+
+    /** What the server said when it last refused a new stream. */
+    private var lastRefusal: String? = null
+
+    private fun currentTime(): Double = exo?.currentPosition?.div(1000.0) ?: time
+
+    /** A movie or an episode stopped playing, or never started: said in the player, which stays open. */
+    private fun stopped(words: String, detail: String?, at: Double) {
+        isStarting = false
+        switching = null
+        waitingSince = 0L
+        exo?.playWhenReady = false
+        trouble = Trouble(words, detail, at)
+    }
+
+    /** A stream broke: asked for again from where it was, twice, then said. */
+    private fun broke(error: PlaybackException, detail: String) {
+        val at = currentTime()
+        val words = when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND, PlaybackException.ERROR_CODE_TIMEOUT ->
+                "${Connection.serverName} stopped sending the stream."
+            in 3000..3999, in 4000..4999 -> "This TV couldn’t play the stream ${Connection.serverName} sent."
+            else -> "Something went wrong while this played."
+        }
+        if (retries < 2 && playback != null) {
+            retries++
+            val mine = generation
+            scope.launch {
+                delay(1500L * retries)
+                if (mine != generation) return@launch
+                if (!restream("Trying again…", at)) stopped(words + (if (retries >= 2) " Prism tried again twice." else ""), lastRefusal ?: detail, at)
+            }
+        } else {
+            stopped("$words Prism tried again twice by itself.", detail, at)
+        }
+    }
+
+    /** A preview's "ask:trouble": the screen a stream that stopped coming leaves, for its picture. */
+    fun previewTrouble() = stopped("${Connection.serverName} stopped sending the stream. Prism tried again twice by itself.",
+        "io network connection timeout · SocketException: Socket closed", currentTime())
+
+    /** Try Again: the same stream asked for again from where it stopped, or under `cap`. */
+    fun tryAgain(cap: Int = this.cap) {
+        val stopped = trouble ?: return
+        retries = 0
+        if (playback == null) {
+            val what = what ?: return
+            val id = playing ?: return
+            this.cap = cap
+            trouble = null
+            play(what, id, at = stopped.at.takeIf { it > 0 })
+            return
+        }
+        trouble = null
+        scope.launch {
+            if (!restream("Trying again…", stopped.at, cap = cap)) trouble = stopped.copy(detail = lastRefusal ?: stopped.detail)
+        }
+    }
+
+    /** A step down from what streams now, for a slow network: 20, 8 or 3 Mbps; none below 3. */
+    fun lowerQuality(): Int? {
+        val now = cap.takeIf { it > 0 } ?: playback?.bitrate?.takeIf { it > 0 } ?: playback?.cap?.takeIf { it > 0 } ?: Int.MAX_VALUE
+        return listOf(20_000_000, 8_000_000, 3_000_000).firstOrNull { it < now * 0.9 }
+    }
+
+    /** Streams at this quality instead, from where it is. Kept while the player is open, not in Settings. */
+    fun chooseQuality(quality: Int) {
+        if (quality == cap && trouble == null) return
+        scope.launch {
+            val name = Preferences.qualities.firstOrNull { it.first == quality }?.second ?: "${quality / 1_000_000} Mbps"
+            if (!restream("Switching to $name…", cap = quality)) say(lastRefusal ?: "That quality didn’t load.")
+        }
+    }
+
+    /** Streams this audio instead, from where it is, and keeps its language for the show. Subtitles the person hasn't
+     *  picked follow it, as Settings has them. */
+    fun chooseAudio(audio: Playback.Audio, remembering: Boolean = true) {
+        val playback = playback ?: return
+        if (audio.index == audioChoice) return
+        scope.launch {
+            if (remembering && audio.language.isNotEmpty()) playback.show?.let { Preferences.remember(it, audio = audio.language) }
+            if (!restream("Switching to ${TrackRules.audioName(audio, playback)}…", audio = audio.index)) {
+                say(lastRefusal ?: "This audio didn’t load.")
+                return@launch
+            }
+            val now = this@Player.playback ?: return@launch
+            val remembered = now.show?.let { Preferences.tracks[it]?.subtitles }.orEmpty()
+            if (remembering && !subtitlesPicked && remembered.isEmpty()) show(TrackRules.automaticSubtitles(now))
+        }
+    }
+
+    /** The subtitles the person picked, or Off, kept for the show ("off" for none). */
+    fun chooseSubtitles(subtitles: Playback.Subtitles?) {
+        subtitlesPicked = true
+        val show = playback?.show
+        scope.launch {
+            if (show != null && subtitles?.language != "") Preferences.remember(show, subtitles = subtitles?.language ?: "off")
+            show(subtitles)
+        }
+    }
+
+    /** Shows these subtitles, or none: text ones by Media3, picture ones burned into a stream of their own. */
+    private suspend fun show(subtitles: Playback.Subtitles?) {
+        val before = this.subtitles
+        this.subtitles = subtitles
+        val wanted = if (subtitles?.burnIn == true) subtitles.index else -1
+        if (wanted != burn) {
+            val saying = if (wanted >= 0) "Adding ${subtitles!!.title} subtitles…" else "Taking the subtitles off the picture…"
+            if (!restream(saying, burn = wanted)) {
+                this.subtitles = if (before?.burnIn == true) before else null
+                say(lastRefusal ?: "These subtitles didn’t load.")
+                return
+            }
+        }
+        showTextSubtitles()
+    }
+
+    /** The text subtitles chosen, among the stream's, or none drawn. */
+    private fun showTextSubtitles() {
+        val player = exo ?: return
+        val playback = playback?.takeIf { !it.isBook } ?: return
+        val wanted = subtitles?.takeIf { !it.burnIn }
+        val builder = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        if (wanted == null) {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            val group = TrackRules.textGroup(wanted, playback, player.currentTracks)
+            if (group != null) builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+            else builder.setPreferredTextLanguage(wanted.language.ifEmpty { null })
+        }
+        val parameters = builder.build()
+        if (parameters != player.trackSelectionParameters) player.trackSelectionParameters = parameters
+    }
+
+    /** A title's first audio and subtitles: those last picked in its show, else as Settings has them. Neither is kept. */
+    private suspend fun startingTracks(mine: Int, playback: Playback) {
+        val picks = playback.show?.let { Preferences.tracks[it] } ?: Preferences.Picks()
+        val wanted = picks.audio ?: Preferences.audioLanguage.takeIf { it != "original" }
+        if (wanted != null && !TrackRules.sameLanguage(playback.playingAudio?.language.orEmpty(), wanted)) {
+            playback.audio.firstOrNull { TrackRules.sameLanguage(it.language, wanted) }?.let { match ->
+                restream("Switching to ${TrackRules.audioName(match, playback)}…", audio = match.index)
+            }
+        }
+        val now = this.playback ?: return
+        if (mine != generation || subtitlesPicked) return
+        val words = picks.subtitles.orEmpty()
+        show(when {
+            words.isEmpty() -> TrackRules.automaticSubtitles(now)
+            words == "off" -> null
+            else -> TrackRules.best(now.subtitles.filter { TrackRules.sameLanguage(it.language, words) })
+        })
+    }
+
+    /** A word over the picture for a few seconds. */
+    fun say(words: String) {
+        notice = words
+        noticeJob?.cancel()
+        noticeJob = scope.launch { delay(4000); notice = null }
+    }
+
+    private fun releaseVideoSession() {
+        videoSession?.release()
+        videoSession = null
     }
 
     /** Nothing plays: what was playing before stopped, and Google TV no longer shows it. */
@@ -264,6 +590,12 @@ object Player {
                 val length = player.duration.takeIf { it > 0 }?.div(1000.0) ?: playback.duration
                 this@Player.time = time
                 this@Player.length = length
+                loaded = player.bufferedPosition / 1000.0
+                // Playing again for a while: a later break gets its tries again.
+                if (player.isPlaying) {
+                    if (steadySince == 0L) steadySince = System.currentTimeMillis()
+                    else if (System.currentTimeMillis() - steadySince > 30_000) retries = 0
+                } else steadySince = 0L
                 val now = System.currentTimeMillis()
                 val heard = if (player.isPlaying) minOf((now - ticked) / 1000.0, 1.0) else 0.0
                 ticked = now
@@ -274,17 +606,19 @@ object Player {
                 val segment = playback.segments.firstOrNull { it.kind != "credits" && time >= it.start && time < it.end - 1 }
                 if (segment != null && Preferences.skipIntros && skippable == null) {
                     player.seekTo((segment.end * 1000).toLong())
+                    say(if (segment.kind == "recap") "Skipped the recap" else "Skipped the intro")
                 } else if (segment != skippable) {
                     skippable = segment
                 }
                 if (playback.next != null && length > 0) {
                     val shows = playback.credits?.start ?: (length - COUNTDOWN)
                     val plays = minOf(shows + COUNTDOWN, length)
-                    if (Preferences.playNextEpisode && time >= plays) {
+                    if (Preferences.playNextEpisode && !creditsWatched && time >= plays) {
                         playNext()
                         break
                     }
                     upNext = when {
+                        creditsWatched -> null
                         time < shows -> null
                         !Preferences.playNextEpisode -> 0.0
                         else -> kotlin.math.ceil(plays - time)
@@ -403,6 +737,12 @@ object Player {
         play("episode", next.id, fromStart = true)
     }
 
+    /** Watch Credits: Up Next goes, and the credits play on. */
+    fun watchCredits() {
+        creditsWatched = true
+        upNext = null
+    }
+
     private fun ended() {
         if (playback?.next != null && Preferences.playNextEpisode) playNext() else close()
     }
@@ -430,6 +770,14 @@ object Player {
         isPlaying = false
         skippable = null
         upNext = null
+        creditsWatched = false
+        trouble = null
+        switching = null
+        notice = null
+        pictureShown = false
+        waitingSince = 0L
+        subtitles = null
+        releaseVideoSession()
         what = null
         playing = null
         setSleepTimer(null)
@@ -514,4 +862,17 @@ private class OneVersion(private val hdrScreen: () -> Boolean) : ExoTrackSelecti
         val codec = format.codecs?.substringBefore(',')?.lowercase() ?: return false
         return listOf("hvc1.2", "hev1.2", "dvh", "dva").any { codec.startsWith(it) }
     }
+}
+
+/**
+ * Google TV's controls and the voice ("Hey Google, pause", "skip ahead two minutes") for a movie or an episode: back
+ * and on by ten seconds, as the remote's Left and Right, and a seek through Player, which keeps the timeline in step.
+ */
+@OptIn(UnstableApi::class)
+private class VideoControls(player: Media3Player) : ForwardingPlayer(player) {
+    override fun getSeekBackIncrement(): Long = 10_000L
+    override fun getSeekForwardIncrement(): Long = 10_000L
+    override fun seekBack() = Player.skipBy(-10)
+    override fun seekForward() = Player.skipBy(10)
+    override fun seekTo(positionMs: Long) = Player.seekTo(positionMs / 1000.0)
 }

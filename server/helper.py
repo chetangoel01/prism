@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 19     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 20     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -4376,16 +4376,20 @@ def away_plan(own, audio, cap):
     wide, high = round(picture['Width'] * scale / 2) * 2, round(picture['Height'] * scale / 2) * 2
     kind = KEPT_RANGES[picture.get('VideoRangeType', 'SDR')]
     deep = (picture.get('BitDepth') or 8) > 8 or kind != 'SDR'
+    # Converted sound opens with the encoder's delay, 256 samples before the picture for E-AC-3 and 1,024 for AAC: from
+    # the start of a title, a time below 0 in the first piece, which Google TV's player refuses ("io unspecified"). It
+    # starts at 0 instead, 5 to 21 ms late; from anywhere else nothing changes.
+    at_zero = ['-bsf:a', 'setts=pts=max(PTS\\,0):dts=max(DTS\\,0)']
     if not sound:
         sound_options, sound_rate, sound_codec = [], 0, None
     elif cap < 5_000_000:
-        sound_options, sound_rate, sound_codec = ['-codec:a:0', 'aac', '-ac', '2', '-b:a', '160k'], 160_000, 'aac'
+        sound_options, sound_rate, sound_codec = ['-codec:a:0', 'aac', '-ac', '2', '-b:a', '160k', *at_zero], 160_000, 'aac'
     elif keeps_sound(sound):
         # Jellyfin's way: the sound before the start is dropped, as the picture starts at a keyframe made there.
         sound_options = ['-codec:a:0', 'copy', '-bsf:a', 'noise=drop=lt(pts*tb\\,{start})']
         sound_rate, sound_codec = int(sound.get('BitRate') or 640_000), sound['Codec']
     else:
-        sound_options, sound_rate, sound_codec = ['-codec:a:0', 'eac3', '-ac', '6', '-b:a', '640k'], 640_000, 'eac3'
+        sound_options, sound_rate, sound_codec = ['-codec:a:0', 'eac3', '-ac', '6', '-b:a', '640k', *at_zero], 640_000, 'eac3'
     # The hardware encoder at a constant bitrate keeps each piece near it; asked for an average, a busy piece can come
     # to half as much again (16.4 Mbps on an 11.2 Mbps target, against 14.2 constant).
     video = max(int(cap * 0.92) - sound_rate, 400_000)

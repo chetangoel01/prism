@@ -1,7 +1,11 @@
 package prism.tv
 
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.net.Uri
+import android.util.Log
+import android.view.Display
+import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -9,11 +13,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player as Media3Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.trackselection.FixedTrackSelection
+import androidx.media3.exoplayer.upstream.BandwidthMeter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +59,8 @@ object Player {
     var isStarting by mutableStateOf(false)
         private set
     var failure by mutableStateOf<String?>(null)
+    /** What went wrong underneath a failure to play, under it in smaller words: the player's own code says too little. */
+    var failureDetail by mutableStateOf<String?>(null)
     /** The intro or recap playing now, for Skip Intro. */
     var skippable by mutableStateOf<Playback.Segment?>(null)
         private set
@@ -129,6 +145,7 @@ object Player {
         isStarting = true
         playback = null
         failure = null
+        failureDetail = null
         skippable = null
         upNext = null
         setSleepTimer(null)
@@ -152,7 +169,7 @@ object Player {
             failed("${Connection.serverName} could not play that.")
             return
         }
-        val player = exo ?: ExoPlayer.Builder(context).build().also { made ->
+        val player = exo ?: newPlayer().also { made ->
             made.addListener(object : Media3Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (!isPlaying && made.playbackState == Media3Player.STATE_READY) report(done = false)
@@ -167,9 +184,14 @@ object Player {
                     if (state == Media3Player.STATE_ENDED) ended()
                 }
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    // The cause underneath, which the code name alone hides ("io unspecified"): in the log, whole, and
+                    // under the notice, so it can be read off the screen of a TV no computer reaches.
+                    Log.e(TAG, "${what ?: "Something"} $playing didn't play: ${error.errorCodeName}", error)
+                    val cause = generateSequence(error.cause) { it.cause }.lastOrNull()
                     // The player closes, so the tabs show why rather than a black screen.
                     close()
                     failure = "This didn’t play: ${error.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')}."
+                    failureDetail = cause?.let { listOfNotNull(it.javaClass.simpleName, it.message).joinToString(": ").take(200) }
                 }
             })
             exo = made
@@ -218,6 +240,7 @@ object Player {
     private fun failed(why: String?) {
         isStarting = false
         failure = why
+        failureDetail = null
         what = null
         playing = null
         exo?.run { playWhenReady = false; clearMediaItems() }
@@ -439,5 +462,52 @@ object Player {
     /** A preview's "at:60" starts the next play there. */
     fun startPreviewAt(seconds: Double?) {
         previewAt = seconds
+    }
+
+    private const val TAG = "Prism"
+
+    /** Media3's player, the picture kept to one version of a title (OneVersion). */
+    @OptIn(UnstableApi::class)
+    private fun newPlayer(): ExoPlayer =
+        ExoPlayer.Builder(context).setTrackSelector(DefaultTrackSelector(context, OneVersion(::screenShowsHdr))).build()
+
+    /** Whether the screen shows HDR, as Google TV says; yes when it can't say. A preview's "screen:hdr" or
+     *  "screen:sdr" says instead, as the emulator's screen shows no HDR. */
+    private fun screenShowsHdr(): Boolean = Preview.word("screen")?.let { it == "hdr" }
+        ?: context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.isHdr ?: true
+}
+
+/**
+ * Media3's choice of tracks, with the picture kept to one version of a title all through. A list of streams offers an
+ * HDR title as it is and as SDR copies at the same bitrate (Jellyfin's, and the server's own away stream with its SDR
+ * twin), and Media3 would start on the last while it takes the network to be slow, an SDR copy the server has to make,
+ * then move to the first once it has measured it: the picture changes, and the screen switches modes. This keeps the
+ * first version, as listed (the title as it is), or the first in SDR on a screen that shows no HDR, as Apple's
+ * players pick by the screen. Sound and subtitles are chosen as before.
+ */
+@OptIn(UnstableApi::class)
+private class OneVersion(private val hdrScreen: () -> Boolean) : ExoTrackSelection.Factory {
+    private val adaptive = AdaptiveTrackSelection.Factory()
+
+    override fun createTrackSelections(
+        definitions: Array<out ExoTrackSelection.Definition?>, bandwidthMeter: BandwidthMeter,
+        mediaPeriodId: MediaSource.MediaPeriodId, timeline: Timeline,
+    ): Array<ExoTrackSelection?> {
+        val chosen = adaptive.createTrackSelections(definitions, bandwidthMeter, mediaPeriodId, timeline)
+        return Array(definitions.size) { i ->
+            val definition = definitions[i]
+            if (definition == null || definition.tracks.size < 2 || definition.group.type != C.TRACK_TYPE_VIDEO) return@Array chosen[i]
+            val versions = definition.tracks.sorted()
+            val sdr = versions.firstOrNull { !isHdr(definition.group.getFormat(it)) }
+            FixedTrackSelection(definition.group, if (hdrScreen()) versions.first() else sdr ?: versions.first())
+        }
+    }
+
+    /** Whether a version is HDR: by its colours, or as a list of streams names its codec, 10-bit HEVC (Main 10, as
+     *  Jellyfin and the server name their HDR) or Dolby Vision. */
+    private fun isHdr(format: Format): Boolean {
+        if (ColorInfo.isTransferHdr(format.colorInfo)) return true
+        val codec = format.codecs?.substringBefore(',')?.lowercase() ?: return false
+        return listOf("hvc1.2", "hev1.2", "dvh", "dva").any { codec.startsWith(it) }
     }
 }

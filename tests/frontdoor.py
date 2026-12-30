@@ -15,7 +15,7 @@ itself), and only requests still waiting count toward the five. Whose device cal
 Tailscale says, also when that gives no answer. Then it does the same through the stand-in (frontdoor.py --stand-in),
 which the screen tests use. See failure-modes.md (243 to 255, 280, 733). Last, the home network's door for TVs
 (--lan-port) on the stand-in: its own certificate, only a TV and a TV's actions, and streams read through it without
-Jellyfin's sign-in.
+Jellyfin's sign-in, each version in a list of streams under a session of its own, and a piece's times below 0 made 0.
 """
 import getpass
 import hashlib
@@ -688,7 +688,15 @@ info = {'ok': True, 'data': {'serverInfo': {'data': {'name': 'Media Server', 'ow
 told = f.lan_strings(info, '192.168.1.5', f.lan_untold())
 playlist = f.lan_playlist('#EXTM3U\\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?api_key=SECRET&x=1"\\nmain.m3u8?ApiKey=SECRET\\n',
                           '192.168.1.5')
-print(json.dumps({'nearby': nearby, 'changed': changed, 'playlist': playlist, 'told': told,
+# Jellyfin's list for an HDR title: as it is, then its SDR copies, at one bitrate under one play session.
+versions = f.lan_playlist('#EXTM3U\\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?PlaySessionId=abc&api_key=SECRET"\\n'
+                          '#EXT-X-STREAM-INF:BANDWIDTH=9,VIDEO-RANGE=PQ\\nmain.m3u8?DeviceId=d&PlaySessionId=abc&api_key=SECRET\\n'
+                          '#EXT-X-STREAM-INF:BANDWIDTH=9,VIDEO-RANGE=SDR\\nmain.m3u8?DeviceId=d&PlaySessionId=abc&AllowVideoStreamCopy=false\\n'
+                          '#EXT-X-STREAM-INF:BANDWIDTH=9,VIDEO-RANGE=SDR\\nmain.m3u8?PlaySessionId=abc&VideoCodec=h264\\n', '192.168.1.5')
+# A version's own list, whose pieces carry its session as it was asked for.
+pieces = f.lan_playlist('#EXTM3U\\n#EXT-X-MAP:URI="hls1/main/-1.mp4?PlaySessionId=abc-2"\\n#EXTINF:3,\\nhls1/main/0.mp4?PlaySessionId=abc-2\\n',
+                        '192.168.1.5')
+print(json.dumps({'nearby': nearby, 'changed': changed, 'playlist': playlist, 'versions': versions, 'pieces': pieces, 'told': told,
                   'books': [f.lan_url(u, '192.168.1.5') for u in books],
                   'urls': [title, piece, other, away, picture, elsewhere, everything, climbing, videos]}))
 """
@@ -736,6 +744,45 @@ def home_network_rules():
           and heard[0][1] != heard[1][1] and heard[2][2].startswith('/hls/') and told_books[3:] == ['', ''], told_books)
     check("A playlist's own addresses lose Jellyfin's sign-in", found.get('playlist') ==
           '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?x=1"\nmain.m3u8\n', found.get('playlist'))
+    check("Each version in a list of streams after the first plays under a session of its own; subtitles and pieces keep theirs",
+          found.get('versions') == '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs.m3u8?PlaySessionId=abc"\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=9,VIDEO-RANGE=PQ\nmain.m3u8?DeviceId=d&PlaySessionId=abc\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=9,VIDEO-RANGE=SDR\nmain.m3u8?DeviceId=d&PlaySessionId=abc-2&AllowVideoStreamCopy=false\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=9,VIDEO-RANGE=SDR\nmain.m3u8?PlaySessionId=abc-3&VideoCodec=h264\n'
+          and found.get('pieces') == '#EXTM3U\n#EXT-X-MAP:URI="hls1/main/-1.mp4?PlaySessionId=abc-2"\n#EXTINF:3,\n'
+          'hls1/main/0.mp4?PlaySessionId=abc-2\n', (found.get('versions'), found.get('pieces')))
+
+
+def box(kind, body, version=None):
+    """An MP4 box, with a version and flags of 0 before its body when it has one."""
+    body = body if version is None else bytes([version, 0, 0, 0]) + body
+    return struct.pack('>I4s', 8 + len(body), kind) + body
+
+
+def jellyfin_piece(sound):
+    """A first piece as Jellyfin's ffmpeg writes one with a converted sound: the picture from 0, the sound from
+    `sound` (below 0 by the encoder's delay), in a sidx and a moof's tfdt each, their 64-bit versions."""
+    def track(number, start):
+        return box(b'traf', box(b'tfhd', struct.pack('>I', number), 0) + box(b'tfdt', struct.pack('>q', start), 1)
+                   + box(b'trun', struct.pack('>I', 0), 0))
+    return (box(b'styp', b'msdh\0\0\0\0msdhmsix') + box(b'sidx', struct.pack('>IIqqHH', 1, 12288, 0, 0, 0, 0), 1)
+            + box(b'sidx', struct.pack('>IIqqHH', 2, 48000, sound, 0, 0, 0), 1)
+            + box(b'moof', box(b'mfhd', struct.pack('>I', 1), 0) + track(1, 0) + track(2, sound)) + box(b'mdat', bytes(5000)))
+
+
+def piece_times(data):
+    """A piece's sidx and tfdt times, in the order they come, as signed numbers."""
+    times, at = [], 0
+    while at + 8 <= len(data):
+        size, kind = struct.unpack_from('>I4s', data, at)
+        if kind == b'sidx':
+            times.append(struct.unpack_from('>q', data, at + 20)[0])
+        if kind in (b'moof', b'traf'):
+            times += piece_times(data[at + 8:at + size])
+        if kind == b'tfdt':
+            times.append(struct.unpack_from('>q', data, at + 12)[0])
+        at += max(size, 8)
+    return times
 
 
 # The test pattern's HLS as Jellyfin serves a stream: a part of a file when asked for one, as http.server doesn't.
@@ -889,6 +936,21 @@ def home_network():
         status, body, headers = read(segment, {'Range': 'bytes=0-99'})
         check('Its pieces come through, a part of one when asked', status == 206 and len(body) == 100
               and headers.get('Content-Range', '').startswith('bytes 0-99/'), (status, len(body)))
+        # A first piece of Jellyfin's with its converted sound 256 samples before 0, as Google TV's player refuses it.
+        made = jellyfin_piece(-256)
+        name = urllib.parse.urlsplit(master).path.split('/')[-2]
+        (hls / name / 'hls1/main').mkdir(parents=True, exist_ok=True)
+        (hls / name / 'hls1/main/0.mp4').write_bytes(made)
+        (hls / name / 'hls1/main/1.mkv').write_bytes(made)
+        whole, opening, later, other = (read(urllib.parse.urljoin(base, 'hls1/main/0.mp4')),
+                                        read(urllib.parse.urljoin(base, 'hls1/main/0.mp4'), {'Range': 'bytes=0-'}),
+                                        read(urllib.parse.urljoin(base, 'hls1/main/0.mp4'), {'Range': 'bytes=100-'}),
+                                        read(urllib.parse.urljoin(base, 'hls1/main/1.mkv')))
+        check("A piece's times below 0 come through as 0, the piece otherwise as it was, from its start alone",
+              piece_times(made) == [0, -256, 0, -256] and whole[0] == 200 and piece_times(whole[1]) == [0, 0, 0, 0]
+              and len(whole[1]) == len(made) and sum(a != b for a, b in zip(whole[1], made)) == 14
+              and opening[0] == 206 and opening[1] == whole[1] and later[0] == 206 and later[1] == made[100:]
+              and other[1] == made, [(r[0], piece_times(r[1])[:4]) for r in (whole, opening, other)])
         check('An unknown key reads nothing', read(master.replace(found.group(1), 'x' * 32))[0] == 404)
         check("A key reads only its title's folder", read(base + '../other/master.m3u8')[0] == 404
               and read(f'http://127.0.0.1:{streams}/play/{found.group(1)}/elsewhere/master.m3u8')[0] == 404

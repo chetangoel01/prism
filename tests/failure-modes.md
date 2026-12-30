@@ -2031,3 +2031,15 @@ The small ones of the same review (Dec 23, 2026)
      Python named shelfmark, gives it the one password, Prowlarr and qBittorrent, and keeps Prowlarr as the source for
      both formats in `settings.json`. In Docker it is a container in the books profile.) `tests/kinds.py`;
      `tests/vm.py kinds`.
+737. On Google TV, a title whose sound the server converts (DTS or TrueHD, say) stops two seconds after Play from its
+     start with "This didn't play: io unspecified", though it plays from further in. (A converted sound opens with its
+     encoder's delay, before 0 with Jellyfin's -copyts; the first piece holds that time unsigned, and Media3 refuses one
+     with its top bit set. The front door passes a TV's pieces of Jellyfin's on with any time below 0 made 0, and the
+     server's own encodes start their sound at 0.) `tests/frontdoor.py`, `tests/away.py`; the Google TV emulator by hand.
+738. A TV's player that reads two versions of an HDR title, as it is and as Jellyfin's SDR copy, gets one's pieces for
+     the other's, and at another place in the title. (Jellyfin keeps one encoding a play session, and its list of streams
+     names all its versions under one. The front door gives each version after the first a session of its own. Google
+     TV keeps to one version all through: the first, or on a screen without HDR the first in SDR.) `tests/frontdoor.py`;
+     the Google TV emulator by hand, with the preview words screen:hdr and screen:sdr.
+739. A failure to play on Google TV says only the player's code ("io unspecified"), and nobody can tell why without a
+     computer on the TV. (The cause underneath is in the log, whole, and under the notice.) By hand.

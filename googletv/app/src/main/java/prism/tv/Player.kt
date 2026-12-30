@@ -484,7 +484,8 @@ object Player {
  * then move to the first once it has measured it: the picture changes, and the screen switches modes. This keeps the
  * first version, as listed (the title as it is), or on a screen that shows no HDR, an HDR title's next, as Apple's
  * players pick by the screen: the versions after an HDR title's first are its SDR copies, whatever their codec says
- * (Jellyfin names its 8-bit HEVC copy as 10-bit HEVC, "hvc1.2"). Sound and subtitles are chosen as before.
+ * (Jellyfin names its 8-bit HEVC copy as 10-bit HEVC, "hvc1.2"). Versions at different bitrates are left to Media3,
+ * which moves between them as the network allows. Sound and subtitles are chosen as before.
  */
 @OptIn(UnstableApi::class)
 private class OneVersion(private val hdrScreen: () -> Boolean) : ExoTrackSelection.Factory {
@@ -498,6 +499,8 @@ private class OneVersion(private val hdrScreen: () -> Boolean) : ExoTrackSelecti
         return Array(definitions.size) { i ->
             val definition = definitions[i]
             if (definition == null || definition.tracks.size < 2 || definition.group.type != C.TRACK_TYPE_VIDEO) return@Array chosen[i]
+            val bitrates = definition.tracks.map { definition.group.getFormat(it).bitrate }
+            if (bitrates.distinct().size > 1) return@Array chosen[i]
             val versions = definition.tracks.sorted()
             val sdr = !hdrScreen() && isHdr(definition.group.getFormat(versions[0]))
             FixedTrackSelection(definition.group, versions[if (sdr) 1 else 0])

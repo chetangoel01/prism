@@ -4376,10 +4376,11 @@ def away_plan(own, audio, cap):
     wide, high = round(picture['Width'] * scale / 2) * 2, round(picture['Height'] * scale / 2) * 2
     kind = KEPT_RANGES[picture.get('VideoRangeType', 'SDR')]
     deep = (picture.get('BitDepth') or 8) > 8 or kind != 'SDR'
-    # Converted sound opens with the encoder's delay, 256 samples before the picture for E-AC-3 and 1,024 for AAC: from
-    # the start of a title, a time below 0 in the first piece, which Google TV's player refuses ("io unspecified"). It
-    # starts at 0 instead, 5 to 21 ms late; from anywhere else nothing changes.
-    at_zero = ['-bsf:a', 'setts=pts=max(PTS\\,0):dts=max(DTS\\,0)']
+    # Converted sound opens with the encoder's delay, a first frame that starts 256 samples before the picture for
+    # E-AC-3 and 1,024 for AAC: from the start of a title, a time below 0 in the first piece, which Google TV's player
+    # refuses ("io unspecified"). That frame is dropped, so the sound starts at 0 (AAC, whose first frame is only the
+    # delay) or 27 ms in (E-AC-3), each frame at its own time; from anywhere else no frame is before 0, nothing changes.
+    at_zero = ['-bsf:a', 'noise=drop=lt(pts\\,0)']
     if not sound:
         sound_options, sound_rate, sound_codec = [], 0, None
     elif cap < 5_000_000:
@@ -5631,6 +5632,13 @@ def played(what, id, session, source, position, listened, paused, done, device):
     if done:
         drop_copies('browse')     # Because You Watched.
         stop_away(session)
+        # A TV's front door gives each version of a title after the first a session of its own, <session>-2 and on
+        # (frontdoor.py lan_playlist), which Stopped doesn't end: Jellyfin would encode it for another minute.
+        for version in range(2, 5):
+            with contextlib.suppress(Exception):
+                jellyfin(f'/Videos/ActiveEncodings?deviceId={urllib.parse.quote(device[1])}'
+                         f'&playSessionId={urllib.parse.quote(f"{session}-{version}")}', token=token, device=device,
+                         method='DELETE', timeout=5)
     return {}
 
 

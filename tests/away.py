@@ -18,13 +18,14 @@ What is checked:
 - Jellyfin streams as before with no cap, a cap above the file's bitrate, subtitles to burn in, a picture the encoder
   doesn't take (interlaced, VC-1, Dolby Vision without HDR10 under it) or no front door. A lower cap makes a smaller
   picture, below 5 Mbps the sound is AAC stereo, an SDR title gets 8-bit HEVC and no twin. Converted sound starts at
-  0 from the start of a title, not the encoder's delay before it, which Google TV's player refuses: with ffmpeg on this
-  machine, a first piece made with the plan's sound options is read for it.
+  0 or just after from the start of a title, not the encoder's delay before it, which Google TV's player refuses:
+  with ffmpeg on this machine, a first piece made with the plan's sound options is read for it.
 - The front door hands out only whole pieces, waits for one on its way, starts the encoder again where a player seeks
   past it, stops it once it is far ahead of the player and starts it again as the player comes near, deletes pieces far
-  behind, stops a stream nobody asks for, and removes a stream the app said ended. A phone's player picking one twin
-  stops the other. Unknown streams and pieces past the end are refused. While one plays, torrents' uploads are held
-  back to 2 Mbps, and let go after, keeping a limit changed meanwhile.
+  behind, stops a stream nobody asks for, and removes a stream the app said ended, with Jellyfin's encodings of the
+  versions after the first that a TV's front door gave sessions of their own (<session>-2 and on). A phone's player
+  picking one twin stops the other. Unknown streams and pieces past the end are refused. While one plays, torrents'
+  uploads are held back to 2 Mbps, and let go after, keeping a limit changed meanwhile.
 - Automatic (-1) starts by where Tailscale says the device is (tests/fixture/fake-tailscale.py): straight from this
   machine's own network is home and plays the original; from elsewhere, or relayed, is away and starts at 12 Mbps,
   or 70% of what that network last carried (`link`), or the original where it carried that with a fifth to spare.
@@ -54,7 +55,7 @@ TAILSCALE = ROOT / 'tests/fixture/fake-tailscale.py'
 RESULTS = []
 ID = 'a' * 32
 SECONDS = 100     # The made-up title's length: 34 pieces, the last of 1 s.
-AT_ZERO = ['-bsf:a', 'setts=pts=max(PTS\\,0):dts=max(DTS\\,0)']     # Converted sound starts at 0, not before it.
+AT_ZERO = ['-bsf:a', 'noise=drop=lt(pts\\,0)']     # Converted sound's frame before 0 is dropped.
 
 
 def check(name, ok, detail=''):
@@ -92,7 +93,7 @@ MASTER = ('#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",D
 
 
 def run(h, fd, port):
-    calls = []
+    calls, deleted = [], []
     title = {'picture': dict(PICTURE), 'bitrate': 24_000_000}
 
     def item():
@@ -103,6 +104,8 @@ def run(h, fd, port):
 
     def jellyfin(path, body=None, token=None, device=None, method=None, raw=False, timeout=20):
         calls.append(path.split('?')[0])
+        if method == 'DELETE':
+            deleted.append(path)
         if path == '/Users':
             return [{'Id': 'c' * 32, 'Policy': {'IsAdministrator': True}}]
         if path.startswith('/Items?'):
@@ -230,6 +233,9 @@ def run(h, fd, port):
     h.played('movie', ID, 'd' * 32, ID, 30.0, 0, False, True, 'Test')
     time.sleep(1.5)
     check('a stream the app said ended is removed', not place.exists())
+    versions = [f'/Videos/ActiveEncodings?deviceId=test-id&playSessionId={"d" * 32}-{n}' for n in (2, 3, 4)]
+    check('and Jellyfin is told to end the encodings of the other versions a TV\'s front door named',
+          deleted == versions, str(deleted))
     status, _ = get(base + 'main.m3u8')
     check('and refused after', status == 404)
 
@@ -438,8 +444,9 @@ def first_times(piece):
 
 
 def sound_from_zero(h):
-    """The first piece of a title encoded as start_away does, with the plan's converted sound: each track starts at 0.
-    With ffmpeg from this machine (libx264 in place of the Mac's hardware encoder), else skipped."""
+    """The first piece of a title encoded as start_away does, with the plan's converted sound: the picture starts at 0
+    and the sound at 0 or less than one frame (1,536 samples) after it, never before. With ffmpeg from this machine
+    (libx264 in place of the Mac's hardware encoder), else skipped."""
     ffmpeg = shutil.which('ffmpeg', path='/opt/homebrew/bin:' + os.environ.get('PATH', ''))
     encoders = subprocess.run([ffmpeg, '-hide_banner', '-encoders'], capture_output=True, text=True).stdout if ffmpeg else ''
     if not all(re.search(rf'\s{name}\s', encoders) for name in ('libx264', 'aac', 'eac3')):
@@ -458,8 +465,10 @@ def sound_from_zero(h):
                                    '-hls_segment_options', 'movflags=+frag_discont+skip_sidx', f'{folder}/encoder.m3u8'],
                                   capture_output=True, text=True, timeout=120)
             piece = Path(folder, '0.mp4').read_bytes() if Path(folder, '0.mp4').exists() else b''
-        check(f'converted {name} sound starts at 0 with the picture in the first piece, not before it',
-              done.returncode == 0 and first_times(piece) == [0, 0], (done.stderr[-300:], first_times(piece)))
+        times = first_times(piece)
+        check(f'converted {name} sound starts with the picture in the first piece, not before it',
+              done.returncode == 0 and len(times) == 2 and times[0] == 0 and 0 <= times[1] < 1536,
+              (done.stderr[-300:], times))
 
 
 def reply_words(reply):

@@ -2035,7 +2035,8 @@ The small ones of the same review (Dec 23, 2026)
      start with "This didn't play: io unspecified", though it plays from further in. (A converted sound opens with its
      encoder's delay, before 0 with Jellyfin's -copyts; the first piece holds that time unsigned, and Media3 refuses one
      with its top bit set. The front door passes a TV's pieces of Jellyfin's on with any time below 0 made 0, and the
-     server's own encodes start their sound at 0.) `tests/frontdoor.py`, `tests/away.py`; the Google TV emulator by hand.
+     server's own encodes drop the sound's frame before 0.) `tests/frontdoor.py`, `tests/away.py`; the Google TV
+     emulator by hand.
 738. A TV's player that reads two versions of an HDR title, as it is and as Jellyfin's SDR copy, gets one's pieces for
      the other's, and at another place in the title. (Jellyfin keeps one encoding a play session, and its list of streams
      names all its versions under one. The front door gives each version after the first a session of its own. Google

@@ -23,10 +23,12 @@ var Bollywood = {
     /** The genres it offers to browse, as TMDB names them for movies, where the server's list has them. */
     GENRES: ['Romance', 'Comedy', 'Drama', 'Action', 'Thriller', 'Crime', 'Family', 'Music', 'History'],
 
-    /** Each row's titles, by its name, once read; a row Seerr gave nothing for is empty. */
+    /** Each row's titles, by its name, once read; a row Seerr gave nothing for is empty, and one it couldn't read is
+     *  missing (or as it was last read). */
     rows: null,
     failure: null,
     loading: false,
+    reading: null,     // The read under way, so one for a server since forgotten changes nothing.
     readAt: 0,
     /** The big picture showing at the top, and when it last moved on by itself. */
     featured: 0,
@@ -35,6 +37,8 @@ var Bollywood = {
     clear: function () {
         Bollywood.rows = null;
         Bollywood.failure = null;
+        Bollywood.loading = false;
+        Bollywood.reading = null;
         Bollywood.readAt = 0;
         Bollywood.featured = 0;
     },
@@ -61,6 +65,7 @@ var Bollywood = {
 
     /** Every row, a few at a time; the tab shows them once they have all come. */
     load: function () {
+        var reading = Bollywood.reading = {};
         Bollywood.loading = true;
         Bollywood.failure = null;
         var pairing = Connection.pairing;
@@ -77,14 +82,20 @@ var Bollywood = {
             }).then(next);
         }
         return Promise.all([next(), next(), next()]).then(function () {
+            if (reading !== Bollywood.reading) return;
             Bollywood.loading = false;
             if (pairing !== Connection.pairing) return;
             if (!Object.keys(read).length) {
                 if (!Bollywood.rows) Bollywood.failure = failures[0] || 'Bollywood couldn’t be read from ' + Connection.serverName() + '.';
             } else {
-                Bollywood.ROWS.forEach(function (row) { if (!read[row.name]) read[row.name] = []; });
-                Bollywood.rows = read;
-                Bollywood.readAt = Date.now();
+                // A row that couldn't be read keeps what it had, and is read again the next time the tab opens.
+                var rows = {};
+                Bollywood.ROWS.forEach(function (row) {
+                    var found = read[row.name] || (Bollywood.rows && Bollywood.rows[row.name]);
+                    if (found) rows[row.name] = found;
+                });
+                Bollywood.rows = rows;
+                Bollywood.readAt = failures.length ? 0 : Date.now();
             }
             App.changed();
             App.openPreview();
@@ -94,20 +105,25 @@ var Bollywood = {
 
 function bollywoodView() {
     var rows = Bollywood.rows;
-    if (!rows) return waitingView(Bollywood.failure);
+    var owned = Bollywood.owned();
+    if (!rows) {
+        if (!Bollywood.loading && !Bollywood.failure) Bollywood.load();
+        // The films the library has show at once, without waiting for (or on) Seerr's rows.
+        if (!owned.length) return waitingView(Bollywood.failure);
+    }
     var scroller = h('div.scroller.discover', { attrs: { 'data-scroll': 'y', 'data-key': 'bollywood-scroll', 'data-under': '160' } });
     var featured = Bollywood.featuredList();
     if (featured.length) scroller.appendChild(featuredView(featured, Bollywood, 'Popular in Bollywood'));
     else scroller.classList.add('no-hero');
-    var owned = Bollywood.owned();
     var any = owned.length > 0;
     if (owned.length) {
         scroller.appendChild(shelf('In Your Library', 'row-bollywood-owned', owned.map(function (movie) {
             return titleCard('bollywood-owned', movie);
         })));
     }
+    if (!rows) scroller.appendChild(h('p.quiet.empty', { text: Bollywood.failure || 'Loading…' }));
     Bollywood.ROWS.forEach(function (row, index) {
-        var titles = rows[row.name] || [];
+        var titles = (rows && rows[row.name]) || [];
         if (!titles.length) return;
         any = true;
         var key = 'row-bollywood-' + index;
@@ -115,7 +131,7 @@ function bollywoodView() {
             seeAllCard(key + '-all', function () { App.open({ kind: 'list', name: 'Bollywood', bollywood: true, start: row.choice }); }),
         ])));
     });
-    if (!any) scroller.appendChild(h('p.quiet.empty', { text: Connection.serverName() + ' found no Hindi films.' }));
+    if (rows && !any) scroller.appendChild(h('p.quiet.empty', { text: Connection.serverName() + ' found no Hindi films.' }));
     var genres = Bollywood.GENRES.map(function (name) {
         return Discover.genres.filter(function (genre) { return genre.name === name && genre.movie !== null; })[0];
     }).filter(Boolean);

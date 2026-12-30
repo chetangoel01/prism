@@ -380,7 +380,8 @@ object Bollywood {
     /** The genres it offers to browse, as TMDB names them for movies, where the server's list has them. */
     val GENRES = listOf("Romance", "Comedy", "Drama", "Action", "Thriller", "Crime", "Family", "Music", "History")
 
-    /** Each row's titles, by its name, once read; a row Seerr gave nothing for is empty. */
+    /** Each row's titles, by its name, once read; a row Seerr gave nothing for is empty, and one it couldn't read is
+     *  missing (or as it was last read). */
     var rows by mutableStateOf<Map<String, List<Found>>?>(null)
         private set
     var failure by mutableStateOf<String?>(null)
@@ -415,8 +416,9 @@ object Bollywood {
             if (rows == null) failure = failures.firstOrNull()?.ifEmpty { null } ?: "Bollywood couldn’t be read from ${Connection.serverName}."
             return
         }
-        rows = read.associate { it.first to it.second.orEmpty() }
+        // A row that couldn't be read keeps what it had, and is read again the next time the tab opens, not an hour on.
+        rows = rows.orEmpty() + read.mapNotNull { (name, found) -> found?.let { name to it } }
         failure = null
-        readAt = System.currentTimeMillis()
+        readAt = if (failures.isEmpty()) System.currentTimeMillis() else 0L
     }
 }

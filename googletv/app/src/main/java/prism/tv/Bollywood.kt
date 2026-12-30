@@ -38,8 +38,13 @@ import kotlinx.coroutines.launch
 fun BollywoodScreen() {
     LaunchedEffect(Connection.pairing) { Bollywood.load() }
     LaunchedEffect(Connection.pairing) { Discover.loadGenres() }
-    val rows = Bollywood.rows ?: return Waiting(Bollywood.failure)
+    // The films the library has show at once, without waiting for (or on) Seerr's rows.
+    val rows = Bollywood.rows
     val owned = Store.library?.let { Bollywood.owned(it) }.orEmpty()
+    if (rows == null && owned.isEmpty()) {
+        Waiting(Bollywood.failure)
+        return
+    }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var choices by remember { mutableStateOf<Choices?>(null) }
@@ -51,9 +56,9 @@ fun BollywoodScreen() {
             list.animateScrollToItem(0)
         }
     }
-    val featured = rows[Bollywood.ROWS.first().name].orEmpty().filter { it.backdrop != null }.distinctBy { it.key }.take(6)
+    val featured = rows?.get(Bollywood.ROWS.first().name).orEmpty().filter { it.backdrop != null }.distinctBy { it.key }.take(6)
     val genres = Bollywood.GENRES.mapNotNull { name -> Discover.genres.firstOrNull { it.name == name && it.movie != null } }
-    val nothing = owned.isEmpty() && rows.values.all { it.isEmpty() }
+    val nothing = rows != null && owned.isEmpty() && rows.values.all { it.isEmpty() }
     CompositionLocalProvider(LocalBringIntoViewSpec provides HomeScroll) {
         LazyColumn(Modifier.fillMaxSize(), state = list,
             contentPadding = PaddingValues(top = if (featured.isEmpty()) TvLook.underTabs else 0.dp, bottom = 24.dp),
@@ -72,8 +77,14 @@ fun BollywoodScreen() {
                     }
                 }
             }
+            if (rows == null) {
+                item(key = "waiting") {
+                    Text(Bollywood.failure ?: "Loading…", color = Color.Gray,
+                        modifier = Modifier.padding(start = TvLook.margin, top = 24.dp))
+                }
+            }
             for (row in Bollywood.ROWS) {
-                val found = rows[row.name].orEmpty().distinctBy { it.key }
+                val found = rows?.get(row.name).orEmpty().distinctBy { it.key }
                 if (found.isEmpty()) continue
                 shelf(row.name) {
                     items(found, key = { it.key }) { title -> FoundCard(title, choose = { choices = it }) }

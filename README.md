@@ -175,6 +175,11 @@ titles, top lists, streaming services and genres), a title's page with its ratin
 choice of seasons, and Search finding titles to ask for and people. Its Downloads tab shows what the server is
 downloading and finding copies of, and pauses, resumes or takes one off the list; a TV can never delete files.
 
+On Google TV and LG, Movies and TV Shows open with a row of filters: Sort By, Genre, Decade, Language (when the
+library has more than one) and, for movies, Watched, with Clear and a count while any narrows the list. Discover's lists
+by genre or streaming service filter as the phone's Explore does. A Bollywood tab after TV Shows has popular Hindi
+films, the server's own films made in Hindi, and rows of Hindi films to ask for.
+
 A TV reaches the server over the home network, not Tailscale: the front door's door for TVs (`frontdoor.py
 --lan-port`) answers only addresses on the same network, over HTTPS with the server's own certificate, which the TV
 trusts the first time it sees it and holds it to after. The TV finds the server by itself with Bonjour, or takes its

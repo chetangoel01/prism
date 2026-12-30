@@ -5,6 +5,7 @@
     tests/googletv-screens.py movie     states whose names contain "movie"
     tests/googletv-screens.py remote    only the walk-through with the remote's buttons
     tests/googletv-screens.py background    only a book going on under Google TV's Home
+    tests/googletv-screens.py typing    only Search with the TV's keyboard: Enter puts it away
 
 Run it on a Mac with the Android SDK, after googletv/build.sh. The emulator is "Prism_Google_TV", Google's own Google TV
 system image at 1080p, made the first time, and runs without a window. As tests/tv-screens.py: the stand-in front door
@@ -228,6 +229,34 @@ def background(app):
     picture(OUT / 'background-home.png')
 
 
+def keyboard_up():
+    """Whether the TV's keyboard is on screen, as Android's input method service tells it (not its "input view shown",
+    which stays true once the keyboard is put away)."""
+    return 'mInputShown=true' in adb('shell', 'dumpsys', 'input_method', check=False)
+
+
+def typing(app):
+    """Search with the TV's keyboard: Down from the tabs to the field brings it up and words are typed; the remote's
+    arrows go to the keyboard's own Search key, and OK on it puts the keyboard away and goes down to what's found. Up to
+    the field brings it back, and Enter puts it away again. Pictures typing-N-<step>.png, and whether the keyboard was up
+    after each step in typing.txt: it must be down after 4-search-key and 6-enter."""
+    launch(app, 'tab:search')
+    time.sleep(6)
+    to_search_key = ['KEYCODE_DPAD_DOWN'] * 3 + ['KEYCODE_DPAD_RIGHT'] * 6     # From the keyboard's first key, q.
+    steps = [('1-field', ['input', 'keyevent', 'KEYCODE_DPAD_DOWN'], 3), ('2-typed', ['input', 'text', 'the'], 4),
+             ('3-on-search-key', ['input', 'keyevent', *to_search_key], 2), ('4-search-key', ['input', 'keyevent', 'KEYCODE_DPAD_CENTER'], 3),
+             ('5-back-up', ['input', 'keyevent', 'KEYCODE_DPAD_UP'], 3), ('6-enter', ['input', 'keyevent', 'KEYCODE_ENTER'], 3)]
+    lines = []
+    for name, command, wait in steps:
+        adb('shell', *command)
+        time.sleep(wait)
+        up = keyboard_up()
+        lines.append(f'{name}: keyboard {"up" if up else "down"}')
+        picture(OUT / f'typing-{name}.png')
+    (OUT / 'typing.txt').write_text('\n'.join(lines) + '\n')
+    print('Search with the keyboard: ' + ', '.join(lines))
+
+
 def main():
     if not APK.exists():
         sys.exit('Build the app first: googletv/build.sh')
@@ -258,6 +287,8 @@ def main():
             walk(app)
         if not wanted or 'background' in wanted:
             background(app)
+        if not wanted or 'typing' in wanted:
+            typing(app)
         adb('shell', 'am', 'force-stop', app)
     finally:
         for server in servers:

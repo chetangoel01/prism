@@ -4,6 +4,7 @@ package prism.tv
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,8 +33,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
@@ -118,13 +129,30 @@ fun SearchScreen() {
         }
         searched = words
     }
+    // The keyboard's Search (or Enter) key, or Enter from a keyboard plugged into the TV: put the keyboard away and go
+    // to the first thing found, top left. With nothing found yet, the field keeps focus, keyboard down; OK brings the
+    // keyboard back.
+    val keyboard = LocalSoftwareKeyboardController.current
+    val firstFound = remember { FocusRequester() }
+    val done = {
+        keyboard?.hide()
+        runCatching { firstFound.requestFocus(FocusDirection.Enter) }
+        Unit
+    }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         BasicTextField(
             value = text, onValueChange = { text = it }, singleLine = true,
             textStyle = TextStyle(color = Color.White, fontSize = 20.sp),
             cursorBrush = SolidColor(Color.White),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            modifier = Modifier.padding(top = TvLook.underTabs + 8.dp).width(480.dp).clip(RoundedCornerShape(24.dp))
+            keyboardActions = KeyboardActions(onAny = { done() }),
+            modifier = Modifier.padding(top = TvLook.underTabs + 8.dp).width(480.dp)
+                .onPreviewKeyEvent { event ->
+                    (event.key == Key.Enter || event.key == Key.NumPadEnter).also { enter ->
+                        if (enter && event.type == KeyEventType.KeyUp) done()
+                    }
+                }
+                .clip(RoundedCornerShape(24.dp))
                 .background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             decorationBox = { field ->
@@ -138,7 +166,7 @@ fun SearchScreen() {
             words.isEmpty() -> {}
             nothing && searched == words -> Text(failure ?: "Nothing found for “${text.trim()}”.", color = Color.Gray,
                 modifier = Modifier.padding(top = 40.dp))
-            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {
+            else -> LazyColumn(Modifier.fillMaxSize().focusRequester(firstFound).focusGroup(), contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {
                 if (found.isNotEmpty()) {
                     shelf("In ${Connection.serverName}") {
                         items(found, key = { if (it is Movie) "m${it.tmdbId}" else "s${(it as Show).tvdbId}" }) { item ->

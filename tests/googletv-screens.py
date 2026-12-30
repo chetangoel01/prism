@@ -3,7 +3,8 @@
 
     tests/googletv-screens.py           every state
     tests/googletv-screens.py movie     states whose names contain "movie"
-    tests/googletv-screens.py remote    only the walk-through with the remote's buttons
+    tests/googletv-screens.py remote    only the walk-throughs with the remote's buttons
+    tests/googletv-screens.py player-remote     only the player's walk-through
     tests/googletv-screens.py background    only a book going on under Google TV's Home
     tests/googletv-screens.py typing    only Search with the TV's keyboard: Enter puts it away
 
@@ -71,9 +72,19 @@ SHOTS = {
     'now-playing-chapters': ('play:book ask:chapters', 12),
     'now-playing-sleep': ('play:book ask:sleep', 12),
     'search-books': ('tab:search search:doyle', 8),
+    # The player: its starting screen, playing, paused with the controls, each side panel, the episodes along the
+    # bottom, and a stream that stopped coming.
+    'player-starting': ('play:movie ask:starting', 10),
     'player-movie': ('play:movie at:60', 14),
+    'player-paused': ('play:movie at:60 ask:paused', 16),
+    'player-subtitles': ('play:movie at:60 ask:subtitles', 16),
+    'player-audio': ('play:movie at:60 ask:audio', 16),
+    'player-quality': ('play:movie at:60 ask:quality', 16),
+    'player-chapters': ('play:movie at:60 ask:chapters', 16),
+    'player-trouble': ('play:movie at:60 ask:trouble', 16),
     'player-episode': ('play:episode', 16),
-    # The stand-in's episodes have an intro from 10 to 40 seconds and credits from 560: Skip Intro, then Next Episode.
+    'player-episodes': ('play:episode at:60 ask:episodes', 18),
+    # The stand-in's episodes have an intro from 10 to 40 seconds and credits from 560: Skip Intro, then Up Next.
     'player-intro': ('play:episode at:12', 16),
     'player-credits': ('play:episode at:562', 16),
 }
@@ -85,8 +96,8 @@ WALK = [
     ('04-hold-for-more', ['HOLD_CENTER'], 2),
     ('05-hold-closed', ['BACK'], 2),
     ('06-player', ['DPAD_CENTER'], 12),
-    ('07-player-controls', ['DPAD_CENTER'], 2),
-    ('08-player-next-button', ['DPAD_RIGHT'], 2),
+    ('07-player-paused', ['DPAD_CENTER'], 2),
+    ('08-player-back-10', ['DPAD_RIGHT'], 2),
     ('09-controls-hidden', ['BACK'], 2),
     ('10-back-home', ['BACK'], 4),
     ('11-recently-added', ['DPAD_DOWN'], 2),
@@ -196,18 +207,65 @@ def shoot(app, path, words, wait):
     time.sleep(wait)
     picture(path)
 
+# The player with the remote, on its own: (preview words to start from, or None to go on), then as WALK.
+PLAYER_WALK = [
+    ('play:movie at:60', [
+        ('01-playing', [], 14),
+        # OK pauses, with the controls; Up goes to the timeline, where Right moves the place with its picture and OK
+        # goes there and plays.
+        ('02-paused', ['DPAD_CENTER'], 2),
+        ('03-timeline', ['DPAD_UP'], 2),
+        ('04-moved-on', ['DPAD_RIGHT', 'DPAD_RIGHT', 'DPAD_RIGHT'], 1),
+        ('05-gone-there', ['DPAD_CENTER'], 3),
+        ('06-paused-again', ['DPAD_CENTER'], 2),
+        # Down to Play, then along to Subtitles: English chosen from its panel, then Audio's panel, closed with Back.
+        ('07-subtitles', ['DPAD_DOWN', 'DPAD_RIGHT', 'DPAD_RIGHT', 'DPAD_RIGHT', 'DPAD_CENTER'], 2),
+        ('08-subtitles-chosen', ['DPAD_DOWN', 'DPAD_CENTER'], 3),
+        ('09-audio', ['DPAD_RIGHT', 'DPAD_CENTER'], 2),
+        ('10-audio-closed', ['BACK'], 2),
+        # Back hides the controls, OK plays on, Left goes back ten seconds; Back leaves the player.
+        ('11-controls-hidden', ['BACK'], 2),
+        ('12-playing-on', ['DPAD_CENTER'], 3),
+        ('13-back-10', ['DPAD_LEFT'], 3),
+        ('14-left-player', ['BACK'], 4),
+    ]),
+    ('play:episode at:12', [
+        # Skip Intro while the controls are hidden, pressed with OK; then the season's episodes and the next one.
+        ('21-skip-intro', [], 14),
+        ('22-intro-skipped', ['DPAD_CENTER'], 3),
+        ('23-episodes', ['DPAD_CENTER'] + ['DPAD_RIGHT'] * 6 + ['DPAD_CENTER'], 2),
+        ('24-next-episode', ['DPAD_RIGHT', 'DPAD_CENTER'], 14),
+        ('25-left-player', ['BACK'], 4),
+    ]),
+]
+
+
+def press(keys):
+    for key in keys:
+        if key == 'HOLD_CENTER':
+            adb('shell', 'input', 'keyevent', '--longpress', 'KEYCODE_DPAD_CENTER')
+        else:
+            adb('shell', 'input', 'keyevent', f'KEYCODE_{key}')
+        time.sleep(0.6)
+
+
+def player_walk(app):
+    """The remote's buttons in the player: pause, the timeline, the panels, Skip Intro and the episodes; pictures
+    player-remote-NN-<step>.png."""
+    for words, steps in PLAYER_WALK:
+        launch(app, words)
+        for name, keys, wait in steps:
+            press(keys)
+            time.sleep(wait)
+            picture(OUT / f'player-remote-{name}.png')
+
 
 def walk(app):
     """The remote's buttons through Home, the player, Movies, a show, Settings, Downloads, Discover, asking for a
     show there, and Audiobooks, listening to one; pictures remote-NN-<step>.png."""
     launch(app, '')
     for name, keys, wait in WALK:
-        for key in keys:
-            if key == 'HOLD_CENTER':
-                adb('shell', 'input', 'keyevent', '--longpress', 'KEYCODE_DPAD_CENTER')
-            else:
-                adb('shell', 'input', 'keyevent', f'KEYCODE_{key}')
-            time.sleep(0.6)
+        press(keys)
         time.sleep(wait)
         picture(OUT / f'remote-{name}.png')
 
@@ -285,6 +343,8 @@ def main():
                 shoot(app, OUT / f'{name}.png', words, wait)
         if not wanted or 'remote' in wanted:
             walk(app)
+        if not wanted or 'remote' in wanted or 'player-remote' in wanted:
+            player_walk(app)
         if not wanted or 'background' in wanted:
             background(app)
         if not wanted or 'typing' in wanted:

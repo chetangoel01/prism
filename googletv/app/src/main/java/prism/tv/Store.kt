@@ -131,6 +131,24 @@ object Preferences {
 
     val qualities = listOf(-1 to "Automatic", 0 to "Original", 20_000_000 to "20 Mbps", 8_000_000 to "8 Mbps", 3_000_000 to "3 Mbps")
 
+    /** The audio a title starts in: "original", or a language ("eng"), where the title has it. As on the other devices. */
+    var audioLanguage by mutableStateOf("original")
+        private set
+    /** Subtitles a title starts with: "automatic" (when the audio isn't in `subtitleLanguage`), "always" or "off". */
+    var subtitles by mutableStateOf("automatic")
+        private set
+    var subtitleLanguage by mutableStateOf("eng")
+        private set
+    /** The audio and subtitle languages last picked in each show, by Jellyfin's ID ("off" for no subtitles). */
+    var tracks by mutableStateOf<Map<String, Picks>>(emptyMap())
+        private set
+
+    data class Picks(val audio: String? = null, val subtitles: String? = null)
+
+    /** Languages Settings offers, as the server takes them (Jellyfin's three letters). */
+    val languages = listOf("eng", "hin", "spa", "fre", "ger", "ita", "jpn", "kor", "por", "chi", "rus", "ara", "tam", "tel",
+        "nor", "swe", "dan", "dut", "pol", "tur", "tha")
+
     fun load(context: Context) {
         this.context = context
         quality = context.getSharedPreferences("player", Context.MODE_PRIVATE).getInt("quality", -1)
@@ -149,6 +167,35 @@ object Preferences {
         skipBack = values.optInt("skipBack", 15).coerceIn(5, 120)
         skipForward = values.optInt("skipForward", 30).coerceIn(5, 120)
         bookSpeed = values.optDouble("bookSpeed", 1.0).toFloat().takeIf { it in speeds } ?: 1f
+        audioLanguage = values.optString("audioLanguage", "original")
+        subtitles = values.optString("subtitles", "automatic").takeIf { it in setOf("automatic", "always", "off") } ?: "automatic"
+        subtitleLanguage = values.optString("subtitleLanguage", "eng").ifEmpty { "eng" }
+        tracks = values.optJSONObject("tracks")?.let { shows ->
+            shows.keys().asSequence().mapNotNull { show ->
+                shows.optJSONObject(show)?.let { show to Picks(it.text("audio"), it.text("subtitles")) }
+            }.toMap()
+        } ?: emptyMap()
+    }
+
+    /** Audio Language, Subtitles or Subtitle Language, for every device. */
+    suspend fun change(key: String, value: String) {
+        when (key) {
+            "audioLanguage" -> audioLanguage = value
+            "subtitles" -> subtitles = value
+            "subtitleLanguage" -> subtitleLanguage = value
+            else -> return
+        }
+        runCatching { FrontDoor.call("setPreferences", mapOf("changes" to mapOf(key to value))) }
+    }
+
+    /** The audio or the subtitles picked in a show, kept for its other episodes on every device. */
+    suspend fun remember(show: String, audio: String? = null, subtitles: String? = null) {
+        val was = tracks[show] ?: Picks()
+        val now = Picks(audio ?: was.audio, subtitles ?: was.subtitles)
+        if (now == was) return
+        tracks = tracks + (show to now)
+        val picks = buildMap { now.audio?.let { put("audio", it) }; now.subtitles?.let { put("subtitles", it) } }
+        runCatching { FrontDoor.call("setPreferences", mapOf("changes" to mapOf("tracks" to mapOf(show to picks)))) }
     }
 
     /** A book's speed, for every device: 1 is sent as a whole number, as the server keeps it. */

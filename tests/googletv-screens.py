@@ -113,7 +113,7 @@ WALK = [
     ('17-movie-information', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
     ('18-movies-back', ['BACK'], 3),
     ('19-shows-tab', ['BACK', 'DPAD_RIGHT'], 4),
-    ('20-show-page', ['DPAD_DOWN', 'DPAD_CENTER'], 6),
+    ('20-show-page', ['DPAD_DOWN', 'DPAD_DOWN', 'DPAD_CENTER'], 6),     # Past the filters to the first show.
     ('21-show-episodes', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
     ('22-settings-tab', ['BACK', 'BACK'] + ['DPAD_RIGHT'] * 6, 3),     # Past Bollywood, Audiobooks, Discover, Downloads, Search.
     ('23-quality', ['DPAD_DOWN', 'DPAD_CENTER'], 3),

@@ -101,7 +101,7 @@ WALK = [
     ('17-movie-information', ['down', 'down'], 2),
     ('18-movies-back', ['back'], 3),
     ('19-shows-tab', ['back', 'right'], 4),
-    ('20-show-page', ['down', 'ok'], 5),
+    ('20-show-page', ['down', 'down', 'ok'], 5),     # Past the filters to the first show.
     ('21-show-episodes', ['down', 'down'], 2),
     # TV Shows to Settings, past Bollywood, Audiobooks, Discover, Downloads and Search.
     ('22-settings-tab', ['back', 'back', 'right', 'right', 'right', 'right', 'right', 'right'], 3),

@@ -131,6 +131,24 @@ fun PosterCard(picture: String?, title: String, subtitle: String, onClick: () ->
     }
 }
 
+/** At the end of a row: the whole list behind it, with its filters. A poster's size, so the row keeps its line. */
+@Composable
+fun SeeAllCard(onClick: () -> Unit) {
+    Column(Modifier.width(TvLook.poster)) {
+        val me = remember { FocusRequester() }
+        Card(
+            onClick = { Opener.last = me; onClick() },
+            modifier = Modifier.focusRequester(me).fillMaxWidth().aspectRatio(2f / 3f),
+            shape = CardDefaults.shape(RoundedCornerShape(10.dp)),
+            scale = CardDefaults.scale(focusedScale = 1.08f),
+        ) {
+            Box(Modifier.fillMaxSize().background(Color(0xFF26262C)), contentAlignment = Alignment.Center) {
+                Text("See All", style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    }
+}
+
 /** A 16:9 picture with its title under it and how far the person is, for Continue Watching and episodes. */
 @Composable
 fun WideCard(picture: String?, title: String, subtitle: String, progress: Double?, onClick: () -> Unit,

@@ -121,11 +121,12 @@ fun DiscoverScreen() {
                     }
                 }
             }
-            if (Discover.genres.isNotEmpty()) {
-                shelf("Genres") {
-                    items(Discover.genres, key = { it.name }) { genre ->
-                        GenreCard(genre.name) { pages.add(Page.OfList(Listing(genre.name, genre = genre))) }
-                    }
+            // Every movie or show, to narrow with the list's filters, then each genre's.
+            shelf("Browse") {
+                item(key = "all-movies") { GenreCard("All Movies") { pages.add(Page.OfList(Listing("Movies"))) } }
+                item(key = "all-shows") { GenreCard("All Shows") { pages.add(Page.OfList(Listing("Shows", choice = ExploreChoice(type = "tv")))) } }
+                items(Discover.genres, key = { it.name }) { genre ->
+                    GenreCard(genre.name) { pages.add(Page.OfList(Listing(genre.name, genre = genre))) }
                 }
             }
         }
@@ -169,10 +170,11 @@ fun quickRequest(title: Found, choose: (Choices) -> Unit): (() -> Unit)? {
     }
 }
 
-/** What's trending, large, one after another: its picture, name, ratings and a Details button. Left and right move
- *  between them while Details has focus; they move on by themselves while the remote is elsewhere. */
+/** What's trending (or Bollywood's most popular), large, one after another: its picture, name, ratings and a Details
+ *  button, under `label`. Left and right move between them while Details has focus; they move on by themselves while
+ *  the remote is elsewhere. */
 @Composable
-private fun Featured(featured: List<Found>) {
+fun Featured(featured: List<Found>, label: String = "Trending") {
     val state = rememberCarouselState()
     Carousel(
         itemCount = featured.size,
@@ -195,7 +197,7 @@ private fun Featured(featured: List<Found>) {
             Backdrop(title.backdrop ?: about?.backdrop, Modifier.fillMaxSize())
             Column(Modifier.align(Alignment.BottomStart).padding(start = TvLook.margin, bottom = 12.dp).width(480.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Trending", style = MaterialTheme.typography.labelMedium, color = Color.LightGray)
+                Text(label, style = MaterialTheme.typography.labelMedium, color = Color.LightGray)
                 TitleMark(null, title.title)
                 Text(facts(title.year, if (title.isMovie) "Movie" else "Show", about?.genres?.take(2)?.joinToString(", ") ?: "",
                     Found.noteOf(Discover.status(title))), style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
@@ -257,7 +259,7 @@ private val genreColors = listOf(Color(0xFF3D2A5C), Color(0xFF1F4A4F), Color(0xF
 
 /** A genre's name on a tile of its own colour. */
 @Composable
-private fun GenreCard(name: String, onClick: () -> Unit) {
+fun GenreCard(name: String, onClick: () -> Unit) {
     val me = remember { FocusRequester() }
     Card(onClick = { Opener.last = me; onClick() }, modifier = Modifier.focusRequester(me).width(168.dp).height(72.dp),
         shape = CardDefaults.shape(RoundedCornerShape(12.dp)), scale = CardDefaults.scale(focusedScale = 1.08f)) {

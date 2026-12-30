@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 20     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 21     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -2606,8 +2606,15 @@ def library_movie(movie, settled=None, looking=True):
         'year': movie.get('year') or 0, 'picture': poster(movie), 'backdrop': poster(movie, 'fanart'),
         **file_facts(file),
         'runtime': movie.get('runtime') or 0, 'certification': safe(movie.get('certification') or '')[:10],
-        'genres': [safe(g) for g in movie.get('genres') or []][:6],
+        'genres': [safe(g) for g in movie.get('genres') or []][:6], 'language': original_name(movie),
         'overview': safe(movie.get('overview') or '')[:1000], **({'note': note} if note else {})}
+
+
+def original_name(title):
+    """The language a movie or show was made in, as Radarr and Sonarr name it ("Hindi"), for the TVs' language filter and
+    their Bollywood tab; '' when they don't know it."""
+    name = (title.get('originalLanguage') or {}).get('name') if isinstance(title.get('originalLanguage'), dict) else None
+    return safe(name)[:40] if isinstance(name, str) and name not in ('Unknown', 'Any', 'Original') else ''
 
 
 def library_show(show, settled=None, looking=True):
@@ -2641,8 +2648,8 @@ def library_show(show, settled=None, looking=True):
         'title': safe(show.get('title') or 'Show')[:200],
         'year': show.get('year') or 0, 'picture': poster(show), 'backdrop': poster(show, 'fanart'), 'logo': poster(show, 'clearlogo'),
         'status': safe(show.get('status') or ''),
-        'genres': [safe(g) for g in show.get('genres') or []][:6], 'overview': safe(show.get('overview') or '')[:1000],
-        'size': sum(s['size'] for s in rows),
+        'genres': [safe(g) for g in show.get('genres') or []][:6], 'language': original_name(show),
+        'overview': safe(show.get('overview') or '')[:1000], 'size': sum(s['size'] for s in rows),
         'owned': sum(s['owned'] for s in rows if s['number']), 'total': sum(s['total'] for s in rows if s['number']),
         'seasons': rows}
 

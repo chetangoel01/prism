@@ -47,6 +47,8 @@ data class Movie(
     val overview: String, val picture: String?, val backdrop: String?, val added: Double, val video: List<String>,
     val audio: List<String>, val audioLanguages: List<String>, val subtitles: List<String>, val genres: List<String>,
     val viewing: Viewing?, val ready: Boolean?, val left: Boolean?,
+    /** The language it was made in, as Radarr names it ("Hindi"); empty from a server that doesn't say. */
+    val language: String = "",
 ) {
     /** False while Jellyfin is still adding its file, in the first minutes after it downloaded. */
     val canPlay: Boolean get() = ready != false
@@ -61,7 +63,7 @@ data class Movie(
                 listOfNotNull(video?.text("resolution"), video?.text("range"), video?.text("codec")).filter { it.isNotEmpty() },
                 listOfNotNull(audio?.text("codec"), audio?.text("channels")).filter { it.isNotEmpty() },
                 audio?.texts("languages") ?: emptyList(), o.texts("subtitles"), o.texts("genres"),
-                Viewing.from(o.optJSONObject("viewing")), o.flag("ready"), o.flag("left"))
+                Viewing.from(o.optJSONObject("viewing")), o.flag("ready"), o.flag("left"), o.optString("language"))
         }
     }
 }
@@ -72,12 +74,15 @@ data class Show(
     val genres: List<String>, val seasons: Int,
     /** TMDB's number for it, as Discover knows shows; none when Sonarr doesn't know it. */
     val tmdbId: Int? = null,
+    /** The language it was made in, as Sonarr names it; empty from a server that doesn't say. */
+    val language: String = "",
 ) {
     companion object {
         fun from(o: JSONObject) = Show(o.optInt("tvdbId"), o.optInt("year"), o.optInt("owned"), o.optInt("total"),
             o.optString("title"), o.optString("status"), o.optString("overview"), o.text("picture"), o.text("backdrop"),
             o.text("logo"), o.number("added") ?: 0.0, o.texts("genres"),
-            o.optJSONArray("seasons").each { it.optInt("number") }.count { it > 0 }, o.number("tmdbId")?.toInt())
+            o.optJSONArray("seasons").each { it.optInt("number") }.count { it > 0 }, o.number("tmdbId")?.toInt(),
+            o.optString("language"))
     }
 }
 

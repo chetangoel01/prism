@@ -523,8 +523,19 @@ img.picture.loaded { opacity: 1; }
 .list-view { position: absolute; inset: 0; }
 .list-header { position: absolute; left: 0; right: 0; top: 0; z-index: 1; display: flex; align-items: center; gap: 48px; height: 168px; padding: 40px 96px 0; background: linear-gradient(#0C0C0F 70%, rgba(12, 12, 15, 0)); }
 .list-header h2 { font-size: 52px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chips.list-chips { padding: 0; }
 .scroller.grid-page.list-grid { padding-top: 136px; }
+
+/* The filters over a list: chips in a row, each saying what it is set to, then Clear and how many there are. */
+.scroller.grid-page.filtered { padding-top: 144px; }
+.filter-bar .row-inner.filter-inner { align-items: center; gap: 16px; padding: 12px 96px 8px; }
+.chip.filter { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.chip.filter .drop { font-size: 20px; opacity: 0.7; }
+.filter-count { margin-left: 12px; font-size: 26px; color: #8E8E96; white-space: nowrap; }
+.filter-bar + .grid, .filter-bar + .nothing + .grid { padding-top: 24px; }
+/* At the end of a row: See All, a poster's size. */
+.see-all .art { display: flex; align-items: center; justify-content: center; }
+.see-all-words { font-size: 32px; font-weight: 600; color: #D8D8DE; }
+.card.see-all.focused .see-all-words { color: #FFFFFF; }
 
 /* Downloads */
 

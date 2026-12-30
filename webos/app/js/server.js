@@ -335,6 +335,8 @@ function movieOf(o) {
         audio: [audio.codec, audio.channels].filter(Boolean), audioLanguages: audio.languages || [],
         subtitles: o.subtitles || [], genres: o.genres || [], viewing: viewing(o.viewing),
         canPlay: o.ready !== false, left: o.left === true,
+        // The language it was made in, as Radarr names it ("Hindi"); empty from a server that doesn't say.
+        language: String(o.language || ''),
     };
 }
 
@@ -345,6 +347,7 @@ function showOf(o) {
         overview: String(o.overview || ''), picture: o.picture || null, backdrop: o.backdrop || null, logo: o.logo || null,
         added: Number(o.added) || 0, genres: o.genres || [], tmdbId: Number(o.tmdbId) || null,
         seasons: (o.seasons || []).filter(function (s) { return Number(s.number) > 0; }).length,
+        language: String(o.language || ''),
     };
 }
 
@@ -399,6 +402,8 @@ var Store = {
         Store.logos = {};
         Store.watching = [];
         Discover.clear();
+        Bollywood.clear();
+        LibraryChoices.reset();
         Downloads.clear();
         Books.clear();
     },

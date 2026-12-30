@@ -1488,7 +1488,9 @@ def answer(state, action, fields):
         return rows
     elif action == 'explore':     # One captured page stands in for every choice; later pages are copies with new numbers.
         time.sleep(0.5)
-        found = captured('explore-' + fields['type']) if (HERE / f"explore-{fields['type']}.json").exists() else \
+        name = f"explore-{fields['type']}" + (f"-{fields['language']}" if fields.get('language') else '')
+        name = name if (HERE / f'{name}.json').exists() else f"explore-{fields['type']}"     # Bollywood's has its own.
+        found = captured(name) if (HERE / f'{name}.json').exists() else \
             {**captured('discover-' + fields['type']), 'page': 1, 'pages': 3, 'services': SERVICES}
         if fields['sort'] == 'top':
             found['results'] = found['results'][::-1]

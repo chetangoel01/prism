@@ -273,6 +273,19 @@ var Discover = {
         });
     },
 
+    /** TMDB's genres on their own, for a list's Genre filter or Bollywood's, where Discover wasn't read yet. */
+    loadGenres: function () {
+        if (Discover.genres.length || Discover.readingGenres) return;
+        Discover.readingGenres = true;
+        var pairing = Connection.pairing;
+        FrontDoor.call('genres', {}, 30).then(function (read) {
+            if (read && pairing === Connection.pairing && !Discover.genres.length) {
+                Discover.genres = genresFrom(read);
+                App.changed();
+            }
+        }, function () {}).then(function () { Discover.readingGenres = false; });
+    },
+
     loadRequests: function () {
         var pairing = Connection.pairing;
         Discover.readingRequests = true;
@@ -351,7 +364,7 @@ function discoverView() {
         return waitingView(Discover.failure);
     }
     var scroller = h('div.scroller.discover', { attrs: { 'data-scroll': 'y', 'data-key': 'discover-scroll', 'data-under': '160' } });
-    if (rows.featured.length) scroller.appendChild(featuredView(rows.featured));
+    if (rows.featured.length) scroller.appendChild(featuredView(rows.featured, Discover, 'Trending'));
     else scroller.classList.add('no-hero');
     var asked = Discover.asked.filter(function (item) { return item.found; });
     if (asked.length) {
@@ -387,13 +400,19 @@ function discoverView() {
             });
         })));
     }
-    if (Discover.genres.length) {
-        scroller.appendChild(shelf('Genres', 'row-genres', Discover.genres.map(function (genre) {
-            return focusable(h('div.card.genre-card', { style: { background: genreColor(genre.name) } }, h('span', { text: genre.name })),
-                'genre-' + genre.name, function () { App.open({ kind: 'list', name: genre.name, genre: genre }); });
-        })));
-    }
+    // Every movie or show, to narrow with the list's filters, then each genre's.
+    scroller.appendChild(shelf('Browse', 'row-genres', [
+        genreCard('genre-all-movies', 'All Movies', function () { App.open({ kind: 'list', name: 'Movies' }); }),
+        genreCard('genre-all-shows', 'All Shows', function () { App.open({ kind: 'list', name: 'Shows', start: { type: 'tv' } }); }),
+    ].concat(Discover.genres.map(function (genre) {
+        return genreCard('genre-' + genre.name, genre.name, function () { App.open({ kind: 'list', name: genre.name, genre: genre }); });
+    }))));
     return scroller;
+}
+
+/** A genre's name on a tile of its own colour. */
+function genreCard(key, name, act) {
+    return focusable(h('div.card.genre-card', { style: { background: genreColor(name) } }, h('span', { text: name })), key, act);
 }
 
 /** A row of Discover titles under its name, left out when Seerr gave none. */
@@ -445,17 +464,18 @@ function listCard(key, pictures, name, subtitle, act) {
 }
 
 /**
- * What's trending, large, one after another: its picture, name, ratings and Details. Left and right on Details move
- * between them; they move on by themselves every 8 seconds while the highlight is elsewhere, as Google TV's do.
+ * What's trending (or Bollywood's most popular), large, one after another, under `label`: its picture, name, ratings and
+ * Details. Left and right on Details move between them; they move on by themselves every 8 seconds while the highlight is
+ * elsewhere, as Google TV's do. `state` keeps which shows (Discover, or Bollywood).
  */
-function featuredView(featured) {
-    var index = Math.min(Discover.featured, featured.length - 1);
+function featuredView(featured, state, label) {
+    var index = Math.min(state.featured, featured.length - 1);
     var title = featured[index];
     var about = Discover.abouts[title.key];
     Discover.loadAbout(title);
     function move(by) {
-        Discover.featured = (index + by + featured.length) % featured.length;
-        Discover.featuredAt = Date.now();
+        state.featured = (index + by + featured.length) % featured.length;
+        state.featuredAt = Date.now();
         App.changed();
     }
     var details = button('featured-details', 'Details', function () { App.open({ kind: 'title', title: title }); });
@@ -469,7 +489,7 @@ function featuredView(featured) {
     return h('div.hero.featured', { attrs: { 'data-top': '' } },
         backdrop(title.backdrop || (about && about.backdrop)),
         h('div.hero-words', {},
-            h('div.eyebrow', { text: 'Trending' }),
+            h('div.eyebrow', { text: label }),
             h('div.title-name', { text: title.title }),
             h('div.facts', { text: facts(title.year, title.isMovie ? 'Movie' : 'Show',
                                          about ? about.genres.slice(0, 2).join(', ') : '', statusWords(Discover.status(title))) }),
@@ -479,15 +499,17 @@ function featuredView(featured) {
         dots);
 }
 
-/** Trending moves on by itself while the highlight is elsewhere. */
+/** Trending, and Bollywood's most popular, move on by themselves while the highlight is elsewhere. */
 setInterval(function () {
-    var rows = Discover.rows;
-    if (!rows || rows.featured.length < 2 || App.view !== 'tabs' || App.pages.length || Player.onScreen()) return;
-    if (Tabs.names[Tabs.selected][0] !== 'discover' || document.hidden) return;
+    if (App.view !== 'tabs' || App.pages.length || Player.onScreen() || document.hidden) return;
+    var tab = Tabs.names[Tabs.selected][0];
+    var state = tab === 'discover' ? Discover : tab === 'bollywood' ? Bollywood : null;
+    var featured = tab === 'discover' ? Discover.rows && Discover.rows.featured : tab === 'bollywood' ? Bollywood.featuredList() : null;
+    if (!featured || featured.length < 2) return;
     if (Nav.current && Nav.current.getAttribute('data-key') === 'featured-details') return;
-    if (Date.now() - Discover.featuredAt < 8000) return;
-    Discover.featured = (Discover.featured + 1) % rows.featured.length;
-    Discover.featuredAt = Date.now();
+    if (Date.now() - state.featuredAt < 8000) return;
+    state.featured = (state.featured + 1) % featured.length;
+    state.featuredAt = Date.now();
     App.changed();
 }, 1000);
 
@@ -732,58 +754,83 @@ function personPage(page) {
 // A top list, or Explore's titles
 
 /**
- * A top list, in its order, or Explore's most popular movies or shows by genre or streaming service, a page at a time
- * as the highlight nears the end. Movies or Shows are a choice at the top, where both can be listed.
+ * A top list, in its order, or Explore's movies or shows (by genre, by streaming service, Bollywood's or all of them), a
+ * page at a time as the highlight nears the end, under filters. Explore's are the phone's: Movies or Shows where both can
+ * be listed, the order, genre, decade, lowest score, streaming service and language; what the page was opened for stays
+ * (Bollywood's language, a service's service). A top list's are its decade, and hiding what the library has.
  */
 function listPage(page) {
-    var both = !page.chart && (page.service || (page.genre && page.genre.movie !== null && page.genre.tv !== null));
-    if (!page.type) page.type = page.genre && page.genre.movie === null ? 'tv' : 'movie';
+    if (!page.choice) page.choice = page.start ? exploreChoice(page.start) : listBase(page);
+    if (!page.chart && !Discover.genres.length) Discover.loadGenres();
+    if (!page.services) page.services = (Discover.rows && Discover.rows.services) || [];
     if (!page.titles) {
         page.titles = [];
         page.read = 0;
         page.pages = 1;
         listMore(page);
     }
-    var chips = both ? h('div.chips.list-chips', { attrs: { 'data-row': '', 'data-key': 'list-type' } },
-        [['movie', 'Movies'], ['tv', 'Shows']].map(function (choice) {
-            return focusable(h('div.chip' + (page.type === choice[0] ? '.chosen' : ''), { text: choice[1] }), 'type-' + choice[0], function () {
-                if (page.type === choice[0]) return;
-                page.type = choice[0];
-                page.titles = null;     // Read again from its first page; a read still on its way is for the other list.
-                page.reading = false;
-                page.failure = null;
-                App.changed();
-            });
-        })) : null;
+    var choice = page.choice;
     var titles = page.titles || [];
-    var cards = titles.map(function (title, index) {
+    var shown = !page.chart ? titles : titles.filter(function (title) {
+        var year = Number(title.year) || 0;
+        return (!page.hideOwned || [4, 5].indexOf(Discover.status(title)) < 0)
+            && (!page.chartDecade || (year >= page.chartDecade && year <= page.chartDecade + 9));
+    });
+    // Where Clear goes back to: what the page is for, in the order and for the kind chosen since.
+    var cleared = listBase(page);
+    cleared.type = choice.type;
+    cleared.sort = choice.sort;
+    if (genreId(cleared) === null) cleared.genre = null;
+    var narrowed = page.chart ? !!(page.hideOwned || page.chartDecade) : !sameChoice(choice, cleared);
+    var clear = !narrowed ? null : page.chart ? function () { page.hideOwned = false; page.chartDecade = null; }
+        : function () { listChoose(page, cleared); };
+    var cards = shown.map(function (title, index) {
         var card = foundCard('list', title, title.rank !== null ? facts('#' + title.rank, title.year) : null);
         // Near the end, the next page is read; after one that didn't come, not again for a few seconds.
         card._focus = function () {
-            if (index >= titles.length - 12 && !(page.failedAt && Date.now() - page.failedAt < 10000)) listMore(page);
+            if (index >= shown.length - 12 && !(page.failedAt && Date.now() - page.failedAt < 10000)) listMore(page);
         };
         return card;
     });
+    // The heading follows the genre chosen.
+    var heading = page.chart || page.service ? page.name
+        : page.bollywood ? 'Bollywood' + (choice.genre ? ' · ' + choice.genre.name : '')
+        : choice.genre ? choice.genre.name : choice.type === 'movie' ? 'All Movies' : 'All Shows';
+    var nothing = page.failure || (page.read === 0 ? 'Loading…' : narrowed ? 'Nothing matches these filters.' : 'Nothing here yet.');
     return h('div.list-view', {},
-        h('div.list-header', {}, h('h2', { text: page.name }), chips),
-        titles.length
-            ? h('div.scroller.grid-page.list-grid', { attrs: { 'data-scroll': 'y', 'data-key': 'list-scroll-' + page.name + page.type } },
-                h('div.grid', {}, cards), page.failure ? h('p.warning.page-warning', { text: page.failure }) : null)
-            : waitingView(page.failure || (page.read > 0 ? 'Nothing here yet.' : null)));
+        h('div.list-header', {}, h('h2', { text: heading })),
+        h('div.scroller.grid-page.list-grid', { attrs: { 'data-scroll': 'y', 'data-key': 'list-scroll-' + page.name + '-' + (page.version || 0) } },
+            filterBar('list-filters', page.chart ? chartFilters(page) : exploreFilters(page, page.services), clear,
+                      page.chart && narrowed && page.read > 0 ? shown.length + ' of ' + titles.length : null),
+            shown.length ? h('div.grid', {}, cards) : h('p.quiet.nothing', { text: nothing }),
+            shown.length && page.failure ? h('p.warning.page-warning', { text: page.failure }) : null));
+}
+
+/** What a list page is for, which its Clear goes back to: a genre's titles, for movies where the genre has them; a
+ *  service's; Bollywood's; or every movie. */
+function listBase(page) {
+    return exploreChoice({ type: page.genre && page.genre.movie === null ? 'tv' : 'movie', genre: page.genre || null,
+                           service: page.service || null, language: page.bollywood ? BOLLYWOOD : null });
+}
+
+/** Another choice: the list starts again from its first page, at its top; a read still on its way is for the old one. */
+function listChoose(page, choice) {
+    page.choice = choice;
+    page.titles = null;
+    page.reading = false;
+    page.failure = null;
+    page.version = (page.version || 0) + 1;
 }
 
 function listMore(page) {
     if (page.reading || page.read >= page.pages) return;
     page.reading = true;
-    var type = page.type;
     var list = page.titles;
     var number = page.read + 1;
     var call = page.chart ? FrontDoor.call('chart', { list: page.chart }, 60)
-        : FrontDoor.call('explore', { type: type, sort: 'popular', page: number,
-                                      genre: page.genre ? (type === 'movie' ? page.genre.movie : page.genre.tv) : null,
-                                      decade: null, rating: null, service: page.service ? page.service.id : null, language: null }, 60);
+        : FrontDoor.call('explore', exploreFields(page.choice, number), 60);
     call.then(function (reply) {
-        if (page.titles !== list) return;     // Movies and Shows switched since.
+        if (page.titles !== list) return;     // Another choice since.
         page.reading = false;
         var seen = {};
         page.titles.forEach(function (t) { seen[t.key] = true; });
@@ -792,6 +839,11 @@ function listMore(page) {
         page.read = number;
         page.failure = null;
         page.failedAt = 0;
+        if (!page.services.length && reply && reply.services) {
+            page.services = reply.services.filter(function (o) { return o && Number(o.id) > 0; }).map(function (o) {
+                return { id: Number(o.id), name: String(o.name || ''), picture: o.picture || null };
+            });
+        }
         App.changed();
     }, function (error) {
         if (page.titles !== list) return;

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
@@ -55,26 +56,41 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 
-/** Movies or TV Shows, every poster in the library, newest first. */
+/**
+ * Movies or TV Shows, every poster in the library, newest first, under filters: the order (Recently Added, Title, Release
+ * Year), a genre, a decade, the language it was made in and, for movies, watched or not, from what the library has.
+ */
 @Composable
 fun LibraryGrid(shows: Boolean) {
     val library = Store.library ?: return Waiting(Store.failure)
-    if (shows) TitleGrid(library.shows.sortedByDescending { it.added })
-    else TitleGrid(library.movies.sortedByDescending { it.added })
-}
-
-@Composable
-private fun TitleGrid(titles: List<Any>, modifier: Modifier = Modifier, top: Dp = TvLook.underTabs + 12.dp, tabs: Boolean = true) {
+    val choice = if (shows) LibraryChoice.shows else LibraryChoice.movies
+    val all: List<Any> = if (shows) library.shows else library.movies
+    val titles = choice.apply(all)
+    val kind = if (shows) "show" else "movie"
+    val count = if (all.isEmpty()) null else if (choice.isNarrowed) "${titles.size} of ${all.size} ${kind}s"
+        else "${all.size} $kind" + if (all.size == 1) "" else "s"
     val grid = rememberLazyGridState()
-    if (tabs) FollowTabScroll(grid)
+    FollowTabScroll(grid)
     LazyVerticalGrid(
         columns = GridCells.Adaptive(TvLook.poster),
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         state = grid,
-        contentPadding = PaddingValues(start = TvLook.margin, end = TvLook.margin, top = top, bottom = 24.dp),
+        contentPadding = PaddingValues(start = TvLook.margin, end = TvLook.margin, top = TvLook.underTabs + 4.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(TvLook.gap),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
+        if (all.isNotEmpty()) {
+            // Its chips lined up with the posters.
+            item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+                FilterBar(choice.filters(all, movies = !shows), if (choice.isNarrowed) choice::clear else null, count, inset = 0.dp)
+            }
+        }
+        if (titles.isEmpty() && all.isNotEmpty()) {
+            item(key = "nothing", span = { GridItemSpan(maxLineSpan) }) {
+                Text("Nothing in ${Connection.serverName} matches these filters.", color = Color.Gray,
+                    modifier = Modifier.padding(top = 40.dp))
+            }
+        }
         items(titles, key = { if (it is Movie) "m${it.tmdbId}" else "s${(it as Show).tvdbId}" }) { item ->
             when (item) {
                 is Movie -> PosterCard(item.picture, item.title, subtitle(item), onClick = { pages.add(Page.OfMovie(item)) })
@@ -84,13 +100,14 @@ private fun TitleGrid(titles: List<Any>, modifier: Modifier = Modifier, top: Dp 
     }
 }
 
-private fun subtitle(movie: Movie) = when {
+/** Under a library movie's poster: whether it can play yet, Watched, or its year. */
+fun subtitle(movie: Movie) = when {
     !movie.canPlay -> "Not ready yet"
     movie.viewing?.played == true -> "Watched"
     else -> movie.year.takeIf { it > 0 }?.toString() ?: ""
 }
 
-private fun subtitle(show: Show) = when {
+fun subtitle(show: Show) = when {
     show.owned == 0 -> "No episodes yet"
     else -> "${show.seasons} season" + if (show.seasons == 1) "" else "s"
 }

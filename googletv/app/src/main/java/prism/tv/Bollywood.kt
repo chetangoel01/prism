@@ -63,7 +63,8 @@ fun BollywoodScreen() {
         LazyColumn(Modifier.fillMaxSize(), state = list,
             contentPadding = PaddingValues(top = if (featured.isEmpty()) TvLook.underTabs else 0.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (featured.isNotEmpty()) item(key = "featured") { Box(atTop) { Featured(featured, "Popular in Bollywood") } }
+            // Always the first item, so the big pictures arriving after In Your Library show above it, not off the top.
+            item(key = "featured") { if (featured.isNotEmpty()) Box(atTop) { Featured(featured, "Popular in Bollywood") } }
             if (nothing) {
                 item(key = "nothing") {
                     Text("${Connection.serverName} found no Hindi films.", color = Color.Gray,

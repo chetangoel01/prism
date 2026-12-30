@@ -73,6 +73,7 @@ import signal
 import socket
 import socketserver
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -82,7 +83,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = 10     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 11     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
 TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
                                                            '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
@@ -1466,23 +1467,90 @@ UNTOLD = object()     # What lan_strings leaves out.
 
 def lan_playlist(text, host, folder_url=None):
     """An HLS playlist for a TV: its addresses changed by lan_url, and Jellyfin's sign-in taken out of those it names
-    relative to itself, as this door adds it to each it passes on."""
-    def changed(address):
+    relative to itself, as this door adds it to each it passes on.
+    Jellyfin's list of streams offers an HDR title as it is and as SDR copies it makes (HEVC and H.264) at the same
+    bitrate, all under one play session, and keeps one encoding a session, under one set of piece names: a player that
+    reads two of them, as Media3's starts on one and moves to another once it has measured the network, gets one's
+    pieces for the other's, and at another place in the title (they are cut differently). So each version after the
+    first plays under a session of its own, which Jellyfin ends a minute after it is last read."""
+    def changed(address, version=1):
         if address.startswith('http://'):
             return lan_url(address, host)
         if '?' in address:
             path, _, query = address.partition('?')
-            kept = [(k, v) for k, v in urllib.parse.parse_qsl(query, keep_blank_values=True) if k.lower() not in TOKENS]
+            kept = [(k, f'{v}-{version}' if version > 1 and v and k.lower() == 'playsessionid' else v)
+                    for k, v in urllib.parse.parse_qsl(query, keep_blank_values=True) if k.lower() not in TOKENS]
             return path + (f'?{urllib.parse.urlencode(kept)}' if kept else '')
         return address
-    lines = []
+    lines, versions, listed = [], 0, False
     for line in text.splitlines():
         if line.startswith('#'):
             line = re.sub(r'URI="([^"]+)"', lambda found: f'URI="{changed(found.group(1))}"', line)
+            listed = listed or line.startswith('#EXT-X-STREAM-INF:')
         elif line.strip():
-            line = changed(line.strip())
+            versions += listed
+            line = changed(line.strip(), versions if listed else 1)
+            listed = False
         lines.append(line)
     return '\n'.join(lines) + '\n'
+
+
+# Where a piece of Jellyfin's HLS is, and the most of one read before it is passed on: its moof, which holds its
+# times, comes in its first few KB.
+HLS_PIECE = re.compile(r'/hls1/[^/]+/\d{1,6}\.mp4\Z')
+PIECE_HEAD = 1 << 20
+
+
+def piece_head(answer):
+    """A piece's opening boxes, read from Jellyfin's answer through its first moof, or up to its first mdat."""
+    head = b''
+    while len(head) < PIECE_HEAD:
+        at = 0
+        while at + 8 <= len(head):
+            size, kind = struct.unpack_from('>I4s', head, at)
+            if size == 1:
+                if at + 16 > len(head):
+                    break
+                size = struct.unpack_from('>Q', head, at + 8)[0]
+            if size < 8 or kind == b'mdat' or kind == b'moof' and at + size <= len(head):
+                return head
+            if at + size > len(head):
+                break
+            at += size
+        chunk = answer.read(min(1 << 16, PIECE_HEAD - len(head)))
+        if not chunk:
+            break
+        head += chunk
+    return head
+
+
+def at_zero(head):
+    """A piece's opening boxes with any time in them below 0 made 0, the same length. Jellyfin keeps the original's
+    times (-copyts), and a sound it converts opens with the encoder's delay: from the start of a title, 256 samples
+    before 0 for AC-3 and E-AC-3, 1,024 for AAC. The first piece holds that time as an unsigned number, its top bit
+    set, and Google TV's player refuses the stream for it ("io unspecified"). Its sound starts 5 to 21 ms late instead.
+    The times are a tfdt's (a track's start in a moof) and a sidx's (the piece's start), in their 64-bit version."""
+    data = bytearray(head)
+
+    def walk(start, end, parent):
+        at = start
+        while at + 8 <= end:
+            size, kind = struct.unpack_from('>I4s', data, at)
+            header = 8
+            if size == 1 and at + 16 <= end:
+                size, header = struct.unpack_from('>Q', data, at + 8)[0], 16
+            if size < header or at + size > end:
+                return
+            field = {(b'traf', b'tfdt'): 4, (None, b'sidx'): 12}.get((parent, kind))     # Past version and flags.
+            if kind in (b'moof', b'traf'):
+                walk(at + header, at + size, kind)
+            elif field and data[at + header] == 1 and at + header + field + 8 <= at + size:
+                place = at + header + field
+                if data[place] & 0x80:
+                    data[place:place + 8] = bytes(8)
+            at += size
+    walk(0, len(data), None)
+    return bytes(data)
 
 
 def lan_host(handler):
@@ -1745,6 +1813,10 @@ class LanStream(Door):
             if head:
                 return
             try:
+                # A piece from its start: any time in it below 0 made 0 (at_zero).
+                if HLS_PIECE.search(wanted) and (answer.status == 200 or answer.status == 206
+                        and (answer.headers.get('Content-Range') or '').startswith('bytes 0-')):
+                    self.wfile.write(at_zero(piece_head(answer)))
                 shutil.copyfileobj(answer, self.wfile, 1 << 20)
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 self.close_connection = True

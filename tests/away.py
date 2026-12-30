@@ -17,12 +17,15 @@ What is checked:
   started until its player asks.
 - Jellyfin streams as before with no cap, a cap above the file's bitrate, subtitles to burn in, a picture the encoder
   doesn't take (interlaced, VC-1, Dolby Vision without HDR10 under it) or no front door. A lower cap makes a smaller
-  picture, below 5 Mbps the sound is AAC stereo, an SDR title gets 8-bit HEVC and no twin.
+  picture, below 5 Mbps the sound is AAC stereo, an SDR title gets 8-bit HEVC and no twin. Converted sound starts at
+  0 or just after from the start of a title, not the encoder's delay before it, which Google TV's player refuses:
+  with ffmpeg on this machine, a first piece made with the plan's sound options is read for it.
 - The front door hands out only whole pieces, waits for one on its way, starts the encoder again where a player seeks
   past it, stops it once it is far ahead of the player and starts it again as the player comes near, deletes pieces far
-  behind, stops a stream nobody asks for, and removes a stream the app said ended. A phone's player picking one twin
-  stops the other. Unknown streams and pieces past the end are refused. While one plays, torrents' uploads are held
-  back to 2 Mbps, and let go after, keeping a limit changed meanwhile.
+  behind, stops a stream nobody asks for, and removes a stream the app said ended, with Jellyfin's encodings of the
+  versions after the first that a TV's front door gave sessions of their own (<session>-2 and on). A phone's player
+  picking one twin stops the other. Unknown streams and pieces past the end are refused. While one plays, torrents'
+  uploads are held back to 2 Mbps, and let go after, keeping a limit changed meanwhile.
 - Automatic (-1) starts by where Tailscale says the device is (tests/fixture/fake-tailscale.py): straight from this
   machine's own network is home and plays the original; from elsewhere, or relayed, is away and starts at 12 Mbps,
   or 70% of what that network last carried (`link`), or the original where it carried that with a fifth to spare.
@@ -37,6 +40,8 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -50,6 +55,7 @@ TAILSCALE = ROOT / 'tests/fixture/fake-tailscale.py'
 RESULTS = []
 ID = 'a' * 32
 SECONDS = 100     # The made-up title's length: 34 pieces, the last of 1 s.
+AT_ZERO = ['-bsf:a', 'noise=drop=lt(pts\\,0)']     # Converted sound's frame before 0 is dropped.
 
 
 def check(name, ok, detail=''):
@@ -87,7 +93,7 @@ MASTER = ('#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",D
 
 
 def run(h, fd, port):
-    calls = []
+    calls, deleted = [], []
     title = {'picture': dict(PICTURE), 'bitrate': 24_000_000}
 
     def item():
@@ -98,6 +104,8 @@ def run(h, fd, port):
 
     def jellyfin(path, body=None, token=None, device=None, method=None, raw=False, timeout=20):
         calls.append(path.split('?')[0])
+        if method == 'DELETE':
+            deleted.append(path)
         if path == '/Users':
             return [{'Id': 'c' * 32, 'Policy': {'IsAdministrator': True}}]
         if path.startswith('/Items?'):
@@ -225,6 +233,9 @@ def run(h, fd, port):
     h.played('movie', ID, 'd' * 32, ID, 30.0, 0, False, True, 'Test')
     time.sleep(1.5)
     check('a stream the app said ended is removed', not place.exists())
+    versions = [f'/Videos/ActiveEncodings?deviceId=test-id&playSessionId={"d" * 32}-{n}' for n in (2, 3, 4)]
+    check('and Jellyfin is told to end the encodings of the other versions a TV\'s front door named',
+          deleted == versions, str(deleted))
     status, _ = get(base + 'main.m3u8')
     check('and refused after', status == 404)
 
@@ -335,7 +346,7 @@ def run(h, fd, port):
         return h.away_plan(own, -1, cap)
     made = plan(4_000_000)
     check('a lower cap makes a smaller picture', (made['wide'], made['high']) == (1920, 1080), str((made['wide'], made['high'])))
-    check('below 5 Mbps the sound is AAC stereo', made['soundOptions'] == ['-codec:a:0', 'aac', '-ac', '2', '-b:a', '160k']
+    check('below 5 Mbps the sound is AAC stereo', made['soundOptions'] == ['-codec:a:0', 'aac', '-ac', '2', '-b:a', '160k', *AT_ZERO]
           and made['total'] == made['video'] + 160_000)
     made = plan(12_000_000, Width=3840, Height=1600)
     check('a wide picture keeps its shape', (made['wide'], made['high']) == (3840, 1600))
@@ -343,7 +354,7 @@ def run(h, fd, port):
     check('an SDR picture is 8-bit HEVC with no twin', not made['deep'] and made['kind'] == 'SDR' and made['codecs'].startswith('hvc1.1.6'))
     own = item()['MediaSources'][0]
     made = h.away_plan(own, 2, 12_000_000)
-    check('a sound Apple\'s player can\'t play becomes E-AC-3 5.1', made['soundOptions'] == ['-codec:a:0', 'eac3', '-ac', '6', '-b:a', '640k']
+    check('a sound Apple\'s player can\'t play becomes E-AC-3 5.1', made['soundOptions'] == ['-codec:a:0', 'eac3', '-ac', '6', '-b:a', '640k', *AT_ZERO]
           and made['sound'] == 2)
     # Jellyfin lists a subtitle file beside the movie first, and numbers the file's own tracks from 1.
     own = item()['MediaSources'][0]
@@ -419,6 +430,47 @@ def run(h, fd, port):
     check('the app\'s -1 is a cap it may ask for', reply.get('cap') == 5_600_000, str(reply.get('cap')))
 
 
+def first_times(piece):
+    """Each track's start in a piece's moof (its tfdt), as a signed number."""
+    times, at = [], 0
+    while at + 8 <= len(piece):
+        size, kind = struct.unpack_from('>I4s', piece, at)
+        if kind in (b'moof', b'traf'):
+            times += first_times(piece[at + 8:at + size])
+        elif kind == b'tfdt':
+            times.append(struct.unpack_from('>q' if piece[at + 8] == 1 else '>i', piece, at + 12)[0])
+        at += max(size, 8)
+    return times
+
+
+def sound_from_zero(h):
+    """The first piece of a title encoded as start_away does, with the plan's converted sound: the picture starts at 0
+    and the sound at 0 or less than one frame (1,536 samples) after it, never before. With ffmpeg from this machine
+    (libx264 in place of the Mac's hardware encoder), else skipped."""
+    ffmpeg = shutil.which('ffmpeg', path='/opt/homebrew/bin:' + os.environ.get('PATH', ''))
+    encoders = subprocess.run([ffmpeg, '-hide_banner', '-encoders'], capture_output=True, text=True).stdout if ffmpeg else ''
+    if not all(re.search(rf'\s{name}\s', encoders) for name in ('libx264', 'aac', 'eac3')):
+        print('SKIP converted sound from 0: no ffmpeg with libx264, AAC and E-AC-3 here', flush=True)
+        return
+    own = {'Id': ID, 'Bitrate': 24_000_000, 'Container': 'mkv', 'MediaStreams': [dict(PICTURE), *SOUNDS]}
+    for cap, sound, name in ((4_000_000, -1, 'AAC'), (12_000_000, 2, 'E-AC-3')):
+        options = h.away_plan(own, sound, cap)['soundOptions']
+        with tempfile.TemporaryDirectory() as folder:
+            done = subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'lavfi', '-i',
+                                   'testsrc2=size=320x180:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+                                   '-t', '3', '-map', '0:0', '-map', '1:0', '-codec:v:0', 'libx264', '-g', '24', *options,
+                                   '-copyts', '-avoid_negative_ts', 'disabled', '-f', 'hls', '-hls_time', '1',
+                                   '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4',
+                                   '-hls_segment_filename', f'{folder}/%d.mp4', '-hls_playlist_type', 'vod',
+                                   '-hls_segment_options', 'movflags=+frag_discont+skip_sidx', f'{folder}/encoder.m3u8'],
+                                  capture_output=True, text=True, timeout=120)
+            piece = Path(folder, '0.mp4').read_bytes() if Path(folder, '0.mp4').exists() else b''
+        times = first_times(piece)
+        check(f'converted {name} sound starts with the picture in the first piece, not before it',
+              done.returncode == 0 and len(times) == 2 and times[0] == 0 and 0 <= times[1] < 1536,
+              (done.stderr[-300:], times))
+
+
 def reply_words(reply):
     return reply.get('stream')
 
@@ -439,6 +491,7 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         fd.open_away(port, port)
         run(h, fd, port)
+        sound_from_zero(h)
         fd.stop_away()
         server.shutdown()
     finally:

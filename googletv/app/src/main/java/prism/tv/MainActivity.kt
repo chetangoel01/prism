@@ -115,7 +115,7 @@ fun PrismScreens() {
             if (Player.isBook) NowPlayingScreen() else PlayerScreen()
         }
         Player.failure?.let { failure ->
-            if (!Player.isOpen) Notice(failure) { Player.failure = null }
+            if (!Player.isOpen) Notice(failure, Player.failureDetail) { Player.failure = null; Player.failureDetail = null }
         }
     }
 }
@@ -350,15 +350,16 @@ private suspend fun openPreview() {
     }
 }
 
-/** A message over everything, gone with OK or Back. */
+/** A message over everything, gone with OK or Back; `detail` under it, smaller. */
 @Composable
-fun Notice(message: String, dismiss: () -> Unit) {
+fun Notice(message: String, detail: String? = null, dismiss: () -> Unit) {
     val focus = remember { FocusRequester() }
     BackHandler { dismiss() }
     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
         Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(message, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = 20.dp))
+                Text(message, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = if (detail == null) 20.dp else 8.dp))
+                detail?.let { Text(it, color = Color.Gray, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 20.dp)) }
                 androidx.tv.material3.Button(onClick = dismiss, modifier = Modifier.focusRequester(focus)) { Text("OK") }
             }
         }

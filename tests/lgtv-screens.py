@@ -130,9 +130,10 @@ WALK = [
     ('44-bollywood-rows', ['down', 'down'], 2),
     ('45-bollywood-title', ['ok'], 5),
     ('46-bollywood-back', ['back'], 2),
-    # Movies' filters, the first thing Down reaches: a genre from its choices at the side, the movies narrowed to it,
-    # then Clear, which leaves the highlight on the filters.
-    ('47-movies-filters', ['back', 'left', 'left', 'down'], 4),
+    # Movies' filters: Down goes back to the poster Movies kept (All Quiet, from 18), Up twice to the filters and Left
+    # along them to Sort By; then a genre from its choices at the side, the movies narrowed to it, and Clear, which
+    # leaves the highlight on the filters.
+    ('47-movies-filters', ['back', 'left', 'left', 'down', 'up', 'up'] + ['left'] * 5, 4),
     ('48-genre-choices', ['right', 'ok'], 2),
     ('49-genre-chosen', ['down', 'down', 'down', 'ok'], 3),
     ('50-filtered-grid', ['down'], 2),

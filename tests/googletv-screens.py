@@ -6,7 +6,7 @@
     tests/googletv-screens.py remote    only the walk-throughs with the remote's buttons
     tests/googletv-screens.py player-remote     only the player's walk-through
     tests/googletv-screens.py background    only a book going on under Google TV's Home
-    tests/googletv-screens.py typing    only Search with the TV's keyboard: Enter puts it away
+    tests/googletv-screens.py typing    only Search with the TV's keyboard: Enter puts it away; Up and Back reach the tabs
 
 Run it on a Mac with the Android SDK, after googletv/build.sh. The emulator is "Prism_Google_TV", Google's own Google TV
 system image at 1080p, made the first time, and runs without a window. As tests/tv-screens.py: the stand-in front door
@@ -287,6 +287,21 @@ def background(app):
     picture(OUT / 'background-home.png')
 
 
+KEY_UP = 103     # Linux's key codes, as a remote sends them.
+
+
+def remote(key):
+    """Presses a key on a remote-like device, made for it and gone after: unlike adb's, its arrows reach a text field as
+    a remote's do. It has all the D-pad's keys (Up, Down, Left, Right, OK) and Back, or Android doesn't take it for one."""
+    commands = [{'id': 1, 'command': 'register', 'name': 'Test Remote', 'vid': 6353, 'pid': 43981, 'bus': 'usb',
+                 'configuration': [{'type': 100, 'data': [1]}, {'type': 101, 'data': [103, 108, 105, 106, 353, 158]}]},
+                {'id': 1, 'command': 'delay', 'duration': 2000}, {'id': 1, 'command': 'inject', 'events': [1, key, 1, 0, 0, 0]},
+                {'id': 1, 'command': 'delay', 'duration': 80}, {'id': 1, 'command': 'inject', 'events': [1, key, 0, 0, 0, 0]},
+                {'id': 1, 'command': 'delay', 'duration': 600}]
+    subprocess.run([str(ADB), '-s', SERIAL, 'shell', 'uinput', '-'], input='\n'.join(map(json.dumps, commands)), text=True,
+                   capture_output=True, check=True, timeout=60)
+
+
 def keyboard_up():
     """Whether the TV's keyboard is on screen, as Android's input method service tells it (not its "input view shown",
     which stays true once the keyboard is put away)."""
@@ -295,18 +310,25 @@ def keyboard_up():
 
 def typing(app):
     """Search with the TV's keyboard: Down from the tabs to the field brings it up and words are typed; the remote's
-    arrows go to the keyboard's own Search key, and OK on it puts the keyboard away and goes down to what's found. Up to
-    the field brings it back, and Enter puts it away again. Pictures typing-N-<step>.png, and whether the keyboard was up
-    after each step in typing.txt: it must be down after 4-search-key and 6-enter."""
+    arrows go to the keyboard's own Search key, and OK on it puts the keyboard away and goes down to what's found. Up
+    from there stops on the field with the keyboard down, Enter goes back to what's found, and Up, Up reaches the tabs.
+    Down from the tabs brings the keyboard up again; Back puts it away, and Back again goes up to the tabs. Up from the
+    field is pressed on a remote (remote()), as the field takes adb's arrows to move its cursor. Pictures
+    typing-N-<step>.png, and whether the keyboard was up after each step in typing.txt: up only after 1, 2, 3 and 9."""
+    # The keyboard starts on its first key, q, as below counts on: it otherwise starts on the last key it was left on.
+    adb('shell', 'am', 'force-stop', adb('shell', 'settings', 'get', 'secure', 'default_input_method').split('/')[0].strip())
     launch(app, 'tab:search')
     time.sleep(6)
     to_search_key = ['KEYCODE_DPAD_DOWN'] * 3 + ['KEYCODE_DPAD_RIGHT'] * 6     # From the keyboard's first key, q.
-    steps = [('1-field', ['input', 'keyevent', 'KEYCODE_DPAD_DOWN'], 3), ('2-typed', ['input', 'text', 'the'], 4),
-             ('3-on-search-key', ['input', 'keyevent', *to_search_key], 2), ('4-search-key', ['input', 'keyevent', 'KEYCODE_DPAD_CENTER'], 3),
-             ('5-back-up', ['input', 'keyevent', 'KEYCODE_DPAD_UP'], 3), ('6-enter', ['input', 'keyevent', 'KEYCODE_ENTER'], 3)]
+    key = lambda name: ['input', 'keyevent', f'KEYCODE_{name}']
+    steps = [('1-field', key('DPAD_DOWN'), 3), ('2-typed', ['input', 'text', 'the'], 4),
+             ('3-on-search-key', ['input', 'keyevent', *to_search_key], 2), ('4-search-key', key('DPAD_CENTER'), 3),
+             ('5-up-to-field', key('DPAD_UP'), 3), ('6-enter', key('ENTER'), 3), ('7-up-to-field', key('DPAD_UP'), 3),
+             ('8-up-to-tabs', lambda: remote(KEY_UP), 3), ('9-down-to-field', key('DPAD_DOWN'), 3), ('10-back', key('BACK'), 2),
+             ('11-back-again', key('BACK'), 3)]
     lines = []
     for name, command, wait in steps:
-        adb('shell', *command)
+        command() if callable(command) else adb('shell', *command)
         time.sleep(wait)
         up = keyboard_up()
         lines.append(f'{name}: keyboard {"up" if up else "down"}')

@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,7 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -139,21 +142,34 @@ fun SearchScreen() {
         runCatching { firstFound.requestFocus(FocusDirection.Enter) }
         Unit
     }
+    // The field brings the keyboard up as it takes focus, to type straight away from the tabs. Reached Up from what's
+    // found, it's put away again before it shows: the field stays lit with the keyboard down, so Up again reaches the
+    // tabs, and OK brings it up.
+    var cameUp by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.padding(top = TvLook.underTabs + 8.dp)
+            .focusProperties { onEnter = { cameUp = requestedFocusDirection == FocusDirection.Up } }.focusGroup()) {
         BasicTextField(
             value = text, onValueChange = { text = it }, singleLine = true,
             textStyle = TextStyle(color = Color.White, fontSize = 20.sp),
             cursorBrush = SolidColor(Color.White),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onAny = { done() }),
-            modifier = Modifier.padding(top = TvLook.underTabs + 8.dp).width(480.dp)
+            modifier = Modifier.width(480.dp)
+                .onFocusChanged { state ->
+                    if (state.isFocused == editing) return@onFocusChanged
+                    editing = state.isFocused
+                    if (editing && cameUp) keyboard?.hide()     // Now, with the field's own start, so it never shows.
+                }
                 .onPreviewKeyEvent { event ->
                     (event.key == Key.Enter || event.key == Key.NumPadEnter).also { enter ->
                         if (enter && event.type == KeyEventType.KeyUp) done()
                     }
                 }
                 .clip(RoundedCornerShape(24.dp))
-                .background(Color.White.copy(alpha = 0.1f)).border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
+                .background(Color.White.copy(alpha = if (editing) 0.18f else 0.1f))
+                .border(if (editing) 2.dp else 1.dp, Color.White.copy(alpha = if (editing) 0.9f else 0.25f), RoundedCornerShape(24.dp))
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             decorationBox = { field ->
                 if (text.isEmpty()) Text(if (Books.has) "Movies, shows, people and audiobooks" else "Movies, shows and people",
@@ -161,6 +177,7 @@ fun SearchScreen() {
                 field()
             },
         )
+        }
         val nothing = found.isEmpty() && books.isEmpty() && results.isEmpty() && people.isEmpty()
         when {
             words.isEmpty() -> {}

@@ -20,6 +20,10 @@ var ICONS = {
     next: '<path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>',
     plus: '<path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>',
     list: '<path d="M4 10.5c-.83 0-1.5.67-1.5 1.5s.67 1.5 1.5 1.5 1.5-.67 1.5-1.5-.67-1.5-1.5-1.5zm0-6c-.83 0-1.5.67-1.5 1.5S3.17 7.5 4 7.5 5.5 6.83 5.5 6 4.83 4.5 4 4.5zm0 12c-.83 0-1.5.68-1.5 1.5s.68 1.5 1.5 1.5 1.5-.68 1.5-1.5-.67-1.5-1.5-1.5zM7 19h14v-2H7v2zm0-6h14v-2H7v2zm0-8v2h14V5H7z"/>',
+    audiotrack: '<path d="M12 3v9.28a4.39 4.39 0 0 0-1.5-.28C8.01 12 6 14.01 6 16.5S8.01 21 10.5 21c2.31 0 4.2-1.75 4.45-4H15V6h4V3h-7z"/>',
+    tune: '<path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/>',
+    episodes: '<path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z"/>',
+    warning: '<path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/>',
     sleep: '<path d="M12.34 2.02C6.59 1.82 2 6.42 2 12c0 5.52 4.48 10 10 10 3.71 0 6.93-2.02 8.66-5.02-7.51-.25-12.09-8.43-8.32-14.96z"/>',
 };
 
@@ -852,6 +856,9 @@ function settingsView() {
     function toggle(on) {
         return h('div.toggle' + (on ? '.on' : ''), {}, h('div.knob'));
     }
+    function chosen(name) {
+        return h('div.trailing', {}, h('span', { text: name }), icon('chevron'));
+    }
     var pairing = Connection.pairing || {};
     return h('div.scroller.settings', { attrs: { 'data-scroll': 'y', 'data-key': 'settings-scroll', 'data-follow': 'needed', 'data-margin': '170' } },
         h('div.list', {},
@@ -859,6 +866,13 @@ function settingsView() {
             row('quality', 'Quality', 'Automatic picks the most your connection carries.',
                 h('div.trailing', {}, h('span', { text: quality ? quality[1] : 'Automatic' }), icon('chevron')),
                 function () { App.open({ kind: 'quality' }); }),
+            row('audio-language', 'Audio', 'The language a title starts in, where it has it.',
+                chosen(audioLanguageName(Preferences.audioLanguage)), function () { App.open({ kind: 'pick', key: 'audioLanguage' }); }),
+            row('subtitles', 'Subtitles', Preferences.subtitles === 'always' ? 'Always on.'
+                : Preferences.subtitles === 'off' ? 'Off unless you turn them on.' : 'On when the audio isn’t in the subtitles’ language.',
+                chosen(subtitleRuleName(Preferences.subtitles)), function () { App.open({ kind: 'pick', key: 'subtitles' }); }),
+            Preferences.subtitles !== 'off' ? row('subtitle-language', 'Subtitle Language', null,
+                chosen(TrackRules.languageName(Preferences.subtitleLanguage)), function () { App.open({ kind: 'pick', key: 'subtitleLanguage' }); }) : null,
             row('skip-intros', 'Skip Intros', 'Skips an episode’s intro without asking.', toggle(Preferences.skipIntros), function () {
                 Preferences.change('skipIntros', !Preferences.skipIntros);
                 App.changed();
@@ -882,7 +896,7 @@ var Pages = {
         var el = page.kind === 'movie' ? moviePage(page) : page.kind === 'show' ? showPage(page)
             : page.kind === 'title' ? titlePage(page) : page.kind === 'person' ? personPage(page)
             : page.kind === 'list' ? listPage(page) : page.kind === 'book' ? bookPage(page)
-            : page.kind === 'quality' ? qualityPage() : disconnectPage(page);
+            : page.kind === 'quality' ? qualityPage() : page.kind === 'pick' ? pickPage(page) : disconnectPage(page);
         var root = h('div.page', {}, el);
         root.setAttribute('data-page', page.kind);
         if (App.pages.indexOf(page) >= 0 && App.pages[App.pages.length - 1] !== page) root.classList.add('under');
@@ -1014,6 +1028,39 @@ function qualityPage() {
                 App.changed();
             });
             if (chosen) row.setAttribute('data-first', '');
+            return row;
+        })));
+}
+
+function audioLanguageName(value) {
+    return value === 'original' ? 'Original Language' : TrackRules.languageName(value);
+}
+
+function subtitleRuleName(value) {
+    return value === 'always' ? 'Always' : value === 'off' ? 'Off' : 'Automatic';
+}
+
+/** Audio, Subtitles or Subtitle Language: kept on the server, so the person's other devices start titles the same way. */
+function pickPage(page) {
+    var key = page.key;
+    var title = key === 'audioLanguage' ? 'Audio' : key === 'subtitles' ? 'Subtitles' : 'Subtitle Language';
+    var values = key === 'audioLanguage' ? ['original'].concat(Preferences.languages)
+        : key === 'subtitles' ? ['automatic', 'always', 'off'] : Preferences.languages;
+    var name = key === 'audioLanguage' ? audioLanguageName : key === 'subtitles' ? subtitleRuleName : TrackRules.languageName;
+    var lines = { original: 'The language it was made in.', automatic: 'On when the audio isn’t in the subtitles’ language.',
+                  always: 'On for every title.', off: 'Off unless you turn them on.' };
+    var current = Preferences[key];
+    return h('div.scroller.choice-page.pick-page', { attrs: { 'data-scroll': 'y', 'data-key': 'pick-scroll', 'data-follow': 'needed' } },
+        h('h2', { text: title }),
+        h('div.list', {}, values.map(function (value) {
+            var row = focusable(h('div.list-row', {}, h('div.list-words', {}, h('div.list-title', { text: name(value) }),
+                lines[value] ? h('div.list-line', { text: lines[value] }) : null), value === current ? icon('check') : null),
+                'pick-' + value, function () {
+                    Preferences.change(key, value);
+                    App.closePage();
+                    App.changed();
+                });
+            if (value === current) row.setAttribute('data-first', '');
             return row;
         })));
 }

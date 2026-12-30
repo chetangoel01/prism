@@ -280,6 +280,16 @@ var Preferences = {
     /** Bits a second the stream may carry: -1 for Automatic, 0 for the original. As the iPhone's Quality. */
     quality: Number(localStorage.getItem('prism.quality') || -1),
     qualities: [[-1, 'Automatic'], [0, 'Original'], [20000000, '20 Mbps'], [8000000, '8 Mbps'], [3000000, '3 Mbps']],
+    /** The audio a title starts in: "original", or a language ("eng"), where the title has it. As on the other devices. */
+    audioLanguage: 'original',
+    /** Subtitles a title starts with: "automatic" (when the audio isn't in `subtitleLanguage`), "always" or "off". */
+    subtitles: 'automatic',
+    subtitleLanguage: 'eng',
+    /** The audio and subtitle languages last picked in each show, by Jellyfin's ID: {audio, subtitles} ("off" for none). */
+    tracks: {},
+    /** Languages Settings offers, as the server takes them (Jellyfin's three letters). */
+    languages: ['eng', 'hin', 'spa', 'fre', 'ger', 'ita', 'jpn', 'kor', 'por', 'chi', 'rus', 'ara', 'tam', 'tel', 'nor', 'swe', 'dan',
+                'dut', 'pol', 'tur', 'tha'],
 
     choose: function (quality) {
         Preferences.quality = quality;
@@ -296,7 +306,33 @@ var Preferences = {
             Preferences.skipForward = skip(values.skipForward, 30);
             Preferences.bookSpeed = Preferences.speeds.indexOf(Number(values.bookSpeed)) >= 0 ? Number(values.bookSpeed) : 1;
             Preferences.showSeasons = ['all', 'latest', 'first'].indexOf(values.showSeasons) >= 0 ? values.showSeasons : 'all';
+            Preferences.audioLanguage = typeof values.audioLanguage === 'string' && values.audioLanguage ? values.audioLanguage : 'original';
+            Preferences.subtitles = ['automatic', 'always', 'off'].indexOf(values.subtitles) >= 0 ? values.subtitles : 'automatic';
+            Preferences.subtitleLanguage = typeof values.subtitleLanguage === 'string' && values.subtitleLanguage ? values.subtitleLanguage : 'eng';
+            var tracks = {};
+            var shows = values.tracks && typeof values.tracks === 'object' ? values.tracks : {};
+            Object.keys(shows).forEach(function (show) {
+                var picks = shows[show];
+                if (!picks || typeof picks !== 'object') return;
+                tracks[show] = { audio: typeof picks.audio === 'string' && picks.audio ? picks.audio : null,
+                                 subtitles: typeof picks.subtitles === 'string' && picks.subtitles ? picks.subtitles : null };
+            });
+            Preferences.tracks = tracks;
         }, function () {});
+    },
+
+    /** The audio or the subtitles picked in a show, kept for its other episodes on every device. */
+    remember: function (show, audio, subtitles) {
+        var was = Preferences.tracks[show] || { audio: null, subtitles: null };
+        var now = { audio: audio || was.audio, subtitles: subtitles || was.subtitles };
+        if (now.audio === was.audio && now.subtitles === was.subtitles) return;
+        Preferences.tracks[show] = now;
+        var picks = {};
+        if (now.audio) picks.audio = now.audio;
+        if (now.subtitles) picks.subtitles = now.subtitles;
+        var shows = {};
+        shows[show] = picks;
+        FrontDoor.call('setPreferences', { changes: { tracks: shows } }).catch(function () {});
     },
 
     /** The seasons a show's Request ticks first, of those that can be asked for: not the specials, unless only those. */
@@ -371,7 +407,35 @@ function playbackOf(o) {
         chapters: (o.chapters || []).map(function (c) { return { title: String(c.title || ''), start: Number(c.start) || 0 }; }),
         picture: o.picture || null,
         isBook: o.what === 'book',
+        // The title's audio tracks, the one streaming (Jellyfin's number for it), and its original language ("jpn").
+        audio: (o.audio || []).map(function (a) {
+            return { title: String(a.title || ''), index: Number(a.index), language: String(a.language || '') };
+        }).filter(function (a) { return isFinite(a.index) && a.index >= 0; }),
+        audioIndex: typeof o.audioIndex === 'number' ? o.audioIndex : null,
+        original: String(o.original || ''),
+        // Its subtitles as the players list them: text ones, which the player draws, and picture ones, which the server
+        // burns into a stream of their own.
+        subtitles: (o.subtitles || []).map(function (s) {
+            return { title: String(s.title || ''), index: Number(s.index), burnIn: s.burnIn === true, language: String(s.language || ''),
+                     forced: s.forced === true };
+        }).filter(function (s) { return isFinite(s.index) && s.index >= 0; }),
+        // How Jellyfin's pictures of the title are laid out, for the picture over the timeline; none until it made them.
+        thumbnails: thumbnailsOf(o.thumbnails),
+        // The cap it streams under, in bits a second (0 for none), what streams, and where the server found the TV.
+        cap: typeof o.cap === 'number' ? o.cap : null,
+        bitrate: typeof o.bitrate === 'number' ? o.bitrate : null,
+        network: o.network === 'home' || o.network === 'away' ? o.network : null,
+        // An episode's show, by Jellyfin's ID: what its picks are remembered by.
+        show: o.show ? String(o.show) : null,
     };
+}
+
+/** Sheets of `columns` by `rows` pictures `width` by `height`, one every `interval` seconds, `count` in all. */
+function thumbnailsOf(o) {
+    if (!o) return null;
+    var laid = { width: Number(o.width) || 0, height: Number(o.height) || 0, columns: Number(o.columns) || 0, rows: Number(o.rows) || 0,
+                 count: Number(o.count) || 0, interval: Number(o.interval) || 0 };
+    return laid.width > 0 && laid.height > 0 && laid.columns > 0 && laid.rows > 0 && laid.count > 0 && laid.interval > 0 ? laid : null;
 }
 
 /** The chapter playing at `time`: the last that starts by then. */

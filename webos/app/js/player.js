@@ -1,12 +1,12 @@
 /*
- * What plays, as on the other TVs (the Google TV app's Player.kt): the server picks the stream (`play`), the place is
- * told back to it (`played`) every minute, on pause and at the end, Skip Intro shows over an intro or a recap, and Next
- * Episode once the credits start, counting down when Play Next Episode is on.
+ * What plays, as on the Google TV app (Player.kt): the server picks the stream (`play`), the place is told back to it
+ * (`played`) every minute, on pause and at the end. A movie or an episode starts in the audio and subtitles the
+ * person's rules ask for (tracks.js); another audio, picture subtitles or another quality is a new stream from the same
+ * spot. A stream that breaks is asked for again twice, then the player says so and offers to try again.
  *
  * The stream is HLS, which hls.js plays through the TV's own decoders (Media Source Extensions), as LG's TVs play it
- * best with fragmented MP4; a TV without them plays it itself. The remote, as LG's and Google's players have it: any key
- * brings up the controls, Left and Right skip back and on 10 seconds, OK pauses and plays, Back hides the controls and
- * then closes the player; the remote's own play, pause, stop, rewind and fast-forward keys work throughout.
+ * best with fragmented MP4; a TV without them plays it itself. What shows over the picture, and what the remote does
+ * there, is controls.js.
  *
  * An audiobook plays in the same element, under Now Playing (books.js) rather than the controls, at the person's speed,
  * with its chapters and a sleep timer. Back leaves it playing under the tabs, and it goes on when the app is out of sight,
@@ -15,7 +15,6 @@
  */
 var Player = {
     COUNTDOWN: 15,
-    SKIP: 10,
     el: null,
     video: null,
     hls: null,
@@ -25,9 +24,10 @@ var Player = {
     watcher: null,
     reported: 0,
     skippable: null,
+    /** Seconds until the next episode plays (0 when it waits for the person), once the credits start; else null. */
     upNext: null,
-    shown: false,
-    hideTimer: null,
+    /** Watch Credits: Up Next stays away until the place goes back before the credits. */
+    creditsWatched: false,
     seeking: null,
     seekTimer: null,
     previewAt: null,
@@ -37,7 +37,6 @@ var Player = {
     pendingSeek: null,
     onMetadata: null,
     fromStart: false,
-    parts: {},
     /** What is loaded: "movie", "episode" or "book", its ID, and a book's cover as the library has it. */
     what: null,
     id: null,
@@ -55,7 +54,41 @@ var Player = {
     listened: 0,
     ticked: 0,
 
-    isOpen: function () { return Player.starting || !!Player.playback; },
+    /** The first picture of the stream came: until then the starting screen shows. */
+    pictureShown: false,
+    /** Where the title starts, for the starting screen. */
+    startsAt: 0,
+    /** When the picture began to wait for the stream (0 while it plays), for "Loading…" and a slower stream. */
+    waitingSince: 0,
+    /** Words over the picture while a new stream of it comes ("Switching to French…"), else null. */
+    switching: null,
+    /** A few words over the picture, for a few seconds ("Skipped the intro"). */
+    notice: null,
+    noticeTimer: null,
+    /** Why a movie or an episode isn't playing, said in the player: {words, detail, at}; null while all is well. */
+    trouble: null,
+    /** The tries left a stream that broke gets, and since when it has played on steadily. */
+    retries: 0,
+    steadySince: 0,
+    /** The audio streaming (Jellyfin's number), the picture subtitles burned in (-1 for none), and the cap it streams
+     *  under (-1 for Automatic): kept while the player is open, the cap for the next episode too. */
+    audioChoice: -1,
+    burn: -1,
+    cap: -1,
+    /** The subtitles shown, one of playback.subtitles, or null; and whether the person picked them here. */
+    subtitles: null,
+    subtitlesPicked: false,
+    /** What the newest stream asked for, before it comes: a later change builds on it. */
+    wantedAudio: -1,
+    wantedBurn: -1,
+    wantedCap: -1,
+    restreams: 0,
+    /** What the server said when it last refused a new stream. */
+    lastRefusal: null,
+    /** A preview's "ask:" words were followed, once. */
+    asked: false,
+
+    isOpen: function () { return Player.starting || !!Player.playback || !!Player.trouble; },
 
     isBook: function () { return Player.isOpen() && Player.what === 'book'; },
 
@@ -66,6 +99,11 @@ var Player = {
     onScreen: function () { return Player.isOpen() && (Player.what !== 'book' || Player.nowShowing); },
 
     isPaused: function () { return !Player.playback || Player.video.paused; },
+
+    /** What the remote speaks to in the player: Now Playing, or what controls.js shows. */
+    layer: function () {
+        return Player.what === 'book' ? Player.el : PlayerUi.layer();
+    },
 
     /** How long what plays is. */
     length: function () {
@@ -78,70 +116,63 @@ var Player = {
         var video = h('video', { attrs: { preload: 'auto' } });
         video.setAttribute('playsinline', '');
         Player.video = video;
-        var p = Player.parts;
-        p.starting = h('div.player-starting', {}, h('div.spinner'), h('div', { text: 'Starting…' }));
-        p.title = h('div.player-title');
-        p.subtitle = h('div.player-subtitle');
-        p.stream = h('div.player-stream');
-        p.played = h('div.timeline-played');
-        p.buffered = h('div.timeline-buffered');
-        p.knob = h('div.timeline-knob');
-        p.elapsed = h('span.time');
-        p.remaining = h('span.time');
-        p.timeline = focusable(h('div.timeline', {}, h('div.timeline-track', {}, p.buffered, p.played, p.knob)), 'timeline', Player.toggle);
-        p.toggle = focusable(h('button.round.big', {}, icon('pause')), 'toggle', Player.toggle);
-        p.back = focusable(h('button.round', {}, icon('back10')), 'back10', function () { Player.seekBy(-Player.SKIP); });
-        p.forward = focusable(h('button.round', {}, icon('forward10')), 'forward10', function () { Player.seekBy(Player.SKIP); });
-        p.subtitles = focusable(h('button.round', {}, icon('subtitles')), 'subtitles', Player.chooseSubtitles);
-        p.audio = focusable(h('button.round', {}, icon('audio')), 'audio', Player.chooseAudio);
-        p.action = focusable(h('button.button.primary.player-action'), 'action', function () {
-            if (Player.skippable) Player.skip();
-            else if (Player.upNext !== null) Player.playNext();
-        });
-        p.overlay = h('div.player-overlay', {},
-            h('div.player-top', {}, p.title, p.subtitle),
-            h('div.player-bottom', {},
-                h('div.timeline-line', { attrs: { 'data-line': '' } }, p.elapsed, p.timeline, p.remaining),
-                h('div.player-buttons', { attrs: { 'data-row': '', 'data-key': 'player-buttons' } },
-                    h('div.player-side', {}, p.subtitles, p.audio), p.back, p.toggle, p.forward, h('div.player-side', {}, p.stream))));
-        Player.el = h('div.player', { attrs: { id: 'player' } }, video, p.starting, p.overlay, p.action, NowPlaying.build());
-        Player.el._enter = function () { return Player.what === 'book' ? NowPlaying.parts.toggle : Player.parts.toggle; };
+        Player.el = h('div.player', { attrs: { id: 'player' } }, video, PlayerUi.build(), NowPlaying.build());
+        Player.el._enter = function () { return Player.what === 'book' ? NowPlaying.parts.toggle : null; };
         document.body.appendChild(Player.el);
-        // The Magic Remote's pointer moving over the picture brings up the controls.
-        Player.el.addEventListener('mousemove', function (event) {
-            if ((event.movementX || event.movementY) && Player.playback && Player.what !== 'book') Player.showControls(Player.video.paused);
-        });
 
         video.addEventListener('pause', function () {
             if (Player.playback && !video.ended && Player.seeking === null && !video.seeking) Player.report(false);
-            if (Player.what !== 'book') Player.showControls(true);
+            if (Player.what !== 'book') PlayerUi.paused();
             Player.draw();
             if (Player.what === 'book') App.changed();
         });
         video.addEventListener('play', function () {
             Player.draw();
-            if (Player.what !== 'book') Player.showControls();
-            else App.changed();
+            if (Player.what === 'book') App.changed();
         });
         video.addEventListener('playing', function () {
             Player.startAt = null;
+            Player.waitingSince = 0;
+            Player.switching = null;
             if (Player.pendingSeek !== null) {
                 video.currentTime = Player.pendingSeek;
                 Player.pendingSeek = null;
             }
+            if (!Player.pictureShown && Player.playback) {
+                Player.pictureShown = true;
+                if (Player.what !== 'book') PlayerUi.started();
+            }
+            Player.draw();
+        });
+        // A new stream of a paused title: its picture is there, though it doesn't play.
+        video.addEventListener('canplay', function () {
+            Player.waitingSince = 0;
+            if (Player.switching && video.paused) Player.switching = null;
+            if (Player.switching === null && !Player.pictureShown && video.paused && Player.playback && Player.what !== 'book') {
+                Player.pictureShown = true;
+                PlayerUi.started();
+            }
+            Player.draw();
+        });
+        video.addEventListener('waiting', function () {
+            if (Player.pictureShown && !Player.waitingSince) Player.waitingSince = Date.now();
         });
         video.addEventListener('ended', Player.ended);
         video.addEventListener('timeupdate', Player.draw);
         video.addEventListener('progress', Player.draw);
         video.addEventListener('error', function () {
             if (!Player.playback || Player.hls) return;
-            Player.failed('This didn’t play on this TV.');
+            if (Player.what === 'book') return Player.failed('This didn’t play on this TV.');
+            Player.broke('media', 'media error ' + ((video.error && video.error.code) || ''));
         });
     },
 
     /** Plays a title or a book: where the person left it, from its start, or from `at` seconds (a book's chapter).
      *  `picture` is a book's cover, as the library has it. */
     play: function (what, id, fromStart, at, picture) {
+        // A title from the tabs starts at Settings' quality; the next episode, or another picked in the player, keeps
+        // what the person picked there.
+        if (!Player.isOpen() || what === 'book' || Player.what === 'book') Player.cap = Preferences.quality;
         var mine = ++Player.generation;
         var wasOpen = Player.onScreen();
         Player.report(true);
@@ -150,42 +181,66 @@ var Player = {
         Player.playback = null;
         Player.skippable = null;
         Player.upNext = null;
+        Player.creditsWatched = false;
+        Player.trouble = null;
+        Player.retries = 0;
+        Player.pictureShown = false;
+        Player.waitingSince = 0;
+        Player.switching = null;
+        Player.subtitles = null;
+        Player.subtitlesPicked = false;
+        Player.audioChoice = -1;
+        Player.burn = -1;
+        Player.wantedAudio = -1;
+        Player.wantedBurn = -1;
+        Player.wantedCap = Player.cap;
         Player.fromStart = !!fromStart;
         Player.what = what;
         Player.id = id;
         Player.picture = picture || null;
         Player.wantedAt = typeof at === 'number' && isFinite(at) ? at : null;
+        Player.startsAt = Player.previewAt !== null ? Player.previewAt : Player.wantedAt !== null ? Player.wantedAt : 0;
         Player.nowShowing = what === 'book';
         Player.setSleep(null);
+        PlayerUi.reset();
         Player.opened(wasOpen);
-        FrontDoor.call('play', {
-            what: what, id: what === 'movie' ? Number(id) || 0 : id, device: (Connection.pairing && Connection.pairing.name) || Connection.name,
-            fromStart: !!fromStart, maxBitrate: Preferences.quality, burn: -1, audio: -1,
-        }, 60).then(function (reply) {
+        Player.ask(what, id, !!fromStart, Player.cap, -1, -1).then(function (reply) {
             var playback = playbackOf(reply);
             if (mine !== Player.generation) {
                 // Closed, or another title asked for, while this one started: the server hears it ended where it was.
                 if (playback) Player.abandoned(playback);
                 return;
             }
-            if (!playback) return Player.failed(Connection.serverName() + ' could not play that.');
-            Player.begin(playback);
+            if (!playback) {
+                if (what === 'book') return Player.failed(Connection.serverName() + ' could not play that.');
+                return Player.stopped(Connection.serverName() + ' could not play that.', null, Player.wantedAt || 0);
+            }
+            Player.begin(playback, mine);
         }, function (error) {
             if (mine !== Player.generation) return;
-            Player.failed(error.message);
+            if (what === 'book') return Player.failed(error.message);
+            Player.stopped(error.message || Connection.serverName() + ' didn’t answer.', null, Player.wantedAt || 0);
         });
+    },
+
+    /** The server's `play`: a stream of a title from where the person left it or its start, under a cap, with these
+     *  picture subtitles burned in and this audio (-1 for none and for the server's pick). */
+    ask: function (what, id, fromStart, cap, burn, audio) {
+        return FrontDoor.call('play', {
+            what: what, id: what === 'movie' ? Number(id) || 0 : id, device: (Connection.pairing && Connection.pairing.name) || Connection.name,
+            fromStart: !!fromStart, maxBitrate: cap, burn: burn, audio: audio,
+        }, 60);
     },
 
     opened: function (wasOpen) {
         // The next episode opens over the one before: the highlight still goes back to what started the first.
-        if (!wasOpen) Player.parts.opener = Nav.current;
+        if (!wasOpen) PlayerUi.opener = Nav.current;
         var book = Player.what === 'book';
         Player.el.classList.add('open');
         Player.el.classList.toggle('book', book);
-        if (book) Player.hideControls();
         Player.draw();
         Nav.current = null;
-        Nav.focus(book ? NowPlaying.parts.toggle : Player.parts.toggle, { noScroll: true });
+        if (book) Nav.focus(NowPlaying.parts.toggle, { noScroll: true });
     },
 
     /** A book's Now Playing again, over the tabs. */
@@ -199,28 +254,44 @@ var Player = {
     hideNowPlaying: function () {
         Player.nowShowing = false;
         Player.el.classList.remove('open');
-        App.backTo(Player.parts.opener);
+        App.backTo(PlayerUi.opener);
         App.changed();
     },
 
-    begin: function (playback) {
+    begin: function (playback, mine) {
         var at = Player.previewAt !== null ? Player.previewAt : Player.wantedAt !== null ? Player.wantedAt
             : Player.fromStart ? 0 : playback.position;
         Player.previewAt = null;
         Player.wantedAt = null;
         // Where it starts, until the picture is there: a Back before then keeps the place it was left at.
         Player.startAt = at > 0 ? at : null;
+        Player.startsAt = at;
         Player.playback = playback;
         Player.starting = false;
-        var address = playback.master || playback.url;
         var video = Player.video;
         // A book's speed, as the person's other devices play books; anything else at 1×.
         Player.speed = playback.isBook ? Preferences.bookSpeed : 1;
-        video.defaultPlaybackRate = Player.speed;
-        video.playbackRate = Player.speed;
         video.volume = 1;
         Player.listened = 0;
         Player.ticked = Date.now();
+        Player.audioChoice = playback.audioIndex !== null ? playback.audioIndex : -1;
+        Player.wantedAudio = Player.audioChoice;
+        if (!Player.attach(playback, at, true)) return;
+        Player.reported = Date.now();
+        Player.watch(playback);
+        // The audio and the subtitles the person's rules ask for, in this title.
+        if (!playback.isBook) Player.startingTracks(mine, playback);
+        Player.draw();
+        App.changed();
+    },
+
+    /** Plays `playback`'s stream from `at`, in place of what played: hls.js, or the TV's own player. False if it can't. */
+    attach: function (playback, at, playing) {
+        var video = Player.video;
+        Player.detach();
+        var address = playback.master || playback.url;
+        video.defaultPlaybackRate = Player.speed;
+        video.playbackRate = Player.speed;
         var isStream = /\.m3u8(\?|$)/i.test(address) || !playback.isBook;
         if (!isStream) {
             // A book's file as it is, which the TV plays itself.
@@ -236,34 +307,29 @@ var Player = {
             video.addEventListener('loadedmetadata', Player.onMetadata);
         } else if (window.Hls && Hls.isSupported()) {
             var recovered = 0;
-            var lastError = 0;
-            var hls = new Hls({ startPosition: at, backBufferLength: 60, maxBufferLength: 40, subtitleDisplay: true,
+            var hls = new Hls({ startPosition: at, backBufferLength: 60, maxBufferLength: 40, subtitleDisplay: false,
                                 renderTextTracksNatively: true, enableWorker: true });
             Player.hls = hls;
             hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, function () {
-                // English, which the server marks as the default, shows from the start, as on the other apps.
-                if (hls.subtitleTrack < 0) {
-                    var chosen = hls.subtitleTracks.filter(function (track) { return track.default; })[0];
-                    if (chosen) hls.subtitleTrack = hls.subtitleTracks.indexOf(chosen);
-                }
+                if (Player.hls !== hls) return;
+                // As the person's rules or picks have them, not the stream's default.
+                Player.showTextSubtitles();
                 Player.draw();
             });
-            hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, Player.draw);
             hls.on(Hls.Events.ERROR, function (event, data) {
                 if (!data.fatal || Player.hls !== hls) return;
-                // Errors a minute or more apart each recover; one that keeps coming back ends playback.
-                if (Date.now() - lastError > 60000) recovered = 0;
-                lastError = Date.now();
-                if (recovered < 2 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                var detail = String(data.type || '').toLowerCase().replace(/error$/, ' error') + ' · ' +
+                    String(data.details || 'an error').replace(/([A-Z])/g, ' $1').toLowerCase().trim();
+                if (playback.isBook) {
+                    return Player.failed('This didn’t play: ' + String(data.details || 'an error').replace(/([A-Z])/g, ' $1').toLowerCase().trim() + '.');
+                }
+                // A picture the TV couldn't make out is tried again on the spot, once; anything else is a new stream.
+                if (recovered < 1 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
                     recovered++;
                     hls.recoverMediaError();
-                } else if (recovered < 2 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-                    recovered++;
-                    if (/^manifest/i.test(String(data.details))) hls.loadSource(address);
-                    else hls.startLoad();
-                } else {
-                    Player.failed('This didn’t play: ' + String(data.details || 'an error').replace(/([A-Z])/g, ' $1').toLowerCase().trim() + '.');
+                    return;
                 }
+                Player.broke(data.type === Hls.ErrorTypes.MEDIA_ERROR ? 'media' : data.type === Hls.ErrorTypes.NETWORK_ERROR ? 'network' : 'other', detail);
             });
             hls.loadSource(address);
             hls.attachMedia(video);
@@ -276,22 +342,287 @@ var Player = {
             };
             video.addEventListener('loadedmetadata', Player.onMetadata);
         } else {
-            return Player.failed('This TV can’t play this stream.');
+            if (playback.isBook) Player.failed('This TV can’t play this stream.');
+            else Player.stopped('This TV can’t play this stream.', null, at);
+            return false;
         }
-        var started = video.play();
-        if (started && started.catch) started.catch(function () {});
-        Player.reported = Date.now();
-        Player.watch(playback);
-        if (!playback.isBook) Player.showControls();
+        if (playing) {
+            var started = video.play();
+            if (started && started.catch) started.catch(function () {});
+        }
+        return true;
+    },
+
+    /** The stream let go of, the element kept. */
+    detach: function () {
+        clearTimeout(Player.seekTimer);
+        Player.seeking = null;
+        if (Player.hls) {
+            Player.hls.destroy();
+            Player.hls = null;
+        }
+        var video = Player.video;
+        if (video && Player.onMetadata) {
+            video.removeEventListener('loadedmetadata', Player.onMetadata);
+            Player.onMetadata = null;
+        }
+    },
+
+    /**
+     * A new stream of what plays, from `at`: in another audio, with other picture subtitles burned in, or under another
+     * cap. The picture plays on, with `saying` over it, until the new one comes; the old stream's session is told it
+     * ended. It plays if `playing` says so, else as the picture was. A promise of true, false if the server refused
+     * (and then the old stream plays on), or null if something newer came first.
+     */
+    restream: function (saying, at, audio, burn, cap, playing) {
+        if (!Player.playback || Player.what === 'book') return Promise.resolve(false);
+        if (at === undefined || at === null) at = Player.trouble ? Player.trouble.at : Player.position();
+        if (audio === undefined) audio = Player.wantedAudio;
+        if (burn === undefined) burn = Player.wantedBurn;
+        if (cap === undefined) cap = Player.wantedCap;
+        var mine = Player.generation;
+        var ticket = ++Player.restreams;
+        Player.wantedAudio = audio;
+        Player.wantedBurn = burn;
+        Player.wantedCap = cap;
+        Player.switching = saying;
+        Player.draw();
+        return Player.ask(Player.what, Player.id, false, cap, burn, audio).then(function (reply) {
+            var next = playbackOf(reply);
+            if (mine !== Player.generation || ticket !== Player.restreams) {
+                if (next) Player.abandoned(next);
+                return null;
+            }
+            if (!next) {
+                Player.switching = null;
+                Player.unwant();
+                Player.draw();
+                return false;
+            }
+            var keepPlaying = typeof playing === 'boolean' ? playing : !Player.video.paused || !!Player.trouble || Player.waitingSince > 0;
+            Player.report(true);
+            clearInterval(Player.watcher);
+            Player.playback = next;
+            Player.audioChoice = next.audioIndex !== null ? next.audioIndex : audio;
+            Player.burn = burn;
+            Player.cap = cap;
+            Player.unwant();
+            var wasTrouble = !!Player.trouble;
+            Player.trouble = null;
+            Player.startAt = at > 0 ? at : null;
+            if (wasTrouble) PlayerUi.reset();
+            if (!Player.attach(next, at, keepPlaying)) return false;
+            Player.watch(next);
+            Player.draw();
+            return true;
+        }, function (error) {
+            if (mine !== Player.generation || ticket !== Player.restreams) return null;
+            Player.switching = null;
+            Player.unwant();
+            Player.lastRefusal = error.message;
+            Player.draw();
+            return false;
+        });
+    },
+
+    /** Nothing more asked for than what plays. */
+    unwant: function () {
+        Player.wantedAudio = Player.audioChoice;
+        Player.wantedBurn = Player.burn;
+        Player.wantedCap = Player.cap;
+    },
+
+    /** A movie or an episode stopped playing, or never started: said in the player, which stays open. */
+    stopped: function (words, detail, at) {
+        Player.starting = false;
+        Player.switching = null;
+        Player.waitingSince = 0;
+        Player.detach();
+        Player.video.pause();
+        Player.trouble = { words: words, detail: detail || null, at: at || 0 };
+        PlayerUi.troubled();
         Player.draw();
         App.changed();
+    },
+
+    /** A stream broke: asked for again from where it was, twice, then said. */
+    broke: function (kind, detail) {
+        var at = Player.position();
+        var server = Connection.serverName();
+        var words = kind === 'network' ? server + ' stopped sending the stream.'
+            : kind === 'media' ? 'This TV couldn’t play the stream ' + server + ' sent.'
+            : 'Something went wrong while this played.';
+        var playing = !Player.video.paused || Player.waitingSince > 0 || !Player.pictureShown;
+        Player.detach();
+        // Without its stream the video says 0:00, so a report or a close while waiting keeps where it broke.
+        Player.startAt = at;
+        if (Player.retries < 2 && Player.playback) {
+            Player.retries++;
+            var mine = Player.generation;
+            Player.switching = 'Trying again…';
+            Player.draw();
+            setTimeout(function () {
+                if (mine !== Player.generation || Player.trouble) return;
+                Player.restream('Trying again…', at, undefined, undefined, undefined, playing).then(function (done) {
+                    if (done === false) {
+                        Player.stopped(words + (Player.retries >= 2 ? ' Prism tried again twice.' : ''), Player.lastRefusal || detail, at);
+                    }
+                });
+            }, 1500 * Player.retries);
+        } else {
+            Player.stopped(words + ' Prism tried again twice by itself.', detail, at);
+        }
+    },
+
+    /** A preview's "ask:trouble": the screen a stream that stopped coming leaves, for its picture. */
+    previewTrouble: function () {
+        Player.stopped(Connection.serverName() + ' stopped sending the stream. Prism tried again twice by itself.',
+            'network error · frag load time out', Player.position());
+    },
+
+    /** Try Again: the same stream asked for again from where it stopped, or under `cap`. */
+    tryAgain: function (cap) {
+        var stopped = Player.trouble;
+        if (!stopped) return;
+        if (cap === undefined) cap = Player.cap;
+        Player.retries = 0;
+        if (!Player.playback) {
+            // Still open with the trouble shown, so play() keeps this cap; it starts as it was asked to.
+            Player.cap = cap;
+            Player.play(Player.what, Player.id, Player.fromStart && stopped.at <= 0, stopped.at > 0 ? stopped.at : undefined);
+            return;
+        }
+        // Kept as where it is while the new stream comes, so the old one's last report doesn't say 0:00.
+        Player.startAt = stopped.at > 0 ? stopped.at : null;
+        Player.trouble = null;
+        PlayerUi.reset();
+        Player.switching = 'Trying again…';
+        Player.draw();
+        App.changed();
+        Player.restream('Trying again…', stopped.at, undefined, undefined, cap, true).then(function (done) {
+            if (done === false) {
+                Player.trouble = { words: stopped.words, detail: Player.lastRefusal || stopped.detail, at: stopped.at };
+                PlayerUi.troubled();
+                Player.draw();
+                App.changed();
+            }
+        });
+    },
+
+    /** A step down from what streams now, for a slow network: 20, 8 or 3 Mbps; none below 3. */
+    lowerQuality: function () {
+        var playback = Player.playback;
+        var now = Player.cap > 0 ? Player.cap : playback && playback.bitrate > 0 ? playback.bitrate
+            : playback && playback.cap > 0 ? playback.cap : Infinity;
+        return [20000000, 8000000, 3000000].filter(function (q) { return q < now * 0.9; })[0] || null;
+    },
+
+    qualityName: function (quality) {
+        var found = Preferences.qualities.filter(function (q) { return q[0] === quality; })[0];
+        return found ? found[1] : Math.round(quality / 1000000) + ' Mbps';
+    },
+
+    /** Streams at this quality instead, from where it is. Kept while the player is open, not in Settings. */
+    chooseQuality: function (quality) {
+        if (quality === Player.wantedCap && !Player.trouble) return;
+        Player.restream('Switching to ' + Player.qualityName(quality) + '…', undefined, undefined, undefined, quality).then(function (done) {
+            if (done === false) Player.say(Player.lastRefusal || 'That quality didn’t load.');
+        });
+    },
+
+    /** Streams this audio instead, from where it is, and keeps its language for the show. Subtitles the person hasn't
+     *  picked follow it, as Settings has them. */
+    chooseAudio: function (audio, remembering) {
+        var playback = Player.playback;
+        if (!playback || audio.index === Player.wantedAudio) return;
+        if (remembering !== false && audio.language && playback.show) Preferences.remember(playback.show, audio.language, null);
+        Player.restream('Switching to ' + TrackRules.audioName(audio, playback) + '…', undefined, audio.index).then(function (done) {
+            if (done === false) return Player.say(Player.lastRefusal || 'This audio didn’t load.');
+            if (done === null) return;
+            var now = Player.playback;
+            var picks = now && now.show ? Preferences.tracks[now.show] : null;
+            if (remembering !== false && !Player.subtitlesPicked && !(picks && picks.subtitles)) {
+                Player.showSubtitles(TrackRules.automaticSubtitles(now));
+            }
+        });
+    },
+
+    /** The subtitles the person picked, or Off, kept for the show ("off" for none). */
+    chooseSubtitles: function (subtitles) {
+        Player.subtitlesPicked = true;
+        var show = Player.playback && Player.playback.show;
+        if (show && (!subtitles || subtitles.language)) Preferences.remember(show, null, subtitles ? subtitles.language : 'off');
+        Player.showSubtitles(subtitles);
+    },
+
+    /** Shows these subtitles, or none: text ones by hls.js, picture ones burned into a stream of their own. */
+    showSubtitles: function (subtitles) {
+        var before = Player.subtitles;
+        Player.subtitles = subtitles;
+        var wanted = subtitles && subtitles.burnIn ? subtitles.index : -1;
+        if (wanted !== Player.wantedBurn) {
+            var saying = wanted >= 0 ? 'Adding ' + TrackRules.subtitlesName(subtitles) + ' subtitles…' : 'Taking the subtitles off the picture…';
+            Player.restream(saying, undefined, undefined, wanted).then(function (done) {
+                if (done === false) {
+                    // The stream is as it was, and so are the subtitles on it.
+                    Player.subtitles = before;
+                    Player.say(Player.lastRefusal || 'These subtitles didn’t load.');
+                }
+                Player.showTextSubtitles();
+                Player.draw();
+            });
+        }
+        Player.showTextSubtitles();
+        Player.draw();
+    },
+
+    /** The text subtitles chosen, among the stream's, or none drawn. */
+    showTextSubtitles: function () {
+        var hls = Player.hls;
+        var playback = Player.playback;
+        if (!hls || !playback || playback.isBook) return;
+        var wanted = Player.subtitles && !Player.subtitles.burnIn ? Player.subtitles : null;
+        var index = wanted ? TrackRules.textTrack(wanted, playback, hls.subtitleTracks || []) : -1;
+        if (hls.subtitleTrack !== index) hls.subtitleTrack = index;
+        hls.subtitleDisplay = index >= 0;
+    },
+
+    /** A title's first audio and subtitles: those last picked in its show, else as Settings has them. Neither is kept. */
+    startingTracks: function (mine, playback) {
+        var picks = (playback.show && Preferences.tracks[playback.show]) || {};
+        var wanted = picks.audio || (Preferences.audioLanguage !== 'original' ? Preferences.audioLanguage : null);
+        var playing = TrackRules.playingAudio(playback);
+        var match = wanted && !TrackRules.sameLanguage(playing ? playing.language : '', wanted)
+            ? playback.audio.filter(function (a) { return TrackRules.sameLanguage(a.language, wanted); })[0] : null;
+        var then = function () {
+            var now = Player.playback;
+            if (!now || mine !== Player.generation || Player.subtitlesPicked) return;
+            var words = picks.subtitles || '';
+            Player.showSubtitles(!words ? TrackRules.automaticSubtitles(now) : words === 'off' ? null
+                : TrackRules.best(now.subtitles.filter(function (s) { return TrackRules.sameLanguage(s.language, words); })));
+        };
+        if (match) Player.restream('Switching to ' + TrackRules.audioName(match, playback) + '…', undefined, match.index).then(then);
+        else then();
+    },
+
+    /** A few words over the picture, for four seconds. */
+    say: function (words) {
+        Player.notice = words;
+        clearTimeout(Player.noticeTimer);
+        Player.noticeTimer = setTimeout(function () {
+            Player.notice = null;
+            Player.draw();
+        }, 4000);
+        Player.draw();
     },
 
     /** Skip Intro and Up Next follow the picture; the server hears the place every minute. */
     watch: function (playback) {
         clearInterval(Player.watcher);
         Player.watcher = setInterval(function () {
-            if (Player.playback !== playback || Player.startAt !== null) return;     // Not there yet.
+            if (Player.playback !== playback) return;
+            PlayerUi.tick();
+            if (Player.startAt !== null) return;     // Not there yet.
             var video = Player.video;
             var time = video.currentTime;
             var length = isFinite(video.duration) && video.duration > 0 ? video.duration : playback.duration;
@@ -308,43 +639,46 @@ var Player = {
                 Player.draw();
                 return;
             }
+            // Playing again for a while: a later break gets its tries again.
+            if (!video.paused && !Player.waitingSince) {
+                if (!Player.steadySince) Player.steadySince = now;
+                else if (now - Player.steadySince > 30000) Player.retries = 0;
+            } else {
+                Player.steadySince = 0;
+            }
             var segment = playback.segments.filter(function (s) { return s.kind !== 'credits' && time >= s.start && time < s.end - 1; })[0] || null;
             if (segment && Preferences.skipIntros && !Player.skippable) {
                 video.currentTime = segment.end;
+                Player.say(segment.kind === 'recap' ? 'Skipped the recap' : 'Skipped the intro');
             } else if (segment !== Player.skippable) {
-                var was = Player.skippable;
                 Player.skippable = segment;
-                if (!was && segment) Player.offer();
+                PlayerUi.offered();
             }
             if (playback.next && length > 0) {
                 var credits = playback.segments.filter(function (s) { return s.kind === 'credits'; })[0];
                 var shows = credits ? credits.start : length - Player.COUNTDOWN;
                 var plays = Math.min(shows + Player.COUNTDOWN, length);
-                if (Preferences.playNextEpisode && time >= plays) return Player.playNext();
+                // Back before the credits, Up Next comes again when they do.
+                if (Player.creditsWatched && time < shows - 1) Player.creditsWatched = false;
+                if (Preferences.playNextEpisode && !Player.creditsWatched && time >= plays) return Player.playNext();
                 var before = Player.upNext;
-                Player.upNext = time < shows ? null : !Preferences.playNextEpisode ? 0 : Math.ceil(plays - time);
-                if (before === null && Player.upNext !== null) Player.offer();
+                Player.upNext = Player.creditsWatched || time < shows ? null : !Preferences.playNextEpisode ? 0 : Math.ceil(plays - time);
+                if ((before === null) !== (Player.upNext === null)) PlayerUi.offered();
             }
-            if (Date.now() - Player.reported > 60000 && !video.paused) {
-                Player.reported = Date.now();
+            if (now - Player.reported > 60000 && !video.paused) {
+                Player.reported = now;
                 Player.report(false);
             }
             Player.draw();
         }, 500);
     },
 
-    /** Skip Intro or Next Episode came up: it takes the highlight, as on Google TV. */
-    offer: function () {
-        Player.draw();
-        if (!App.dialog) Nav.focus(Player.parts.action, { noScroll: true });
-    },
-
     skip: function () {
         var segment = Player.skippable;
         if (!segment) return;
-        Player.video.currentTime = segment.end;
+        Player.seekTo(segment.end);
         Player.skippable = null;
-        Player.afterAction();
+        PlayerUi.offered();
     },
 
     playNext: function () {
@@ -354,14 +688,15 @@ var Player = {
         Player.play('episode', next.id, true);
     },
 
-    /** Once Skip Intro or Next Episode goes, the remote speaks to the player again. */
-    afterAction: function () {
-        if (Nav.current === Player.parts.action) Nav.focus(Player.parts.toggle, { noScroll: true });
-        Player.draw();
+    /** Watch Credits: Up Next goes, and the episode plays to its end. */
+    watchCredits: function () {
+        Player.creditsWatched = true;
+        Player.upNext = null;
+        PlayerUi.offered();
     },
 
     ended: function () {
-        if (Player.playback && Player.playback.next && Preferences.playNextEpisode) Player.playNext();
+        if (Player.playback && Player.playback.next && Preferences.playNextEpisode && !Player.creditsWatched) Player.playNext();
         else Player.close();
     },
 
@@ -408,19 +743,25 @@ var Player = {
 
     togglePlay: function () {
         if (Player.isPaused()) Player.resume();
-        else Player.video.pause();
+        else Player.pause();
     },
 
     resume: function () {
-        if (!Player.playback) return;
+        if (!Player.playback || Player.trouble) return;
         var started = Player.video.play();
         if (started && started.catch) started.catch(function () {});
+    },
+
+    pause: function () {
+        if (Player.playback && !Player.video.paused) Player.video.pause();
     },
 
     seekTo: function (seconds) {
         if (!Player.playback) return;
         var end = Player.length();
         var to = Math.max(0, Math.min(seconds, Math.max(end - 1, 0)));
+        clearTimeout(Player.seekTimer);
+        Player.seeking = null;
         if (Player.startAt !== null || Player.onMetadata || Player.video.readyState < 1) {
             // Still starting: it starts from there instead.
             Player.pendingSeek = to;
@@ -433,10 +774,19 @@ var Player = {
         Player.draw();
     },
 
-    /** Back or on by the person's skips; presses run together, as on the player's timeline. */
+    /** Back or on by the person's skips (a book's) or ten seconds; presses run together, and the picture moves once
+     *  they stop. */
     skipBy: function (seconds) {
-        if (Player.what === 'book') Player.seekTo(Player.position() + seconds);
-        else Player.seekBy(seconds);
+        if (Player.what === 'book') return Player.seekTo(Player.position() + seconds);
+        if (!Player.playback) return;
+        Player.seeking = Math.max(0, Math.min(Player.position() + seconds, Math.max(0, Player.length() - 1)));
+        clearTimeout(Player.seekTimer);
+        Player.seekTimer = setTimeout(function () {
+            var to = Player.seeking;
+            Player.seeking = null;
+            if (to !== null) Player.seekTo(to);
+        }, 400);
+        Player.draw();
     },
 
     /** To the start of the chapter playing, or, near its start already, of the one before. */
@@ -466,18 +816,21 @@ var Player = {
         Player.stopStream();
         Player.playback = null;
         Player.starting = false;
+        Player.trouble = null;
+        Player.switching = null;
         Player.skippable = null;
         Player.upNext = null;
         Player.what = null;
         Player.id = null;
         Player.nowShowing = false;
+        Player.pictureShown = false;
         Player.setSleep(null);
-        Player.hideControls();
-        clearTimeout(Player.hideTimer);
+        Thumbs.forget();
+        PlayerUi.reset();
         Player.el.classList.remove('open');
         Player.el.classList.remove('book');
         Player.draw();
-        if (wasShown) App.backTo(Player.parts.opener);
+        if (wasShown) App.backTo(PlayerUi.opener);
         App.changed();
         // Where the person got to, read again.
         if (Connection.pairing) {
@@ -486,6 +839,7 @@ var Player = {
         }
     },
 
+    /** A book that didn't play: the player closes, and a notice says why. */
     failed: function (message) {
         Player.close();
         notice(message);
@@ -493,19 +847,10 @@ var Player = {
 
     stopStream: function () {
         clearInterval(Player.watcher);
-        clearTimeout(Player.seekTimer);
-        Player.seeking = null;
+        Player.detach();
         Player.startAt = null;
         Player.pendingSeek = null;
-        if (Player.hls) {
-            Player.hls.destroy();
-            Player.hls = null;
-        }
         var video = Player.video;
-        if (video && Player.onMetadata) {
-            video.removeEventListener('loadedmetadata', Player.onMetadata);
-            Player.onMetadata = null;
-        }
         if (video) {
             video.pause();
             video.removeAttribute('src');
@@ -540,62 +885,13 @@ var Player = {
     position: function () {
         if (Player.seeking !== null) return Player.seeking;
         if (Player.startAt !== null) return Player.startAt;
+        if (Player.trouble && !Player.hls) return Player.trouble.at;
         return Player.video.currentTime || 0;
-    },
-
-    toggle: function () {
-        var video = Player.video;
-        if (!Player.playback) return;
-        if (video.paused) {
-            var started = video.play();
-            if (started && started.catch) started.catch(function () {});
-        } else {
-            video.pause();
-        }
-        Player.showControls();
-    },
-
-    /** Back and on: presses run together, and the picture moves once they stop. */
-    seekBy: function (seconds) {
-        var video = Player.video;
-        if (!Player.playback) return;
-        var length = isFinite(video.duration) && video.duration > 0 ? video.duration : Player.playback.duration;
-        var from = Player.position();
-        Player.seeking = Math.max(0, Math.min(from + seconds, Math.max(0, length - 1)));
-        clearTimeout(Player.seekTimer);
-        Player.seekTimer = setTimeout(function () {
-            if (Player.seeking !== null) video.currentTime = Player.seeking;
-            Player.seeking = null;
-            Player.startAt = null;
-            Player.draw();
-        }, 400);
-        Player.showControls();
-        Player.draw();
-    },
-
-    showControls: function (stay) {
-        if (!Player.isOpen() || Player.what === 'book') return;
-        Player.shown = true;
-        Player.el.classList.add('controls');
-        clearTimeout(Player.hideTimer);
-        if (!stay) {
-            Player.hideTimer = setTimeout(function hide() {
-                if (Player.video.paused) return;
-                if (App.dialog) return (Player.hideTimer = setTimeout(hide, 5000));     // Once the menu closes.
-                Player.hideControls();
-            }, 5000);
-        }
-    },
-
-    hideControls: function () {
-        Player.shown = false;
-        Player.el.classList.remove('controls');
     },
 
     back: function () {
         if (Player.what === 'book') return Player.hideNowPlaying();
-        if (Player.shown && Player.playback && !Player.video.paused) return Player.hideControls();
-        Player.close();
+        PlayerUi.back();
     },
 
     /** The remote's media keys while a book is loaded, from anywhere in the app: play, pause, back and on by the person's
@@ -611,133 +907,24 @@ var Player = {
     },
 
     /** The remote while the player is open: true when the player took the key. */
-    key: function (key) {
-        var video = Player.video;
+    key: function (key, event) {
         if (Player.what === 'book') return Player.bookKey(key);
-        if (key === 'play') { if (video.paused) Player.toggle(); return true; }
-        if (key === 'pause') { if (!video.paused) Player.toggle(); else Player.showControls(true); return true; }
-        if (key === 'playPause') { Player.toggle(); return true; }
-        if (key === 'stop') { Player.close(); return true; }
-        if (key === 'rewind') { Player.seekBy(-Player.SKIP); return true; }
-        if (key === 'forward') { Player.seekBy(Player.SKIP); return true; }
-        if (key === 'back') return false;
-        if (!Player.playback) return true;     // Starting: only Back.
-        var current = Nav.current;
-        var onAction = current === Player.parts.action && Player.parts.action.classList.contains('shown');
-        if (onAction) {
-            if (key === 'ok') return false;
-            Player.showControls();
-            Nav.focus(Player.parts.toggle, { noScroll: true });
-            return true;
-        }
-        if (!Player.shown) {
-            if (key === 'left' || key === 'right') {
-                Player.seekBy(key === 'left' ? -Player.SKIP : Player.SKIP);
-                Nav.focus(Player.parts.timeline, { noScroll: true });
-                return true;
-            }
-            Player.showControls();
-            if (!current || !Player.el.contains(current) || current === Player.parts.action) Nav.focus(Player.parts.toggle, { noScroll: true });
-            return true;
-        }
-        Player.showControls(video.paused);
-        if (current === Player.parts.timeline && (key === 'left' || key === 'right')) {
-            Player.seekBy(key === 'left' ? -Player.SKIP : Player.SKIP);
-            return true;
-        }
-        return false;
+        return PlayerUi.key(key, event);
     },
 
-    /** The subtitles the stream has, and Off. */
-    chooseSubtitles: function () {
-        var hls = Player.hls;
-        if (!hls) return;
-        var tracks = hls.subtitleTracks || [];
-        var list = [['Off', function () { hls.subtitleTrack = -1; hls.subtitleDisplay = false; }, hls.subtitleTrack < 0]];
-        tracks.forEach(function (track, index) {
-            list.push([trackName(track), function () { hls.subtitleTrack = index; hls.subtitleDisplay = true; },
-                       hls.subtitleTrack === index && hls.subtitleDisplay !== false]);
-        });
-        trackMenu('Subtitles', list);
-    },
-
-    chooseAudio: function () {
-        var hls = Player.hls;
-        if (!hls) return;
-        trackMenu('Audio', (hls.audioTracks || []).map(function (track, index) {
-            return [trackName(track), function () { hls.audioTrack = index; }, hls.audioTrack === index];
-        }));
+    /** A key let go: true when the player took it. */
+    keyUp: function (key) {
+        if (Player.what === 'book' || !Player.onScreen()) return false;
+        return PlayerUi.keyUp(key);
     },
 
     /** The player's words and controls, as they are now. */
     draw: function () {
-        var p = Player.parts;
         if (!Player.el) return;
-        var playback = Player.playback;
-        var video = Player.video;
         if (Player.what === 'book') {
-            p.starting.classList.remove('shown');
+            PlayerUi.hideAll();
             return NowPlaying.draw();
         }
-        p.starting.classList.toggle('shown', Player.starting || (!!playback && video.readyState < 2 && !video.paused));
-        if (!playback) return;
-        p.title.textContent = playback.title;
-        p.subtitle.textContent = playback.subtitle;
-        p.stream.textContent = playback.stream || '';
-        var length = isFinite(video.duration) && video.duration > 0 ? video.duration : playback.duration;
-        var time = Player.position();
-        var fraction = length > 0 ? Math.min(1, time / length) : 0;
-        p.played.style.width = (fraction * 100) + '%';
-        p.knob.style.left = (fraction * 100) + '%';
-        var buffered = 0;
-        try {
-            for (var i = 0; i < video.buffered.length; i++) {
-                if (video.buffered.start(i) <= time + 1) buffered = Math.max(buffered, video.buffered.end(i));
-            }
-        } catch (error) { /* Nothing buffered yet. */ }
-        p.buffered.style.width = (length > 0 ? Math.min(1, buffered / length) * 100 : 0) + '%';
-        p.elapsed.textContent = clock(time);
-        p.remaining.textContent = '-' + clock(Math.max(0, length - time));
-        var state = video.paused ? 'play' : 'pause';
-        if (p.toggle._state !== state) {
-            p.toggle._state = state;
-            p.toggle.innerHTML = '';
-            p.toggle.appendChild(icon(state));
-        }
-        var hls = Player.hls;
-        p.subtitles.classList.toggle('disabled', !hls || !(hls.subtitleTracks || []).length);
-        p.audio.classList.toggle('disabled', !hls || (hls.audioTracks || []).length < 2);
-        var segment = Player.skippable;
-        var upNext = Player.upNext;
-        var words = segment ? (segment.kind === 'recap' ? 'Skip Recap' : 'Skip Intro')
-            : upNext !== null && playback.next ? (Preferences.playNextEpisode && upNext > 0 ? 'Next Episode in ' + upNext : 'Next Episode')
-            : null;
-        p.action.classList.toggle('shown', !!words);
-        p.action.classList.toggle('disabled', !words);
-        if (words && p.action.textContent !== words) p.action.textContent = words;
-        if (!words && Nav.current === p.action) Nav.focus(p.toggle, { noScroll: true });
+        PlayerUi.draw();
     },
 };
-
-/** "English", or the track's own name. */
-function trackName(track) {
-    var name = String(track.name || '').replace(/ - (Default|Forced|SUBRIP|SRT|ASS|SSA|WEBVTT|VTT)\b/gi, '').trim();
-    return name || languageName(track.lang) || 'Track';
-}
-
-/** A list of tracks to choose from, over the player. */
-function trackMenu(title, list) {
-    var rows = list.map(function (choice, index) {
-        var row = focusable(h('div.list-row.compact', {}, h('div.list-words', {}, h('div.list-title', { text: choice[0] })),
-            choice[2] ? icon('check') : null), 'track-' + index, function () {
-            choice[1]();
-            App.closeDialog();
-            Player.showControls();
-            Player.draw();
-        });
-        if (choice[2]) row.setAttribute('data-first', '');
-        return row;
-    });
-    App.showDialog(h('div.dialog.side', {}, h('div.panel.tracks', {}, h('h3', { text: title }), h('div.list', {}, rows))));
-    Player.showControls();
-}

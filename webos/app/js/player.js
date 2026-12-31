@@ -62,6 +62,8 @@ var Player = {
     waitingSince: 0,
     /** Words over the picture while a new stream of it comes ("Switching to French…"), else null. */
     switching: null,
+    /** The restream asked for and not yet answered (its ticket), else 0. */
+    restreaming: 0,
     /** A few words over the picture, for a few seconds ("Skipped the intro"). */
     notice: null,
     noticeTimer: null,
@@ -127,13 +129,16 @@ var Player = {
             if (Player.what === 'book') App.changed();
         });
         video.addEventListener('play', function () {
+            // Played by a media key while only the Paused mark showed: the mark goes with the pause.
+            if (Player.what !== 'book') PlayerUi.played();
             Player.draw();
             if (Player.what === 'book') App.changed();
         });
         video.addEventListener('playing', function () {
             Player.startAt = null;
             Player.waitingSince = 0;
-            Player.switching = null;
+            // The stream that plays on while another is asked for keeps the words saying so.
+            if (!Player.restreaming) Player.switching = null;
             if (Player.pendingSeek !== null) {
                 video.currentTime = Player.pendingSeek;
                 Player.pendingSeek = null;
@@ -147,7 +152,7 @@ var Player = {
         // A new stream of a paused title: its picture is there, though it doesn't play.
         video.addEventListener('canplay', function () {
             Player.waitingSince = 0;
-            if (Player.switching && video.paused) Player.switching = null;
+            if (Player.switching && video.paused && !Player.restreaming) Player.switching = null;
             // A new stream while paused is at its start without playing: a seek now moves the picture, not the start.
             if (video.paused && Player.startAt !== null && !Player.onMetadata && Player.playback) {
                 Player.startAt = null;
@@ -195,6 +200,7 @@ var Player = {
         Player.pictureShown = false;
         Player.waitingSince = 0;
         Player.switching = null;
+        Player.restreaming = 0;
         Player.subtitles = null;
         Player.subtitlesPicked = false;
         Player.audioChoice = -1;
@@ -284,11 +290,15 @@ var Player = {
         Player.ticked = Date.now();
         Player.audioChoice = playback.audioIndex !== null ? playback.audioIndex : -1;
         Player.wantedAudio = Player.audioChoice;
-        if (!Player.attach(playback, at, true)) return;
+        // The audio the person's rules ask for, when this stream has another: that stream is asked for in its place,
+        // before this one loads, so the title starts in it.
+        var audio = playback.isBook ? null : Player.startingAudio(playback);
+        if (audio) Player.startAt = at;     // Nothing loaded says where it is, even at the start.
+        else if (!Player.attach(playback, at, true)) return;
         Player.reported = Date.now();
         Player.watch(playback);
-        // The audio and the subtitles the person's rules ask for, in this title.
-        if (!playback.isBook) Player.startingTracks(mine, playback);
+        // And the subtitles the person's rules ask for.
+        if (!playback.isBook) Player.startingTracks(mine, playback, at, audio);
         Player.draw();
         App.changed();
     },
@@ -315,21 +325,38 @@ var Player = {
             video.addEventListener('loadedmetadata', Player.onMetadata);
         } else if (window.Hls && Hls.isSupported()) {
             var recovered = 0;
+            var lastError = 0;
             var hls = new Hls({ startPosition: at, backBufferLength: 60, maxBufferLength: 40, subtitleDisplay: false,
                                 renderTextTracksNatively: true, enableWorker: true });
             Player.hls = hls;
             hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, function () {
-                if (Player.hls !== hls) return;
-                // As the person's rules or picks have them, not the stream's default.
-                Player.showTextSubtitles();
-                Player.draw();
+                // As the person's rules or picks have them, not the stream's default, which hls.js picks right after
+                // it says the tracks changed: so once it has.
+                setTimeout(function () {
+                    if (Player.hls !== hls) return;
+                    Player.showTextSubtitles();
+                    Player.draw();
+                }, 0);
             });
             hls.on(Hls.Events.ERROR, function (event, data) {
                 if (!data.fatal || Player.hls !== hls) return;
                 var detail = String(data.type || '').toLowerCase().replace(/error$/, ' error') + ' · ' +
                     String(data.details || 'an error').replace(/([A-Z])/g, ' $1').toLowerCase().trim();
                 if (playback.isBook) {
-                    return Player.failed('This didn’t play: ' + String(data.details || 'an error').replace(/([A-Z])/g, ' $1').toLowerCase().trim() + '.');
+                    // Errors a minute or more apart each recover in place; one that keeps coming back ends the book.
+                    if (Date.now() - lastError > 60000) recovered = 0;
+                    lastError = Date.now();
+                    if (recovered < 2 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                        recovered++;
+                        hls.recoverMediaError();
+                    } else if (recovered < 2 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                        recovered++;
+                        if (/^manifest/i.test(String(data.details))) hls.loadSource(address);
+                        else hls.startLoad();
+                    } else {
+                        Player.failed('This didn’t play: ' + String(data.details || 'an error').replace(/([A-Z])/g, ' $1').toLowerCase().trim() + '.');
+                    }
+                    return;
                 }
                 // A picture the TV couldn't make out is tried again on the spot, once; anything else is a new stream.
                 if (recovered < 1 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
@@ -394,6 +421,7 @@ var Player = {
         Player.wantedBurn = burn;
         Player.wantedCap = cap;
         Player.switching = saying;
+        Player.restreaming = ticket;
         Player.draw();
         return Player.ask(Player.what, Player.id, false, cap, burn, audio).then(function (reply) {
             var next = playbackOf(reply);
@@ -401,6 +429,7 @@ var Player = {
                 if (next) Player.abandoned(next);
                 return null;
             }
+            Player.restreaming = 0;
             if (!next) {
                 Player.switching = null;
                 Player.unwant();
@@ -411,6 +440,8 @@ var Player = {
             Player.report(true);
             clearInterval(Player.watcher);
             Player.playback = next;
+            // The subtitles shown, as the new stream lists them.
+            if (Player.subtitles) Player.subtitles = Player.sameSubtitles(next, Player.subtitles);
             Player.audioChoice = next.audioIndex !== null ? next.audioIndex : audio;
             Player.burn = burn;
             Player.cap = cap;
@@ -425,6 +456,7 @@ var Player = {
             return true;
         }, function (error) {
             if (mine !== Player.generation || ticket !== Player.restreams) return null;
+            Player.restreaming = 0;
             Player.switching = null;
             Player.unwant();
             Player.lastRefusal = error.message;
@@ -467,10 +499,12 @@ var Player = {
         if (Player.retries < 2 && Player.playback) {
             Player.retries++;
             var mine = Player.generation;
+            var broken = Player.playback;
             Player.switching = 'Trying again…';
             Player.draw();
             setTimeout(function () {
-                if (mine !== Player.generation || Player.trouble) return;
+                // A stream asked for before this broke (another audio, say) may have come since: that one plays.
+                if (mine !== Player.generation || Player.trouble || Player.playback !== broken) return;
                 Player.restream('Trying again…', at, undefined, undefined, undefined, playing).then(function (done) {
                     if (done === false) {
                         Player.stopped(words + (Player.retries >= 2 ? ' Prism tried again twice.' : ''), Player.lastRefusal || detail, at);
@@ -595,13 +629,22 @@ var Player = {
         hls.subtitleDisplay = index >= 0;
     },
 
-    /** A title's first audio and subtitles: those last picked in its show, else as Settings has them. Neither is kept. */
-    startingTracks: function (mine, playback) {
+    /** The audio a title should start in, when its stream has another: the one last picked in its show, else as
+     *  Settings has it. Null when the stream already has it, or the title hasn't got it. */
+    startingAudio: function (playback) {
         var picks = (playback.show && Preferences.tracks[playback.show]) || {};
         var wanted = picks.audio || (Preferences.audioLanguage !== 'original' ? Preferences.audioLanguage : null);
         var playing = TrackRules.playingAudio(playback);
-        var match = wanted && !TrackRules.sameLanguage(playing ? playing.language : '', wanted)
-            ? playback.audio.filter(function (a) { return TrackRules.sameLanguage(a.language, wanted); })[0] : null;
+        return wanted && !TrackRules.sameLanguage(playing ? playing.language : '', wanted)
+            ? playback.audio.filter(function (a) { return TrackRules.sameLanguage(a.language, wanted); })[0] || null : null;
+    },
+
+    /**
+     * A title's first subtitles, those last picked in its show, else as Settings has them; with `audio`, first the
+     * stream in that audio, in place of `playback`'s, which hasn't loaded (it does if that one is refused). Not kept.
+     */
+    startingTracks: function (mine, playback, at, audio) {
+        var picks = (playback.show && Preferences.tracks[playback.show]) || {};
         var then = function () {
             var now = Player.playback;
             if (!now || mine !== Player.generation || Player.subtitlesPicked) return;
@@ -609,8 +652,22 @@ var Player = {
             Player.showSubtitles(!words ? TrackRules.automaticSubtitles(now) : words === 'off' ? null
                 : TrackRules.best(now.subtitles.filter(function (s) { return TrackRules.sameLanguage(s.language, words); })));
         };
-        if (match) Player.restream('Switching to ' + TrackRules.audioName(match, playback) + '…', undefined, match.index).then(then);
-        else then();
+        if (!audio) return then();
+        Player.restream('Switching to ' + TrackRules.audioName(audio, playback) + '…', at, audio.index, undefined, undefined, true)
+            .then(function (done) {
+                if (done === false && mine === Player.generation && Player.playback === playback && !Player.trouble) {
+                    // Refused: the stream the title came with, in its own audio.
+                    if (!Player.attach(playback, at, true)) return;
+                }
+                if (done !== null) then();
+            });
+    },
+
+    /** These subtitles as `playback` lists them: a new stream's are new objects for the same tracks. */
+    sameSubtitles: function (playback, subtitles) {
+        return playback.subtitles.filter(function (s) {
+            return s.index === subtitles.index && !!s.burnIn === !!subtitles.burnIn;
+        })[0] || subtitles;
     },
 
     /** A few words over the picture, for four seconds. */
@@ -826,6 +883,7 @@ var Player = {
         Player.starting = false;
         Player.trouble = null;
         Player.switching = null;
+        Player.restreaming = 0;
         Player.skippable = null;
         Player.upNext = null;
         Player.what = null;

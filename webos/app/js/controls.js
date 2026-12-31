@@ -235,6 +235,13 @@ var PlayerUi = {
         PlayerUi.show('play');
     },
 
+    /** It plays again: the Paused mark, if it showed, goes. */
+    played: function () {
+        if (!PlayerUi.resting) return;
+        PlayerUi.resting = false;
+        PlayerUi.update();
+    },
+
     /** The mark somewhere else in the top left, so no part of the screen shows it for long. */
     moveRest: function () {
         PlayerUi.restMoved = Date.now();
@@ -425,7 +432,10 @@ var PlayerUi = {
         }
         if (key === 'stop') { Player.close(); return true; }
         if (key === 'rewind' || key === 'forward') {
-            if (ready) PlayerUi.nudge(key === 'forward', key, repeat);
+            if (ready) {
+                PlayerUi.resting = false;
+                PlayerUi.nudge(key === 'forward', key, repeat);
+            }
             return true;
         }
         if (key === 'back') return false;

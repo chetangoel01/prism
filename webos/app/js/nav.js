@@ -350,6 +350,8 @@ var Keys = {
     },
 
     up: function (event) {
+        // Left and Right let go, after the player's timeline moved while they were held.
+        if (Player.isOpen() && !App.dialog) Player.keyUp(KEYS[event.keyCode]);
         if (KEYS[event.keyCode] !== 'ok' || !Keys.holding) return;
         var el = Keys.holding;
         Keys.holding = null;

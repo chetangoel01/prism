@@ -71,13 +71,27 @@ SHOTS = {
     'books': ('tab:books', 6),
     'book': ('tab:books open:book', 7),
     'now-playing': ('tab:books play:book', 9),
+    'player-starting': ('play:movie at:60 ask:starting', 4),
     'player-movie': ('play:movie at:60', 12),
     'player-episode': ('play:episode', 12),
-    # The stand-in's episodes have an intro from 10 to 40 seconds and credits from 560: Skip Intro, then Next Episode.
+    # The stand-in's episodes have an intro from 10 to 40 seconds and credits from 560: Skip Intro, then Up Next.
     'player-intro': ('play:episode at:12', 12),
     'player-credits': ('play:episode at:562', 12),
+    # The player's other states, for their pictures: see webos/app/js/controls.js's PlayerUi.started.
+    'player-paused': ('play:movie at:60 ask:paused', 12),
+    'player-controls': ('play:movie at:60 ask:controls', 12),
+    'player-subtitles': ('play:movie at:60 ask:subtitles', 13),
+    'player-audio': ('play:movie at:60 ask:audio', 13),
+    'player-quality': ('play:movie at:60 ask:quality', 13),
+    'player-chapters': ('play:movie at:60 ask:chapters', 13),
+    'player-episodes': ('play:episode ask:episodes', 13),
+    'player-scrub': ('play:movie at:60 ask:scrub', 13),
+    'player-pointer': ('play:movie at:60 ask:pointer', 13),
+    'player-slow': ('play:movie at:60 ask:slow', 12),
+    'player-trouble': ('play:movie at:60 ask:trouble', 12),
+    'player-rest': ('play:movie at:60 ask:rest', 13),
 }
-# The remote's keys, as an LG remote sends them. "hold" presses and holds OK.
+# The remote's keys, as an LG remote sends them. "hold" presses and holds OK; "hold-right" holds Right for 3 seconds.
 KEYS = {'left': (37, 'ArrowLeft'), 'up': (38, 'ArrowUp'), 'right': (39, 'ArrowRight'), 'down': (40, 'ArrowDown'),
         'ok': (13, 'Enter'), 'back': (461, 'GoBack'), 'playPause': (179, 'MediaPlayPause')}
 # The remote's walk: (picture, keys pressed before it, seconds to wait after them).
@@ -88,8 +102,8 @@ WALK = [
     ('04-hold-for-more', ['hold'], 2),
     ('05-hold-closed', ['back'], 2),
     ('06-player', ['ok'], 10),
-    ('07-player-controls', ['down'], 2),
-    ('08-player-right', ['right'], 2),     # On the timeline, ten seconds on; on Skip Intro, to the controls.
+    ('07-player-controls', ['down'], 2),     # Up with Pause highlighted, or the corner's Skip Intro or Up Next.
+    ('08-player-right', ['right'], 2),
     ('09-controls-hidden', ['back'], 2),
     ('10-back-home', ['back'], 3),
     ('11-recently-added', ['down'], 2),
@@ -138,6 +152,40 @@ WALK = [
     ('49-genre-chosen', ['down', 'down', 'down', 'ok'], 3),
     ('50-filtered-grid', ['down'], 2),
     ('51-cleared', ['up', 'right', 'right', 'right', 'right', 'ok'], 3),
+]
+
+# The player with the remote, after the walk: (picture, keys pressed before it, seconds to wait after them), each list
+# from a start of its own. Pictures remote-player-<step>.png.
+PLAYER_WALK = [
+    ('play:movie at:60', [
+        ('01-playing', [], 0),
+        ('02-ok-pauses', ['ok'], 2),
+        ('03-subtitles-pill', ['right', 'right', 'right'], 1),
+        ('04-subtitles', ['ok'], 2),
+        ('05-english', ['down', 'ok'], 3),     # Text subtitles, the pill says English and has the highlight again.
+        ('06-audio', ['right', 'ok'], 2),
+        ('07-japanese', ['down', 'ok'], 8),     # Another language: the stream starts again from the same spot.
+        ('08-hidden', ['back'], 2),
+        ('09-two-rights', ['right', 'right'], 3),     # Twenty seconds on, once the presses stop.
+        ('10-held-right', ['hold-right'], 3),     # Faster while held; plays from there when let go.
+        ('11-timeline', ['up'], 1),
+        ('12-timeline-right', ['right'], 1),
+        ('13-timeline-ok', ['ok'], 3),
+        ('14-closed', ['back', 'back'], 3),
+    ]),
+    ('play:episode at:12', [
+        ('15-skip-intro', [], 0),
+        ('16-skipped', ['ok'], 3),
+        ('17-episodes-pill', ['down', 'right', 'right', 'right', 'right', 'right', 'right'], 1),
+        ('18-episodes', ['ok'], 3),
+        ('19-episodes-closed', ['back'], 2),
+    ]),
+    ('tab:settings', [
+        ('20-audio-language', ['down', 'down', 'ok'], 2),
+        ('21-audio-language-back', ['back'], 2),
+        ('22-subtitles-rule', ['down', 'ok'], 2),
+        ('23-subtitles-rule-back', ['back'], 2),
+    ]),
 ]
 
 
@@ -229,10 +277,16 @@ class Page:
         self.send('Page.navigate', url=self.app + ('?' + urllib.parse.urlencode({'state': words}) if words else ''))
 
     def key(self, name):
-        code, key = KEYS['ok' if name == 'hold' else name]
+        code, key = KEYS['ok' if name == 'hold' else name.replace('hold-', '')]
         press = dict(windowsVirtualKeyCode=code, nativeVirtualKeyCode=code, key=key, code=key)
         self.send('Input.dispatchKeyEvent', type='rawKeyDown', **press)
-        time.sleep(0.9 if name == 'hold' else 0.06)
+        if name.startswith('hold-'):
+            # As a remote repeats a held button: the same key again, marked as repeated, ten times a second.
+            for _ in range(30):
+                time.sleep(0.1)
+                self.send('Input.dispatchKeyEvent', type='rawKeyDown', autoRepeat=True, **press)
+        else:
+            time.sleep(0.9 if name == 'hold' else 0.06)
         self.send('Input.dispatchKeyEvent', type='keyUp', **press)
 
     def picture(self, path):
@@ -301,6 +355,21 @@ def walk(page):
         time.sleep(wait)
         page.picture(OUT / f'remote-{name}.png')
     kept_place(page)
+    player_walk(page)
+
+
+def player_walk(page):
+    """The player with the remote: OK pauses, Subtitles and Audio from their pills, Left and Right with the controls
+    down, the timeline, Skip Intro and Episodes; then Settings' Audio and Subtitles."""
+    for words, steps in PLAYER_WALK:
+        page.open(words)
+        time.sleep(12)
+        for name, keys, wait in steps:
+            for key in keys:
+                page.key(key)
+                time.sleep(0.6)
+            time.sleep(wait)
+            page.picture(OUT / f'remote-player-{name}.png')
 
 
 def kept_place(page):

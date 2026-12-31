@@ -49,7 +49,7 @@ var App = {
     /** The layer the remote speaks to: a dialog, the player or Now Playing, the newest page, else the screen under them. */
     layer: function () {
         if (App.dialog) return App.dialog.el;
-        if (Player.onScreen()) return Player.el;
+        if (Player.onScreen()) return Player.layer();
         if (App.pages.length) return App.pages[App.pages.length - 1].el;
         return App.main;
     },

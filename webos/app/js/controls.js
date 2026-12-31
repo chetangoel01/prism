@@ -382,7 +382,8 @@ var PlayerUi = {
         if (PlayerUi.controls && idle && !Player.video.paused && now - PlayerUi.touched > 5000 && !(Nav.pointer && PlayerUi.pointerOver)
                 && !PlayerUi.previewHeld) {
             PlayerUi.hide();
-        } else if (PlayerUi.controls && idle && Player.video.paused && now - PlayerUi.touched > 60000) {
+        } else if (!PlayerUi.resting && idle && Player.video.paused && now - PlayerUi.touched > 60000) {
+            // Paused a minute, with the controls up or put away: only the small moving mark stays on the screen.
             PlayerUi.rest();
         } else if (PlayerUi.resting && now - PlayerUi.restMoved > 20000) {
             PlayerUi.moveRest();
@@ -433,7 +434,8 @@ var PlayerUi = {
         if (key === 'stop') { Player.close(); return true; }
         if (key === 'rewind' || key === 'forward') {
             if (ready) {
-                PlayerUi.resting = false;
+                // From the Paused mark: the controls come back, so the mark returns a minute after the move.
+                if (PlayerUi.resting) PlayerUi.wake();
                 PlayerUi.nudge(key === 'forward', key, repeat);
             }
             return true;

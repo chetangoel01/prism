@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 23     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 24     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -10127,6 +10127,8 @@ KINDS = ('iphone', 'ipad', 'mac', 'appletv', 'googletv', 'lgtv')
 CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'     # No 0, O, 1 or I to misread.
 CODE_SECONDS = 600
 CODE_TRIES = 5
+REVIEW_CODE_DEVICES = 10     # A code for App Review (--review-code): how many devices it pairs,
+REVIEW_CODE_MOST_DAYS = 30   # and for how long at most.
 JOIN_SECONDS = 300
 JOIN_MOST = 5
 PUBLIC_JOIN_MOST = 2     # Of those, asked over the internet, at the public door; counted apart, so they can't fill the rest.
@@ -10502,6 +10504,25 @@ def pairing_code():
                                                                       'code': shown})}
 
 
+def review_code(days):
+    """A code for App Review, or anyone else trying a demo server over the internet: it pairs up to ten devices, for the
+    days given (at most 30), beside the owner's own one-time code. Each device it pairs gets its own key and is listed as
+    any other. Only with the public door on, as that is where they connect from; --review-code off ends it."""
+    if days == 'off':
+        with phones_file() as state:
+            state.pop('reviewCode', None)
+        return None
+    public = str(front_door().get('publicAddress') or '')
+    if not public:
+        raise Refused('A code for App Review needs the public door. Turn it on with setup first '
+                      '(MEDIA_MANAGER_PUBLIC_PORT, see README).')
+    code = ''.join(secrets.choice(CODE_LETTERS) for _ in range(8))
+    expires = time.time() + int(days) * 86400
+    with phones_file() as state:
+        state['reviewCode'] = {'hash': a_hash_of(code), 'expires': expires, 'left': REVIEW_CODE_DEVICES}
+    return {'code': f'{code[:4]}-{code[4:]}', 'public': public, 'expires': expires}
+
+
 def pair_mac(name, model):
     """A Mac that calls over ssh with its own key gets a front door key too, as Connect would give it, so its calls go
     over HTTP to the helper kept loaded there: a call over ssh takes about 0.7 s before the helper starts, one through
@@ -10552,18 +10573,28 @@ def redeem(code, name, kind=None, public=False):
     letters = re.sub('[^A-Z0-9]', '', code.upper())
     with phones_file() as state:
         shown = state.get('code')
-        if not shown or shown['expires'] < time.time():
-            state.pop('code', None)
+        if shown and shown['expires'] < time.time():
+            state.pop('code')
+            shown = None
+        # App Review's code (review_code()), kept apart: the owner's can't end it, nor its wrong tries the owner's.
+        review = state.get('reviewCode')
+        if review and (review['expires'] < time.time() or review['left'] < 1):
+            state.pop('reviewCode')
+            review = None
+        if shown and hmac.compare_digest(a_hash_of(letters), shown['hash']):
+            del state['code']
+        elif review and hmac.compare_digest(a_hash_of(letters), review['hash']):
+            review['left'] -= 1
+        elif not shown and not review:
             raise Refused('That code has expired. Make a new one on a Mac, in Settings → Devices.')
-        if not hmac.compare_digest(a_hash_of(letters), shown['hash']):
-            if public:
-                raise Refused('That code isn’t right. Check it and try again.')
+        elif public or not shown:
+            raise Refused('That code isn’t right. Check it and try again.')
+        else:
             shown['tries'] += 1
             if shown['tries'] >= CODE_TRIES:
                 state.pop('code')
                 raise Refused('That code isn’t right, and it has now stopped working. Make a new one on a Mac.')
             raise Refused('That code isn’t right. Check it and try again.')
-        del state['code']
         key = secrets.token_urlsafe(32)
         phone = {'id': secrets.token_hex(4), 'name': name.strip(), 'key': a_hash_of(key), 'added': int(time.time())}
         if kind in KINDS and kind != 'mac':
@@ -11353,6 +11384,22 @@ def main():
         return
     if sys.argv[1:] == ['--text-subtitles-reader']:     # The install makes Vision's reader once, ahead of any title.
         sys.exit(0 if vision_languages() else 'Vision’s reader couldn’t be made: Xcode’s Swift compiler is needed.')
+    if sys.argv[1:2] == ['--review-code'] and len(sys.argv) == 3 \
+            and (sys.argv[2] == 'off' or sys.argv[2].isdigit() and 1 <= int(sys.argv[2]) <= REVIEW_CODE_MOST_DAYS):
+        try:
+            made = review_code(sys.argv[2])
+        except Refused as error:
+            sys.exit(str(error))
+        if made:
+            until = time.strftime('%B %-d, %Y, %H:%M', time.localtime(made['expires']))
+            print(f"Code for App Review: {made['code']} (pairs up to {REVIEW_CODE_DEVICES} iPhones and iPads, until {until})\n"
+                  f"Server: {made['public']}\n"
+                  "In Prism: Enter Address, type the server, then Use a Code Instead. End it with --review-code off.")
+        else:
+            print('The code for App Review no longer works. Devices it paired keep their keys: remove them in Settings → Devices.')
+        return
+    if sys.argv[1:2] == ['--review-code']:
+        sys.exit(f'Say for how many days, 1 to {REVIEW_CODE_MOST_DAYS}, or off: --review-code 14')
     if sys.argv[1:] == ['--pair']:
         try:
             made = pairing_code()

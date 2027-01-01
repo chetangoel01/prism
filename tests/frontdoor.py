@@ -560,11 +560,62 @@ def public_door(server, mac):
     check("Wrong codes tried there don't end the owner's code: it still pairs, there too",
           paired[0] == 200 and key_paired and out('POST', '/call', {'action': 'serverInfo'}, key=key_paired)[0] == 200, paired)
     server.helper({'action': 'unpair', 'id': (paired[1].get('data') or {}).get('id', '')})
+    review_code(server, out)
     check('Called off with its ticket, an ask is gone',
           not any(r['address'].startswith('198.51.100.') for r in server.requests()), server.requests())
     check('It answers nothing else', out('GET', '/devices')[0] == 404 and out('OPTIONS', '/call')[0] == 404
           and out('PUT', '/call')[0] in (404, 501))
     server.helper({'action': 'removeDevice', 'id': answer.get('id', '')})
+
+
+def review_code(server, out):
+    """A code for App Review (helper.py --review-code): several devices, for days, beside the owner's own code."""
+    def made(*words):
+        return subprocess.run([str(server.state / 'helper.py'), '--review-code', *words], capture_output=True, text=True,
+                              timeout=30, env=plain_environment(HOME=str(server.home)))
+
+    shown = made('14')
+    found = re.search(r'Code for App Review: ([A-Z0-9-]{9})', shown.stdout)
+    check("A code for App Review is made with the public door on, and names the public door's address",
+          shown.returncode == 0 and found and f'Server: {PUBLIC_URL}' in shown.stdout, shown.stdout + shown.stderr)
+    code = found.group(1) if found else 'XXXX-XXXX'
+    check('It takes a number of days up to 30, or off', made('31').returncode != 0 and made('0').returncode != 0
+          and made().returncode != 0)
+    owners = server.helper({'action': 'pairingCode'}).get('data') or {}
+    paired = [out('POST', '/pair', {'code': code, 'name': f'Review iPhone {n}', 'kind': 'iphone'}, address=f'198.51.100.{40 + n}')
+              for n in range(2)]
+    keys = [(reply.get('data') or {}).get('key', '') for _, reply in paired]
+    check('It pairs more than one device there, each with its own key that calls the helper',
+          [status for status, _ in paired] == [200, 200] and all(keys) and keys[0] != keys[1]
+          and all(out('POST', '/call', {'action': 'serverInfo'}, key=key)[0] == 200 for key in keys), paired)
+    kept = json.loads((server.state / 'phones.json').read_text())
+    check('It counts the devices it pairs, and keeps only a hash of itself',
+          kept.get('reviewCode', {}).get('left') == 8 and code.replace('-', '') not in json.dumps(kept), kept.get('reviewCode'))
+    wrong = [out('POST', '/pair', {'code': 'XXXX-XXXX', 'name': 'x', 'kind': 'iphone'}, address='198.51.100.50')[1]
+             .get('message') for _ in range(6)]
+    owner = server.ask('POST', '/pair', {'code': owners.get('code'), 'name': 'Owner iPad', 'kind': 'ipad'})
+    check("Neither ends the other: wrong tries leave it, and the owner's one-time code still pairs beside it",
+          wrong == ['That code isn’t right. Check it and try again.'] * 6 and owner[0] == 200
+          and out('POST', '/pair', {'code': code, 'name': 'Review iPad', 'kind': 'ipad'}, address='198.51.100.51')[0] == 200,
+          [wrong, owner])
+    kept = json.loads((server.state / 'phones.json').read_text())
+    kept['reviewCode']['expires'] = time.time() - 1
+    (server.state / 'phones.json').write_text(json.dumps(kept))
+    status, reply = out('POST', '/pair', {'code': code, 'name': 'Late iPhone', 'kind': 'iphone'}, address='198.51.100.52')
+    check('Past its days it pairs nothing', reply.get('ok') is False and 'expired' in reply.get('message', ''), reply)
+    made('14')
+    ended = made('off')
+    check('--review-code off ends it at once', ended.returncode == 0 and 'no longer works' in ended.stdout
+          and 'reviewCode' not in json.loads((server.state / 'phones.json').read_text()), ended.stdout + ended.stderr)
+    door = json.loads((server.state / 'frontdoor.json').read_text())
+    (server.state / 'frontdoor.json').write_text(json.dumps({k: v for k, v in door.items() if k != 'publicAddress'}))
+    refused = made('14')
+    (server.state / 'frontdoor.json').write_text(json.dumps(door))
+    check('Without the public door it makes no code', refused.returncode != 0 and 'needs the public door' in refused.stderr,
+          refused.stdout + refused.stderr)
+    for device in server.helper({'action': 'devices'})['data']['devices']:
+        if device.get('name', '').startswith(('Review ', 'Owner iPad')):
+            server.helper({'action': 'removeDevice', 'id': device['id']})
 
 
 def joining_answers(server):

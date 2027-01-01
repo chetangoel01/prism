@@ -57,7 +57,7 @@ import SwiftUI
     private(set) var events: [Event] = []
     /// The answers file as the app wrote it: media, name and vpn.
     private(set) var answers: [String: String] = [:]
-    /// Its answer for TVs on this home network, which connect through the front door's door there, without Tailscale.
+    /// Its answer for TVs, iPhones and iPads on this home network, which connect through the front door's door there, without Tailscale.
     private(set) var tvs = false
     /// Its answer for what the server is for, in setup's words and order: movies, shows and books. None from a Prism
     /// from before it asked, and setup keeps the kinds given before.

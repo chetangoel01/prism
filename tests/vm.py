@@ -916,8 +916,8 @@ NEEDS = {'movies': ('jellyfin', 'radarr', 'seerr', 'bazarr'), 'shows': ('jellyfi
 QUESTIONS = [*((kind, rf'{word}\? \[[yY]/[nN]\] ', '') for kind, word in KINDS.items()),
              ('media folder', r'should your .* go\? ', ''), ('server name', r'call this server\? ', 'Media Server'),
              ('VPN config', r'WireGuard config file\? ', '')]
-if not DOCKER:     # On a Mac, last: whether TVs on its home network use it, through the front door's door there.
-    QUESTIONS.append(('TVs', r'TVs on this home network use the server\? .*\[[yY]/[nN]\] ', ''))
+if not DOCKER:     # On a Mac, last: whether TVs, iPhones and iPads on its home network use it, through the front door's door there.
+    QUESTIONS.append(('TVs', r'on this home network use the server without Tailscale\? \[[yY]/[nN]\] ', ''))
 SETUP_INI = f'{HOME}/media-server/data/qbittorrent/qBittorrent/config/qBittorrent.ini'
 VPN_LOG = '/Library/Logs/media-manager-vpn.log'
 BOOT_CAPTURE = '/Library/LaunchDaemons/local.media-manager-test.capture.plist'     # tcpdump from boot.

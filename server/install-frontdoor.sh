@@ -123,7 +123,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
 done
 curl -s -o /dev/null "http://127.0.0.1:$PORT/" || { echo "The front door did not start. See $LOG."; exit 1; }
-[ -z "$LAN" ] || echo "TVs on this home network reach the front door at port $LAN, and its streams at $((LAN + 1))."
+[ -z "$LAN" ] || echo "TVs, iPhones and iPads on this home network reach the front door at port $LAN, and its streams at $((LAN + 1))."
 [ -f "$STATE/frontdoor-key" ] && grep ' Calls ' "$LOG" | tail -n 1
 
 # Adds these entries; serve's other entries stay. The forward starts each connection with a PROXY line. HTTPS at the

@@ -610,9 +610,9 @@ either one's is higher (a file without the line counts as 0).
   Proton VPN; on Linux it has to be Proton VPN, the provider Gluetun asks for the port. The config can be skipped: the
   server then streams and takes requests but doesn't download, and running setup again with a config turns downloads on.
   A path to no file, or to a file that isn't a WireGuard config, is asked for again, and a file dragged in from Finder
-  works. Run again, Return keeps the tunnel (on Linux, Gluetun's key) from before. On a Mac, last, whether TVs on its
-  home network use the server: yes opens the front door's door for them (see [The TV apps](#the-tv-apps)), and run
-  again, Return keeps the answer from before. On Linux a media folder with an
+  works. Run again, Return keeps the tunnel (on Linux, Gluetun's key) from before. On a Mac, last, whether TVs, iPhones
+  or iPads on its home network use the server without Tailscale: yes opens the front door's door for them (see [The TV
+  apps](#the-tv-apps)), and run again, Return keeps the answer from before. On Linux a media folder with an
   apostrophe in its path is asked for again, as Docker can't be given one. A media folder in Documents, Desktop
   or Downloads, which macOS asks each service about, gets a word on that before setup makes anything there, and "Use it
   anyway? [Y/n]".
@@ -692,8 +692,8 @@ says so; setup writes its own files whole or not at all.
 
 Set Up writes the answers to `~/media-server/state/setup-answers.json` (mode 600): `media`, the folder's full path,
 `name`, `vpn`, the path of the app's copy of the WireGuard file, `~/media-server/state/setup-vpn.conf` (mode 600,
-deleted once the tunnel has its own), or null, and `tvs`, true or false, whether TVs on the home network use the
-server, and `kinds`, what the server is for: one or more of `movies`, `shows` and `books`. Without `tvs`, as from a
+deleted once the tunnel has its own), or null, and `tvs`, true or false, whether TVs, iPhones and iPads on the home
+network use the server without Tailscale, and `kinds`, what the server is for: one or more of `movies`, `shows` and `books`. Without `tvs`, as from a
 Prism from before it, the front door keeps the door it had; without `kinds`, setup keeps the ones given before, or on a
 server set up before it asked, all three. The app makes a folder for each kind and `downloads` in the folder, so setup
 never touches it and macOS asks only about the programs that use it. It copies its own `setup.sh` and `server/`

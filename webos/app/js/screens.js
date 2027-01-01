@@ -447,14 +447,14 @@ function codeScreen(state) {
 // The tabs
 
 /**
- * Along the top, as on Google TV: Home, Movies, TV Shows, Bollywood, Audiobooks, Discover, Downloads, Search and
+ * Along the top, as on Google TV: Home, Movies, TV Shows, Audiobooks, Discover, Downloads, Search and
  * Settings. Each tab keeps its place while another
  * shows. Audiobooks shows once the server has audiobooks, as it had them last time until they are read, so the tabs
  * don't move under the highlight. Moving along the tabs shows each; Down goes into what's under it. Back from a tab's content goes up to the
  * tabs (and its content back to its top), from another tab to Home, and from Home it leaves the app, as LG asks.
  */
 var Tabs = {
-    names: [['home', 'Home'], ['movies', 'Movies'], ['shows', 'TV Shows'], ['bollywood', 'Bollywood'], ['books', 'Audiobooks'],
+    names: [['home', 'Home'], ['movies', 'Movies'], ['shows', 'TV Shows'], ['books', 'Audiobooks'],
             ['discover', 'Discover'], ['downloads', 'Downloads'], ['search', 'Search'], ['settings', 'Settings']],
     selected: 0,
     el: null,
@@ -469,6 +469,7 @@ var Tabs = {
         var index = Tabs.names.map(function (n) { return n[0]; }).indexOf(wanted);
         Tabs.selected = index >= 0 ? index : 0;
         Tabs.searchText = Preview.word('search') || '';
+        if (Preview.word('bollywood') === 'on') Bollywood.on = true;
         Tabs.zones = {};
         Tabs.views = {};
         Tabs.stale = {};
@@ -518,7 +519,7 @@ var Tabs = {
         });
         var name = Tabs.names[Tabs.selected][0];
         if (name === 'discover') Discover.entered();
-        if (name === 'bollywood') Bollywood.entered();
+        if (name === 'discover' && Bollywood.on) Bollywood.entered();
         if (name === 'books') Books.entered();
         if (!Tabs.views[name]) {
             Tabs.views[name] = Tabs.make(name);
@@ -538,7 +539,7 @@ var Tabs = {
 
     make: function (name) {
         var view = name === 'home' ? homeView() : name === 'movies' ? libraryView(false) : name === 'shows' ? libraryView(true)
-            : name === 'bollywood' ? bollywoodView() : name === 'books' ? booksView() : name === 'discover' ? discoverView() : name === 'downloads' ? downloadsView()
+            : name === 'books' ? booksView() : name === 'discover' ? discoverView() : name === 'downloads' ? downloadsView()
             : name === 'search' ? searchView() : settingsView();
         Array.prototype.forEach.call(view.querySelectorAll('[data-scroll="y"]'), function (scroller) {
             scroller.addEventListener('scroll', Tabs.updateAway);

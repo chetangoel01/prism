@@ -1,5 +1,5 @@
 /*
- * Prism on an LG TV: Connect until the TV has a key, then the tabs (Home, Movies, TV Shows, Bollywood, Audiobooks,
+ * Prism on an LG TV: Connect until the TV has a key, then the tabs (Home, Movies, TV Shows, Audiobooks,
  * Discover, Downloads, Search, Settings), with pages over them, and the player or an audiobook's Now Playing over everything. As
  * the Google TV app's MainActivity.
  *
@@ -222,7 +222,7 @@ var App = {
 
     /** A preview's "open:" a movie, a show, a title from Discover, a person, a top list, Explore's titles, a Bollywood
      *  row's See All ("open:bollywood-list row:N") or a book, "play:" a movie, an episode or a book, once what they need is
-     *  read, and the library's filters. */
+     *  read, and the library's filters. ("bollywood:on", Discover's switch, is read with the tabs.) */
     openPreview: function () {
         var library = Store.library;
         // Not before the first read is all in: Continue Watching, which "play:episode" plays from, comes last.

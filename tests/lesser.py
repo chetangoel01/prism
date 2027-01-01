@@ -133,7 +133,7 @@ def run(h, selector):
     check('Library: a season of different lesser copies', seasons[2].get('note') == '2 episodes: only a lesser copy was available; still looking for a better one',
           json.dumps(seasons[2]))
     check('Library: no note without settled.json', all('note' not in s for s in h.library_show(show)['seasons']))
-    # The language each was made in, for the TVs' language filter and Bollywood tab.
+    # The language each was made in, for the TVs' language filter and Discover's Bollywood switch.
     check('Library: a movie\'s original language', h.library_movie({**movie(1, 11), 'originalLanguage': {'id': 26, 'name': 'Hindi'}})['language'] == 'Hindi')
     check('Library: a show\'s original language', h.library_show({**show, 'originalLanguage': {'id': 1, 'name': 'English'}})['language'] == 'English')
     check('Library: none when Radarr doesn\'t know it', h.library_movie(movie(1, 11))['language'] == ''

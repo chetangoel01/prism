@@ -212,8 +212,8 @@ data class Genre(val name: String, val movie: Int?, val tv: Int?) {
 }
 
 /**
- * What a list page shows: a top list, or Explore's titles, by genre, by streaming service, Bollywood's (Hindi films), or
- * every movie or show. `choice` is what it opens with; Bollywood's language stays Hindi and its titles movies.
+ * What a list page shows: a top list, or Explore's titles, by genre, by streaming service, Bollywood's (Hindi movies
+ * and shows), or every movie or show. `choice` is what it opens with; Bollywood's language stays Hindi.
  */
 data class Listing(val name: String, val chart: String? = null, val genre: Genre? = null, val service: Service? = null,
                    val choice: ExploreChoice? = null, val bollywood: Boolean = false) {
@@ -223,11 +223,11 @@ data class Listing(val name: String, val chart: String? = null, val genre: Genre
         get() = ExploreChoice(type = if (genre != null && genre.movie == null) "tv" else "movie", genre = genre, service = service,
                               language = if (bollywood) BOLLYWOOD else null)
 
-    /** What it opens with: the choice given (a Bollywood row's), else what it is for. */
+    /** What it opens with: the choice given (a row's See All, or All Shows), else what it is for. */
     val start: ExploreChoice get() = choice ?: base
 }
 
-/** Bollywood's films, by the language TMDB says they were made in. */
+/** Bollywood's movies and shows, by the language TMDB says they were made in. */
 const val BOLLYWOOD = "hi"
 
 /** Explore's titles: movies or shows in one order, narrowed by any of genre, decade, lowest score, streaming service and
@@ -360,24 +360,31 @@ object Discover {
 }
 
 /**
- * Bollywood's tab, read from the server: Hindi films from Explore, each row one of its choices, and the films the
- * library has that were made in Hindi (from the library itself). Read once for each server, and again after an hour.
+ * Bollywood: Discover narrowed by its switch to titles made in Hindi. Movies and shows from Explore, each row one of its
+ * choices, and the movies and shows the library has that were made in Hindi (from the library itself). The switch is
+ * kept while the app runs and forgotten with the server; the rows are read once for each server, and again after an hour.
  */
 object Bollywood {
+    /** Whether Discover shows Bollywood's titles, not everything. */
+    var on by mutableStateOf(false)
+
     /** A row: its name and the choice behind it, which See All opens with every filter. */
     class Row(val name: String, val choice: ExploreChoice)
 
     val ROWS = listOf(
-        Row("Popular", ExploreChoice(language = BOLLYWOOD)),
-        Row("New Releases", ExploreChoice(sort = "new", language = BOLLYWOOD)),
-        Row("Top Rated", ExploreChoice(sort = "top", language = BOLLYWOOD)),
+        Row("Popular Movies", ExploreChoice(language = BOLLYWOOD)),
+        Row("Popular Shows", ExploreChoice(type = "tv", language = BOLLYWOOD)),
+        Row("New Movies", ExploreChoice(sort = "new", language = BOLLYWOOD)),
+        Row("New Shows", ExploreChoice(type = "tv", sort = "new", language = BOLLYWOOD)),
+        Row("Top Rated Movies", ExploreChoice(sort = "top", language = BOLLYWOOD)),
+        Row("Top Rated Shows", ExploreChoice(type = "tv", sort = "top", language = BOLLYWOOD)),
         Row("Best of the 2010s", ExploreChoice(sort = "top", decade = 2010, language = BOLLYWOOD)),
         Row("Best of the 2000s", ExploreChoice(sort = "top", decade = 2000, language = BOLLYWOOD)),
         Row("Best of the ’90s", ExploreChoice(sort = "top", decade = 1990, language = BOLLYWOOD)),
         Row("Best of the ’70s", ExploreChoice(sort = "top", decade = 1970, language = BOLLYWOOD)),
     )
 
-    /** The genres it offers to browse, as TMDB names them for movies, where the server's list has them. */
+    /** The genres it offers to browse, as TMDB names them, where the server's list has them. */
     val GENRES = listOf("Romance", "Comedy", "Drama", "Action", "Thriller", "Crime", "Family", "Music", "History")
 
     /** Each row's titles, by its name, once read; a row Seerr gave nothing for is empty, and one it couldn't read is
@@ -389,15 +396,24 @@ object Bollywood {
     private var readAt = 0L
 
     fun clear() {
+        on = false
         rows = null
         failure = null
         readAt = 0L
     }
 
-    /** The films in the library made in Hindi, as the server names the language, newest first. */
-    fun owned(library: Library): List<Movie> = library.movies.filter { it.language == "Hindi" }.sortedByDescending { it.added }
+    /** The movies and shows in the library made in Hindi, as the server names the language, newest first. */
+    fun owned(library: Library): List<Any> = (library.movies.filter { it.language == "Hindi" }.map { it to it.added } +
+        library.shows.filter { it.language == "Hindi" }.map { it to it.added }).sortedByDescending { it.second }.map { it.first }
 
-    /** Every row at once, a few calls at a time; the tab shows them as they all come. */
+    /** The big pictures: the most popular movies and shows with a backdrop. */
+    fun featured(): List<Found> {
+        val read = rows ?: return emptyList()
+        fun popular(row: String, most: Int) = read[row].orEmpty().filter { it.backdrop != null }.take(most)
+        return (popular("Popular Movies", 4) + popular("Popular Shows", 2)).distinctBy { it.key }
+    }
+
+    /** Every row at once, a few calls at a time; Discover shows them as they all come. */
     suspend fun load(again: Boolean = false) {
         if (rows != null && !again && System.currentTimeMillis() - readAt < 3_600_000) return
         val pairing = Connection.pairing
@@ -416,7 +432,7 @@ object Bollywood {
             if (rows == null) failure = failures.firstOrNull()?.ifEmpty { null } ?: "Bollywood couldn’t be read from ${Connection.serverName}."
             return
         }
-        // A row that couldn't be read keeps what it had, and is read again the next time the tab opens, not an hour on.
+        // A row that couldn't be read keeps what it had, and is read again the next time Bollywood shows, not an hour on.
         rows = rows.orEmpty() + read.mapNotNull { (name, found) -> found?.let { name to it } }
         failure = null
         readAt = if (failures.isEmpty()) System.currentTimeMillis() else 0L

@@ -211,7 +211,7 @@ function exploreFilters(page, services) {
         Object.keys(fields).forEach(function (key) { next[key] = fields[key]; });
         listChoose(page, next);
     }
-    var both = !page.bollywood && (!page.genre || (page.genre.movie !== null && page.genre.tv !== null));
+    var both = !page.genre || (page.genre.movie !== null && page.genre.tv !== null);
     var genres = Discover.genres.filter(function (genre) { return choice.type === 'movie' ? genre.movie !== null : genre.tv !== null; });
     var filters = [];
     if (both) {

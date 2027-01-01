@@ -182,8 +182,9 @@ downloading and finding copies of, and pauses, resumes or takes one off the list
 
 On Google TV and LG, Movies and TV Shows open with a row of filters: Sort By, Genre, Decade, Language (when the
 library has more than one) and, for movies, Watched, with Clear and a count while any narrows the list. Discover's lists
-by genre or streaming service filter as the phone's Explore does. A Bollywood tab after TV Shows has popular Hindi
-films, the server's own films made in Hindi, and rows of Hindi films to ask for.
+by genre or streaming service filter as the phone's Explore does. A switch under Discover's big pictures turns it to
+Bollywood: popular Hindi movies and shows, the server's own made in Hindi, rows of them to ask for, and the streaming
+services' and genres' Hindi titles.
 
 A TV reaches the server over the home network, not Tailscale: the front door's door for TVs (`frontdoor.py --lan-port`)
 answers only addresses on the same network, over HTTPS with the server's own certificate, which the TV trusts the first

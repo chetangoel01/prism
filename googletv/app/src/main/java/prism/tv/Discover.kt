@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +53,7 @@ import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Carousel
 import androidx.tv.material3.CarouselDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.FilterChip
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import androidx.tv.material3.rememberCarouselState
@@ -60,78 +62,173 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Discover, as the iPhone's: what's trending in big pictures at the top, then Your Requests, Trending, Because You
- * Watched, Coming Soon, Popular Movies and Popular Shows, then the top lists, streaming services and genres to browse.
- * A title opens its page, where it is asked for; pressing and holding a movie asks for it from the row.
+ * Discover, as the iPhone's: what's trending in big pictures at the top, then a switch between everything and only
+ * Bollywood's titles, then Your Requests, Trending, Because You Watched, Coming Soon, Popular Movies and Popular Shows,
+ * then the top lists, streaming services and genres to browse. A title opens its page, where it is asked for; pressing
+ * and holding a movie asks for it from the row.
  */
 @Composable
 fun DiscoverScreen() {
     LaunchedEffect(Connection.pairing) { if (Discover.rows == null) Discover.load() else Discover.loadRequests() }
-    val rows = Discover.rows ?: return Waiting(Discover.failure)
+    LaunchedEffect(Connection.pairing, Bollywood.on) {
+        if (Bollywood.on) {
+            Discover.loadGenres()
+            Bollywood.load()
+        }
+    }
+    val rows = Discover.rows
+    // Bollywood doesn't wait on Discover's own rows, and its switch stays on screen while its rows are read.
+    if (rows == null && !Bollywood.on) return Waiting(Discover.failure)
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var choices by remember { mutableStateOf<Choices?>(null) }
     FollowTabScroll(list)
-    // Back up at the big pictures, the whole of them shows again, as on Home.
+    // Back up at the big pictures or the switch under them, the whole of the pictures shows again, as on Home.
     val atTop = Modifier.onFocusChanged {
         if (it.hasFocus) scope.launch {
             delay(60)
             list.animateScrollToItem(0)
         }
     }
-    val featured = rows.featured.distinctBy { it.key }
+    val featured = if (Bollywood.on) Bollywood.featured() else rows?.featured.orEmpty().distinctBy { it.key }
+    val choose: (Choices) -> Unit = { choices = it }
     CompositionLocalProvider(LocalBringIntoViewSpec provides HomeScroll) {
         LazyColumn(Modifier.fillMaxSize(), state = list,
             contentPadding = PaddingValues(top = if (featured.isEmpty()) TvLook.underTabs else 0.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (featured.isNotEmpty()) item(key = "featured") { Box(atTop) { Featured(featured) } }
-            val asked = Discover.asked.filter { it.found != null }.distinctBy { it.found?.key }
-            if (asked.isNotEmpty()) {
-                shelf("Your Requests") {
-                    items(asked, key = { it.found?.key ?: it.title }) { item ->
-                        PosterCard(item.picture, item.title, item.note, onClick = { item.found?.let { pages.add(Page.OfTitle(it)) } })
-                    }
+            // Always the first item and the switch the second, so the big pictures coming or going keep the switch,
+            // and focus on it, in its place.
+            item(key = "featured") {
+                if (featured.isNotEmpty()) Box(atTop) {
+                    key(Bollywood.on) { Featured(featured, if (Bollywood.on) "Popular in Bollywood" else "Trending") }
                 }
             }
-            titles("Trending", rows.trending) { choices = it }
-            for ((name, found) in rows.because) titles("Because You Watched $name", found) { choices = it }
-            val coming = rows.coming.distinctBy { it.key }
-            if (coming.isNotEmpty()) {
-                shelf("Coming Soon") {
-                    items(coming, key = { it.key }) { title ->
-                        WideCard(title.backdrop?.let { "wide:$it" } ?: title.picture, title.title, title.coming.ifEmpty { title.year },
-                            progress = null, onClick = { pages.add(Page.OfTitle(title)) },
-                            onLongClick = quickRequest(title) { choices = it })
-                    }
-                }
+            item(key = "switch") { BollywoodSwitch(atTop) }
+            if (Bollywood.on) bollywood(rows?.services.orEmpty(), Store.library?.let { Bollywood.owned(it) }.orEmpty(), choose)
+            else if (rows != null) everything(rows, choose)
+        }
+    }
+    choices?.let { ChoicesDialog(it) { choices = null } }
+}
+
+/** Under the big pictures: everything, or only Bollywood's titles (made in Hindi), movies and shows alike. Focus stays
+ *  on it while the screen under it changes. */
+@Composable
+private fun BollywoodSwitch(modifier: Modifier) {
+    Row(modifier.fillMaxWidth().padding(horizontal = TvLook.margin, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FilterChip(selected = !Bollywood.on, onClick = { Bollywood.on = false }) { Text("Everything", maxLines = 1) }
+        FilterChip(selected = Bollywood.on, onClick = { Bollywood.on = true }) { Text("Bollywood", maxLines = 1) }
+    }
+}
+
+/** Discover's own rows, for everything. */
+private fun LazyListScope.everything(rows: Discovery, choose: (Choices) -> Unit) {
+    val asked = Discover.asked.filter { it.found != null }.distinctBy { it.found?.key }
+    if (asked.isNotEmpty()) {
+        shelf("Your Requests") {
+            items(asked, key = { it.found?.key ?: it.title }) { item ->
+                PosterCard(item.picture, item.title, item.note, onClick = { item.found?.let { pages.add(Page.OfTitle(it)) } })
             }
-            titles("Popular Movies", rows.movies) { choices = it }
-            titles("Popular Shows", rows.shows) { choices = it }
-            if (rows.charts.isNotEmpty()) {
-                shelf("Top Lists") {
-                    items(rows.charts, key = { it.id }) { chart ->
-                        ListCard(chart.pictures, chart.name, "${chart.count} movies") { pages.add(Page.OfList(Listing(chart.name, chart = chart.id))) }
-                    }
-                }
+        }
+    }
+    titles("Trending", rows.trending, choose)
+    for ((name, found) in rows.because) titles("Because You Watched $name", found, choose)
+    val coming = rows.coming.distinctBy { it.key }
+    if (coming.isNotEmpty()) {
+        shelf("Coming Soon") {
+            items(coming, key = { it.key }) { title ->
+                WideCard(title.backdrop?.let { "wide:$it" } ?: title.picture, title.title, title.coming.ifEmpty { title.year },
+                    progress = null, onClick = { pages.add(Page.OfTitle(title)) },
+                    onLongClick = quickRequest(title, choose))
             }
-            if (rows.services.isNotEmpty()) {
-                shelf("Streaming Services") {
-                    items(rows.services, key = { it.id }) { service ->
-                        ServiceCard(service) { pages.add(Page.OfList(Listing("On ${service.name}", service = service))) }
-                    }
-                }
+        }
+    }
+    titles("Popular Movies", rows.movies, choose)
+    titles("Popular Shows", rows.shows, choose)
+    if (rows.charts.isNotEmpty()) {
+        shelf("Top Lists") {
+            items(rows.charts, key = { it.id }) { chart ->
+                ListCard(chart.pictures, chart.name, "${chart.count} movies") { pages.add(Page.OfList(Listing(chart.name, chart = chart.id))) }
             }
-            // Every movie or show, to narrow with the list's filters, then each genre's.
-            shelf("Browse") {
-                item(key = "all-movies") { GenreCard("All Movies") { pages.add(Page.OfList(Listing("Movies"))) } }
-                item(key = "all-shows") { GenreCard("All Shows") { pages.add(Page.OfList(Listing("Shows", choice = ExploreChoice(type = "tv")))) } }
-                items(Discover.genres, key = { it.name }) { genre ->
-                    GenreCard(genre.name) { pages.add(Page.OfList(Listing(genre.name, genre = genre))) }
+        }
+    }
+    if (rows.services.isNotEmpty()) {
+        shelf("Streaming Services") {
+            items(rows.services, key = { it.id }) { service ->
+                ServiceCard(service) { pages.add(Page.OfList(Listing("On ${service.name}", service = service))) }
+            }
+        }
+    }
+    // Every movie or show, to narrow with the list's filters, then each genre's.
+    shelf("Browse") {
+        item(key = "all-movies") { GenreCard("All Movies") { pages.add(Page.OfList(Listing("Movies"))) } }
+        item(key = "all-shows") { GenreCard("All Shows") { pages.add(Page.OfList(Listing("Shows", choice = ExploreChoice(type = "tv")))) } }
+        items(Discover.genres, key = { it.name }) { genre ->
+            GenreCard(genre.name) { pages.add(Page.OfList(Listing(genre.name, genre = genre))) }
+        }
+    }
+}
+
+/**
+ * Discover under its Bollywood switch: the movies and shows the library has that were made in Hindi, at once, without
+ * waiting for (or on) Seerr; then rows of Hindi movies and shows to ask for (popular, new, top rated and the best of
+ * each decade back to the ’70s), each ending in See All, which lists it with every filter; the streaming services' and
+ * the genres' Hindi titles. The top lists and Your Requests aren't narrowed by language, so they stay under Everything.
+ */
+private fun LazyListScope.bollywood(services: List<Service>, owned: List<Any>, choose: (Choices) -> Unit) {
+    val rows = Bollywood.rows
+    if (owned.isNotEmpty()) {
+        shelf("In Your Library") {
+            items(owned, key = { if (it is Movie) "m${it.tmdbId}" else "s${(it as Show).tvdbId}" }) { item ->
+                when (item) {
+                    is Movie -> PosterCard(item.picture, item.title, subtitle(item), onClick = { pages.add(Page.OfMovie(item)) })
+                    is Show -> PosterCard(item.picture, item.title, subtitle(item), onClick = { pages.add(Page.OfShow(item)) })
                 }
             }
         }
     }
-    choices?.let { ChoicesDialog(it) { choices = null } }
+    if (rows == null) {
+        item(key = "waiting") {
+            Text(Bollywood.failure ?: "Loading…", color = Color.Gray, modifier = Modifier.padding(start = TvLook.margin, top = 24.dp))
+        }
+        return
+    }
+    if (owned.isEmpty() && rows.values.all { it.isEmpty() }) {
+        item(key = "nothing") {
+            Text("${Connection.serverName} found no Hindi movies or shows.", color = Color.Gray,
+                modifier = Modifier.padding(start = TvLook.margin, top = 24.dp))
+        }
+        return
+    }
+    for (row in Bollywood.ROWS) {
+        val found = rows[row.name].orEmpty().distinctBy { it.key }
+        if (found.isEmpty()) continue
+        shelf(row.name) {
+            items(found, key = { it.key }) { title -> FoundCard(title, choose = choose) }
+            item(key = "see-all") {
+                SeeAllCard { pages.add(Page.OfList(Listing("Bollywood", choice = row.choice, bollywood = true))) }
+            }
+        }
+    }
+    if (services.isNotEmpty()) {
+        shelf("Streaming Services") {
+            items(services, key = { it.id }) { service ->
+                ServiceCard(service) { pages.add(Page.OfList(Listing("Bollywood on ${service.name}", service = service, bollywood = true))) }
+            }
+        }
+    }
+    val genres = Bollywood.GENRES.mapNotNull { name -> Discover.genres.firstOrNull { it.name == name } }
+    shelf("Browse") {
+        item(key = "all-movies") { GenreCard("All Movies") { pages.add(Page.OfList(Listing("Bollywood", bollywood = true))) } }
+        item(key = "all-shows") {
+            GenreCard("All Shows") {
+                pages.add(Page.OfList(Listing("Bollywood", choice = ExploreChoice(type = "tv", language = BOLLYWOOD), bollywood = true)))
+            }
+        }
+        items(genres, key = { it.name }) { genre ->
+            GenreCard(genre.name) { pages.add(Page.OfList(Listing("Bollywood", genre = genre, bollywood = true))) }
+        }
+    }
 }
 
 /** A row of titles, each opening its page; a movie not yet asked for can be asked for by pressing and holding it. */
@@ -170,7 +267,7 @@ fun quickRequest(title: Found, choose: (Choices) -> Unit): (() -> Unit)? {
     }
 }
 
-/** What's trending (or Bollywood's most popular), large, one after another: its picture, name, ratings and a Details
+/** What's trending (or what's most popular in Bollywood), large, one after another: its picture, name, ratings and a Details
  *  button, under `label`. Left and right move between them while Details has focus; they move on by themselves while
  *  the remote is elsewhere. */
 @Composable

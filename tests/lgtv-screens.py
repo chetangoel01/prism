@@ -53,8 +53,8 @@ SHOTS = {
     'movies': ('tab:movies', 5),
     'shows': ('tab:shows', 5),
     'movies-filtered': ('tab:movies genre:Comedy', 5),
-    'bollywood': ('tab:bollywood', 8),
-    'bollywood-list': ('tab:bollywood open:bollywood-list row:1', 8),
+    'bollywood': ('tab:discover bollywood:on', 8),
+    'bollywood-list': ('tab:discover bollywood:on open:bollywood-list row:1', 8),
     'search': ('tab:search search:the', 5),
     'search-request': ('tab:search search:hanks', 6),
     'settings': ('tab:settings', 4),
@@ -117,8 +117,8 @@ WALK = [
     ('19-shows-tab', ['back', 'right'], 4),
     ('20-show-page', ['down', 'down', 'ok'], 5),     # Past the filters to the first show.
     ('21-show-episodes', ['down', 'down'], 2),
-    # TV Shows to Settings, past Bollywood, Audiobooks, Discover, Downloads and Search.
-    ('22-settings-tab', ['back', 'back', 'right', 'right', 'right', 'right', 'right', 'right'], 3),
+    # TV Shows to Settings, past Audiobooks, Discover, Downloads and Search.
+    ('22-settings-tab', ['back', 'back', 'right', 'right', 'right', 'right', 'right'], 3),
     ('23-quality', ['down', 'ok'], 3),
     ('24-quality-back', ['back'], 2),
     ('25-audiobooks-tab', ['back', 'left', 'left', 'left', 'left'], 4),
@@ -134,24 +134,27 @@ WALK = [
     ('35-discover-title', ['ok'], 5),
     ('36-discover-cast', ['down'], 2),
     ('37-discover-back', ['back'], 2),
-    ('38-downloads-tab', ['back', 'right'], 5),
-    ('39-download-looking', ['down', 'ok'], 4),     # What the selector is looking for opens its title.
-    ('40-download-looking-back', ['back'], 2),
-    ('41-download-choices', ['down', 'down', 'ok'], 2),
-    ('42-download-closed', ['back'], 2),
-    # Bollywood, right of TV Shows: its rows, a title to ask for, and back.
-    ('43-bollywood-tab', ['back', 'left', 'left', 'left'], 8),
-    ('44-bollywood-rows', ['down', 'down'], 2),
-    ('45-bollywood-title', ['ok'], 5),
-    ('46-bollywood-back', ['back'], 2),
-    # Movies' filters: Down goes back to the poster Movies kept (All Quiet, from 18), Up twice to the filters and Left
-    # along them to Sort By; then a genre from its choices at the side, the movies narrowed to it, and Clear, which
-    # leaves the highlight on the filters.
-    ('47-movies-filters', ['back', 'left', 'left', 'down', 'up', 'up'] + ['left'] * 5, 4),
-    ('48-genre-choices', ['right', 'ok'], 2),
-    ('49-genre-chosen', ['down', 'down', 'down', 'ok'], 3),
-    ('50-filtered-grid', ['down'], 2),
-    ('51-cleared', ['up', 'right', 'right', 'right', 'right', 'ok'], 3),
+    # Discover's switch, under its big pictures: Bollywood's titles, movies and shows, a title to ask for, and back to
+    # everything.
+    ('38-discover-switch', ['down'], 2),
+    ('39-bollywood-on', ['right', 'ok'], 8),
+    ('40-bollywood-rows', ['down', 'down'], 2),
+    ('41-bollywood-title', ['ok'], 5),
+    ('42-bollywood-back', ['back'], 2),
+    ('43-everything', ['up', 'up', 'left', 'ok'], 4),
+    ('44-downloads-tab', ['back', 'right'], 5),
+    ('45-download-looking', ['down', 'ok'], 4),     # What the selector is looking for opens its title.
+    ('46-download-looking-back', ['back'], 2),
+    ('47-download-choices', ['down', 'down', 'ok'], 2),
+    ('48-download-closed', ['back'], 2),
+    # Movies' filters, left past Discover, Audiobooks and TV Shows: Down goes back to the poster Movies kept (All Quiet,
+    # from 18), Up twice to the filters and Left along them to Sort By; then a genre from its choices at the side, the
+    # movies narrowed to it, and Clear, which leaves the highlight on the filters.
+    ('49-movies-filters', ['back'] + ['left'] * 4 + ['down', 'up', 'up'] + ['left'] * 5, 4),
+    ('50-genre-choices', ['right', 'ok'], 2),
+    ('51-genre-chosen', ['down', 'down', 'down', 'ok'], 3),
+    ('52-filtered-grid', ['down'], 2),
+    ('53-cleared', ['up', 'right', 'right', 'right', 'right', 'ok'], 3),
 ]
 
 # The player with the remote, after the walk: (picture, keys pressed before it, seconds to wait after them), each list
@@ -345,8 +348,8 @@ def shoot(page, path, words, wait):
 
 
 def walk(page):
-    """The remote's buttons through Home, the player, Movies, a show, Settings, an audiobook's Now Playing, Discover,
-    Downloads, Bollywood and Movies' filters; pictures remote-NN-<step>.png."""
+    """The remote's buttons through Home, the player, Movies, a show, Settings, an audiobook's Now Playing, Discover and
+    its Bollywood switch, Downloads and Movies' filters; pictures remote-NN-<step>.png."""
     page.open('')
     for name, keys, wait in WALK:
         for key in keys:

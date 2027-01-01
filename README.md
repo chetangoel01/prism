@@ -840,9 +840,10 @@ change it), and `DEVELOPMENT_TEAM`, the team that signs the iPhone and iPad app.
 `ios/build.sh store` archives a Release build and exports an `.ipa` signed for the App Store by Xcode's own account,
 which makes the distribution certificate and profile it needs (the app's record in App Store Connect comes first). It
 leaves out the words the screen tests start the app with (`MEDIA_MANAGER_STATE`, see `ios/MediaManager/Preview.swift`),
-so the store's app has nothing a person can't reach. Its build number is `BUILD`, or the time in UTC, as each upload
-needs a number of its own; `UPLOAD=1` sends it to App Store Connect with Xcode's account. The app says it uses no
-encryption but the system's (`ITSAppUsesNonExemptEncryption`), so no export question comes with each upload.
+so the store's app has nothing a person can't reach. Its build number is `BUILD`, or the day and the minute of the day
+in UTC (`20270101.1125`), as each upload needs a higher one; `UPLOAD=1` sends it to App Store Connect with Xcode's
+account. The app says it uses no encryption but the system's (`ITSAppUsesNonExemptEncryption`), so no export question
+comes with each upload.
 
 ### Making a release
 

@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -279,8 +280,22 @@ fun NothingHere(icon: ImageVector, title: String, message: String, action: Pair<
         Text(message, style = MaterialTheme.typography.bodyMedium, color = Color.Gray, textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 600.dp).padding(top = 8.dp))
         if (action != null) {
-            Button(onClick = action.second, modifier = Modifier.padding(top = 24.dp)) { Text(action.first) }
+            Button(onClick = action.second, modifier = Modifier.padding(top = 24.dp).onFocusChanged { TabContent.onButton = it.isFocused }) {
+                Text(action.first)
+            }
+            DisposableEffect(Unit) { onDispose { TabContent.onButton = false } }
         }
+    }
+}
+
+/** Whether a tab shows NothingHere, and so its button, with the library as it is. */
+fun showsNothing(tab: String): Boolean {
+    val library = Store.library ?: return true
+    return when (tab) {
+        "home" -> library.movies.isEmpty() && library.shows.isEmpty()
+        "movies" -> library.movies.isEmpty()
+        "shows" -> library.shows.isEmpty()
+        else -> false
     }
 }
 

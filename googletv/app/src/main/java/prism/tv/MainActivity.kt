@@ -176,35 +176,31 @@ fun TvTabs() {
         openPreview()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { Store.refreshEverything() } }
-    // What a tab's content asks for with NothingHere's button: Go to Discover shows that tab, with focus on its name as
-    // moving along the tabs leaves it; Try Again reads everything again, on its own, so another button isn't held up.
-    // Either way, where the button has gone, focus goes to the tab's name, over what it shows now, unless the remote has
-    // moved on meanwhile: for Try Again, as soon as the library is read.
-    suspend fun toTabName() {
-        delay(100)
-        if (!contentHasFocus && !tabsHaveFocus && pages.isEmpty() && !Player.onScreen) runCatching { tabFocus.getValue(chosen).requestFocus() }
-    }
+    // Focus on a tab's name, which shows that tab, as moving along the tabs does. Twice: coming into the tabs, focus
+    // first lands on the name they last had (their focusRestorer), then moves.
+    fun toTabName(name: String) = repeat(2) { runCatching { tabFocus.getValue(name).requestFocus() } }
+    // What a tab's content asks for with NothingHere's button: Go to Discover shows that tab; Try Again reads everything
+    // again, on its own, so another button isn't held up. Where the button is to go, focus goes first to the tab's name,
+    // over what it shows: a button that goes with the focus leaves it where the tabs start, which would show Home.
     LaunchedEffect(Unit) {
         snapshotFlow { TabContent.asked }.filterNotNull().collect { asked ->
             TabContent.asked = null
-            if (asked == TabContent.AGAIN) {
-                scope.launch {
-                    TabContent.trying = true
-                    try {
-                        Store.refreshEverything {
-                            TabContent.trying = false
-                            toTabName()
-                        }
-                    } finally {
-                        TabContent.trying = false
-                    }
-                }
-            } else {
-                // Its name takes focus before the button goes, which would leave it to Home's name and so show Home again.
-                // Twice: coming into the tabs, focus lands on the name they last had (their focusRestorer), then moves.
-                repeat(2) { runCatching { tabFocus.getValue(asked).requestFocus() } }
+            if (asked != TabContent.AGAIN) {
+                toTabName(asked)
                 chosen = asked
-                toTabName()
+                return@collect
+            }
+            scope.launch {
+                TabContent.trying = true
+                try {
+                    // As soon as the library is read, before the screen changes with it.
+                    Store.refreshEverything {
+                        TabContent.trying = false
+                        if (TabContent.onButton && !showsNothing(chosen)) toTabName(chosen)
+                    }
+                } finally {
+                    TabContent.trying = false
+                }
             }
         }
     }

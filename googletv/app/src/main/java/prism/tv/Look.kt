@@ -284,6 +284,8 @@ object TabContent {
     var asked by mutableStateOf<String?>(null)
     /** The library being read again for Try Again. */
     var trying by mutableStateOf(false)
+    /** Whether NothingHere's button has focus, which it takes with it should it go. */
+    var onButton by mutableStateOf(false)
     const val AGAIN = "again"
 }
 

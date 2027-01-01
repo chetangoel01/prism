@@ -93,14 +93,18 @@ SHOTS = {
 }
 # Home, Movies and TV Shows with nothing to show, and why, the stand-in in another mode while the TV stays connected: a
 # server just set up, whose Go to Discover goes to that tab; one whose Radarr and Sonarr never answered; and one that
-# doesn't answer at all. name -> (the stand-in's mode, preview words, seconds to wait, keys pressed then, seconds after).
+# doesn't answer at all; then Try Again once Radarr and Sonarr answer, which shows the movies with focus on Movies'
+# name. name -> (the stand-in's mode, preview words, seconds to wait, keys pressed then, seconds after); a key
+# "mode:<mode>" switches the stand-in's mode there ("mode:" back to how it started).
 EMPTY = {
     'empty-home': ('new', 'tab:home', 8, ['DPAD_DOWN'], 2),
     'empty-movies': ('new', 'tab:movies', 6, [], 0),
     'empty-shows': ('new', 'tab:shows', 6, [], 0),
     'empty-go-to-discover': ('new', 'tab:home', 8, ['DPAD_DOWN', 'DPAD_CENTER'], 6),
+    'empty-movies-go-to-discover': ('new', 'tab:movies', 6, ['DPAD_DOWN', 'DPAD_CENTER'], 6),
     'unread-home': ('unread', 'tab:home', 8, ['DPAD_DOWN'], 2),
     'unread-movies': ('unread', 'tab:movies', 6, [], 0),
+    'unread-movies-again': ('unread', 'tab:movies', 6, ['DPAD_DOWN', 'mode:', 'DPAD_CENTER'], 8),
     'unanswered-home': ('unreachable', 'tab:home', 16, ['DPAD_DOWN'], 2),
 }
 # The remote's walk: (picture, keys pressed before it, seconds to wait after them). HOLD_CENTER presses and holds OK.
@@ -390,7 +394,11 @@ def main():
                 phone.stand_in_mode(mode)
                 launch(app, words)
                 time.sleep(wait)
-                press(keys)
+                for key in keys:
+                    if key.startswith('mode:'):
+                        phone.stand_in_mode(key.removeprefix('mode:') or None)
+                    else:
+                        press([key])
                 time.sleep(after)
                 picture(OUT / f'{name}.png')
         phone.stand_in_mode(None)

@@ -92,14 +92,18 @@ SHOTS = {
 }
 # Home, Movies and TV Shows with nothing to show, and why, the stand-in in another mode while the TV stays connected: a
 # server just set up, whose Go to Discover goes to that tab; one whose Radarr and Sonarr never answered; and one that
-# doesn't answer at all. name -> (the stand-in's mode, preview words, seconds to wait, keys pressed then, seconds after).
+# doesn't answer at all; then Try Again once Radarr and Sonarr answer, which shows the movies with the highlight on
+# Movies' name. name -> (the stand-in's mode, preview words, seconds to wait, keys pressed then, seconds after); a key
+# "mode:<mode>" switches the stand-in's mode there ("mode:" back to how it started).
 EMPTY = {
     'empty-home': ('new', 'tab:home', 6, ['down'], 2),
     'empty-movies': ('new', 'tab:movies', 5, [], 0),
     'empty-shows': ('new', 'tab:shows', 5, [], 0),
     'empty-go-to-discover': ('new', 'tab:home', 6, ['down', 'ok'], 5),
+    'empty-movies-go-to-discover': ('new', 'tab:movies', 5, ['down', 'ok'], 5),
     'unread-home': ('unread', 'tab:home', 6, ['down'], 2),
     'unread-movies': ('unread', 'tab:movies', 5, [], 0),
+    'unread-movies-again': ('unread', 'tab:movies', 5, ['down', 'mode:', 'ok'], 6),
     'unanswered-home': ('unreachable', 'tab:home', 14, ['down'], 2),
 }
 # The remote's keys, as an LG remote sends them. "hold" presses and holds OK; "hold-right" holds Right for 3 seconds.
@@ -437,6 +441,9 @@ def main():
                 page.open(words)
                 time.sleep(wait)
                 for key in keys:
+                    if key.startswith('mode:'):
+                        phone.stand_in_mode(key.removeprefix('mode:') or None)
+                        continue
                     page.key(key)
                     time.sleep(0.6)
                 time.sleep(after)

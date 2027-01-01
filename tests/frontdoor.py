@@ -976,6 +976,10 @@ info = {'ok': True, 'data': {'serverInfo': {'data': {'name': 'Media Server', 'ow
                                                      'site': 'https://prism.example.test'}},
                              'play': {'master': title, 'away': away, 'picture': picture, 'elsewhere': elsewhere}}}
 told = f.lan_strings(info, None, f.public_untold(), f.PUBLIC_URL)
+# A tagged server, such as a VPS: Tailscale gives its own ts.net name, the public address's host, as the login.
+f.CONFIG.update(login='prism.example.test')
+tagged = f.lan_strings(info, None, f.public_untold(), f.PUBLIC_URL)
+f.CONFIG.update(login='someone@github')
 playlist = f.lan_playlist('#EXTM3U\\n#EXT-X-STREAM-INF:BANDWIDTH=9\\n' + away.replace('master', 'main') + '\\n', None,
                           base=f.PUBLIC_URL)
 answers = {a: f.PublicServer.verify_request(None, None, (a, 50000)) for a in ('127.0.0.1', '::1', '192.168.1.20', '100.64.0.7',
@@ -983,8 +987,8 @@ answers = {a: f.PublicServer.verify_request(None, None, (a, 50000)) for a in ('1
 networks = [f.public_network(a) for a in ('198.51.100.7', '2001:db8:1:2::7', '2001:db8:1:2:aaaa::1', '2001:db8:1:3::7',
                                           '::ffff:198.51.100.7', 'not an address')]
 broken = f.lan_url('http://[x', '192.168.1.5')
-print(json.dumps({'url': f.PUBLIC_URL, 'addresses': addresses, 'told': told, 'playlist': playlist, 'answers': answers,
-                  'networks': networks, 'broken': broken}))
+print(json.dumps({'url': f.PUBLIC_URL, 'addresses': addresses, 'told': told, 'tagged': tagged, 'playlist': playlist,
+                  'answers': answers, 'networks': networks, 'broken': broken}))
 """
 
 
@@ -1017,6 +1021,13 @@ def public_rules():
     check("Who owns the server and its tailnet address aren't told there; its ts.net name, which the public address shares, is",
           (told.get('data') or {}).get('serverInfo') == {'data': {'name': 'Media Server', 'site': 'https://prism.example.test'}},
           told)
+    tagged = found.get('tagged') or {}
+    kept = (tagged.get('data') or {}).get('play') or {}
+    check("On a tagged server, whose login is its ts.net name, the streams are still given, and its tailnet address isn't",
+          re.fullmatch(r'https://prism\.example\.test:8443/play/[A-Za-z0-9_-]{32}/videos/0a1b2c3d4e5f60718293a4b5c6d7e8f9/'
+                       r'master\.m3u8\?MediaSourceId=x', kept.get('master') or '')
+          and kept.get('away') == 'https://prism.example.test:8443/away/' + 'a' * 32 + '/master.m3u8'
+          and 'address' not in ((tagged.get('data') or {}).get('serverInfo') or {}).get('data', {}), tagged)
     check("A playlist's addresses point at the public door",
           found.get('playlist') == '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9\nhttps://prism.example.test:8443/away/'
           + 'a' * 32 + '/main.m3u8\n', found.get('playlist'))

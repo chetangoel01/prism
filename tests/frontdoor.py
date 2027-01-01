@@ -467,6 +467,12 @@ def public_door(server, mac):
     listed = {r['id']: r for r in server.helper({'action': 'joining'})['data']['joining']}
     check('The devices that allow it see that it asked over the internet', listed.get(asked.get('id'), {}).get('public') is True
           and set(listed.get(asked.get('id'), {})) == {'id', 'number', 'name', 'model', 'kind', 'asked', 'public'}, listed)
+    home = (server.helper({'name': 'Kitchen iPad', 'model': 'iPad Air', 'kind': 'ipad', 'address': '192.168.1.30', 'home': True},
+                          None, '--join').get('data') or {})
+    listed = {r['id']: r for r in server.helper({'action': 'joining'})['data']['joining']}
+    check('An ask at the home network\'s door is marked for the devices that allow it, as one from the internet is',
+          listed.get(home.get('id'), {}).get('home') is True and 'public' not in listed.get(home.get('id'), {}), listed)
+    server.helper({}, None, '--join-cancel', home.get('id', '00000000'))
     check('Without its ticket nobody waits on it or calls it off',
           out('GET', f"/join/{asked.get('id')}")[0] == 404
           and out('GET', f"/join/{asked.get('id')}", headers={'Prism-Ticket': 'x' * 32})[0] == 404
@@ -1059,7 +1065,7 @@ def home_network():
         status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Den', 'model': 'Mac mini', 'kind': 'mac'})
         check('It refuses a Mac, which runs the helper as the owner', status == 403
               and 'only a TV, an iPhone or an iPad' in reply.get('message', ''), reply)
-        home_phone(lan, streams)
+        home_phone(lan, streams, port)
         status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Bedroom', 'model': 'OLED65C4PUA', 'kind': 'lgtv'})
         lg = reply.get('data') or {}
         check('An LG TV asks to connect too', status == 200 and re.fullmatch(r'\d{4}', str(lg.get('number', ''))), reply)
@@ -1183,11 +1189,15 @@ def home_network():
                 running.wait(10)
 
 
-def home_phone(lan, streams):
+def home_phone(lan, streams, tailnet):
     """An iPhone at home without Tailscale, at the home network's door: it asks, is allowed, and does what it does on the
     tailnet, its downloads over HTTPS; a TV's key still can't, nor a Mac's."""
     status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Kitchen iPhone', 'model': 'iPhone 18 Pro', 'kind': 'iphone'})
     asked = reply.get('data') or {}
+    listed = {r['id']: r for r in (ask(tailnet, 'POST', '/call', {'action': 'joining'}, key='stand-in-9d41b2c0')[1].get('data')
+                                   or {}).get('joining') or []}
+    check('The devices that allow it see that it asked on the home network', listed.get(asked.get('id'), {}).get('home') is True
+          and 'public' not in listed.get(asked.get('id'), {}), listed)
     answer = (ask_tv(lan, 'GET', f"/join/{asked.get('id')}")[1].get('data') or {}) if asked.get('id') else {}
     key = answer.get('key') or ''
     check('An iPhone asks to connect on the home network, and gets its key once allowed',

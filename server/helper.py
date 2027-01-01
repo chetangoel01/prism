@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 22     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 23     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -10270,8 +10270,9 @@ def called(name):
 
 def asking(requests):
     """The requests still waiting for an answer, as the devices that can answer list them: `public` when it came over the
-    internet, through the public door, rather than the tailnet or the home network."""
-    return [{**{k: r[k] for k in ('id', 'number', 'name', 'model', 'kind', 'asked')}, **({'public': True} if r.get('public') else {})}
+    internet, through the public door, and `home` from the home network's door, rather than the tailnet."""
+    return [{**{k: r[k] for k in ('id', 'number', 'name', 'model', 'kind', 'asked')},
+             **{where: True for where in ('public', 'home') if r.get(where)}}
             for r in requests if r['state'] == 'waiting']
 
 
@@ -10286,11 +10287,12 @@ def waiting_to_join():
         return []
 
 
-def join(name, model, kind, address, public=False):
+def join(name, model, kind, address, public=False, home=False):
     """The front door's /join: a device asks to connect, and one already connected allows it or doesn't. Not an action,
     so no device can call it. A device asks once at a time (a new ask replaces its last), and at most five ask at once.
     `public`: asked at the public door, over the internet, which the devices that allow it say; at most two of those wait
-    at once, apart from the five, so asks from the internet never keep a device on the tailnet from asking."""
+    at once, apart from the five, so asks from the internet never keep a device on the tailnet from asking. `home`: asked
+    at the home network's door, which they say too."""
     if not (isinstance(name, str) and 0 < len(name.strip()) <= 60 and name.isprintable()
             and isinstance(model, str) and len(model) <= 60 and model.isprintable() and kind in KINDS
             and isinstance(address, str) and 0 < len(address) <= 45):
@@ -10309,7 +10311,7 @@ def join(name, model, kind, address, public=False):
         id = next(i for i in iter(lambda: secrets.token_hex(4), None) if i not in taken)
         request = {'id': id, 'number': f'{secrets.randbelow(10_000):04d}', 'name': called(name.strip()), 'model': model.strip(),
                    'kind': kind, 'address': address, 'asked': now, 'expires': now + JOIN_SECONDS, 'state': 'waiting',
-                   **({'public': True} if public else {})}
+                   **({'public': True} if public else {'home': True} if home is True else {})}
         state['requests'].append(request)
     # Who can answer, for the asking device's "Sent to your Macs and your iPad". Macs with their own ssh keys aren't known.
     # An Apple TV can ask but not answer.
@@ -11363,7 +11365,8 @@ def main():
     # with what the device says it is and its tailnet address, --join-wait and --join-cancel with the request's ID.
     joining_ways = {'--redeem': lambda f: redeem(f.get('code'), f.get('name'), f.get('kind')),
                     '--redeem-public': lambda f: redeem(f.get('code'), f.get('name'), f.get('kind'), public=True),
-                    '--join': lambda f: join(f.get('name'), f.get('model'), f.get('kind'), f.get('address'), f.get('public')),
+                    '--join': lambda f: join(f.get('name'), f.get('model'), f.get('kind'), f.get('address'), f.get('public'),
+                                             f.get('home')),
                     '--hello': lambda f: hello()}
     by_id = {'--join-wait': join_wait, '--join-cancel': join_cancel}
     if len(sys.argv) == 2 and sys.argv[1] in joining_ways or sys.argv[1:2] in (['--join-wait'], ['--join-cancel']) and len(sys.argv) == 3:

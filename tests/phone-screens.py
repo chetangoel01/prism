@@ -31,6 +31,7 @@ import os
 import plistlib
 import signal
 from pathlib import Path
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -78,6 +79,7 @@ SHOTS = {
     'welcome': 'welcome:1',     # Light from connecting for real, dark from the word.
     'allow-sheet': 'tab:movies',     # With an iPad asking, found by the phone's 15-second check: Library reads no downloads.
     'allow-sheet-public': 'tab:movies',     # The same, asked over the internet at the public door.
+    'allow-sheet-home': 'tab:movies',     # And asked on the home network's door.
     'home': 'tab:home',
     'movies': 'tab:movies',
     'movies-home-videos': 'tab:movies scroll:end',     # The person's own videos, under the movies.
@@ -481,17 +483,19 @@ def photograph_all(udid, folder, shots):
     photograph(udid, folder / 'paired.png', 'light', f'pair:{SERVER}', 5)
     if 'welcome' in shots:
         photograph(udid, folder / 'welcome-dark.png', 'dark', shots['welcome'], 5)
-    for name, door in (('allow-sheet', SERVER), ('allow-sheet-public', f'http://127.0.0.1:{PUBLIC}')):
+    for name, door in (('allow-sheet', SERVER), ('allow-sheet-public', f'http://127.0.0.1:{PUBLIC}'),
+                       ('allow-sheet-home', f'https://127.0.0.1:{HOME_NETWORK}')):
         if name not in shots:
             continue
         joined = urllib.request.Request(f'{door}/join', method='POST', headers={'X-Forwarded-For': '100.64.0.9'},
                                         data=json.dumps({'name': 'Alex’s iPad', 'model': 'iPad', 'kind': 'ipad'}).encode())
-        urllib.request.urlopen(joined, timeout=30).close()
+        # The home network's door shows the server's own certificate, which the phone pins and this doesn't check.
+        urllib.request.urlopen(joined, timeout=30, context=ssl._create_unverified_context()).close()
         for look in ('light', 'dark'):
             photograph(udid, folder / f'{name}-{look}.png', look, shots[name], 20)
         answer_all('deny')
     shots = {name: state for name, state in shots.items()
-             if name not in UNPAIRED and name not in ('welcome', 'allow-sheet', 'allow-sheet-public')}
+             if name not in UNPAIRED and name not in ('welcome', 'allow-sheet', 'allow-sheet-public', 'allow-sheet-home')}
     upright = {name: state for name, state in shots.items() if not name.endswith('-landscape')}
     sideways = {name: state for name, state in shots.items() if name.endswith('-landscape')}
     photograph_states(udid, folder, upright)

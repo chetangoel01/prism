@@ -147,7 +147,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     /// The person disconnected this phone, or it was removed on another device.
     func forget() {
-        if let pairing { Self.last = Last(server: pairing.server, name: Helper.serverName) }
+        if let pairing {
+            Self.last = Last(server: pairing.server, name: Helper.serverName)
+            // At home, the next certificate the server shows is taken as it is then: it may have been set up again.
+            Helper.Pins.shared.forget(pairing.server, pin: pairing.pin)
+        }
         server = pairing?.server ?? server
         Helper.keep(nil)
         pairing = nil

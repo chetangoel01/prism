@@ -1734,6 +1734,15 @@ class LanDoor(Door):
         if self.asked_here(path):
             self.run(HELPER + ['--join-cancel', path[6:]], b'', timeout=60)
 
+    def join(self, given):
+        """As the tailnet's, marked as asked on the home network, which the devices that allow it say."""
+        try:
+            fields = json.loads(given)
+            asked = {'name': fields['name'], 'model': fields.get('model', ''), 'kind': fields['kind']}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return self.refuse(400, 'A device asking to connect gives its name and what it is.')
+        self.run(HELPER + ['--join'], json.dumps({**asked, 'address': self.address(), 'home': True}).encode(), timeout=60)
+
     def phone_only(self):
         """Whether an iPhone's or an iPad's key was checked, refusing a TV's."""
         if self.phone():

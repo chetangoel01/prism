@@ -380,8 +380,9 @@ private struct ConnectScreen: View {
         do {
             let hello = try await Helper.hello(server)
             self.hello = hello
-            // A server from before joining has no version, and can't take Connect.
-            guard hello.version != nil else {
+            // A server from before joining has no version, and can't take Connect. On the home network, nor can a door
+            // from before it let in phones: it was the TVs' alone.
+            guard hello.version != nil, !Helper.isHome(server) || hello.isHome && hello.kinds?.contains(Helper.kind) != false else {
                 trouble = .old
                 return
             }
@@ -512,7 +513,9 @@ private struct TroubleCard: View {
         switch trouble {
         case .tailscaleOff: "This \(Helper.device) reaches \(serverName(name, server)) through Tailscale. Turn it on, then come back here."
         case .otherAccount(let message), .refused(let message): message
-        case .old: "Update it by running setup on it again, or connect with a code from Prism on a Mac."
+        case .old:
+            Helper.isHome(server) ? "On the home network it lets in only TVs. Update it by running setup on it again, or connect with Tailscale."
+                : "Update it by running setup on it again, or connect with a code from Prism on a Mac."
         case .quiet:
             // When it last answered, if it is the server this phone was connected to.
             if Connection.last?.server == server, let since = Reach.shared.since {
@@ -795,6 +798,10 @@ struct AllowSheet: View {
     private var message: String {
         if request.overInternet == true {
             return "It’s asking to use \(Helper.serverName) over the internet, not from your tailnet or home network. "
+                + "Allow it only if it’s yours and shows this number."
+        }
+        if request.atHome == true {
+            return "It’s asking to use \(Helper.serverName) on your home network, where anyone on its Wi-Fi can ask. "
                 + "Allow it only if it’s yours and shows this number."
         }
         let owner = Helper.pairing?.owner.map(person) ?? ""

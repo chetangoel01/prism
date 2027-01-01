@@ -404,7 +404,9 @@ With the door for TVs on (port 4173, see [The TV apps](#the-tv-apps)), an iPhone
 there too, at home: Find Your Server lists the server at its address on the Wi-Fi (Bonjour's `_prism-tv._tcp`, the same
 as the TVs find), or Enter Address takes it typed, such as `192.168.1.20`. The phone trusts the server's own certificate
 the first time, as a TV does, keeps it with its pairing and refuses any other after, its downloads (`/save`) included. It
-asks to connect and is allowed on another device as anywhere else. Its key does there what it does on the tailnet,
+asks to connect and is allowed on another device as anywhere else, which says it asked on the home network, where
+anyone on the Wi-Fi can ask. A server whose door is from before phones (front door release 12 or older) lets in only
+TVs there: the phone says to update it. Its key does there what it does on the tailnet,
 while a TV's does only what the TV apps do and a Mac's is refused, as it runs the helper as the owner. No reply there
 says who owns the server or its tailnet address, and its streams are read on port 4174, under keys of their own, as the
 TVs' are. Away from home the server can't be reached at that address, so the phone shows what's downloaded on it until
@@ -871,7 +873,8 @@ Welcome shows once: what the app does, and whether downloads may use cellular da
 bar takes the request back, and a line says when the server stops answering. Denied, it is back on Connect with a card
 naming the device that turned it down; after five minutes, or if the server stopped answering, the card says that.
 Before asking, Connect checks the device is on a tailnet; if not, it says Tailscale is off, with Open Tailscale. At a
-public address it checks nothing of Tailscale's, says the server is over the internet, and shows no posters. A
+public address it checks nothing of Tailscale's, says the server is over the internet, and shows no posters; at a
+home network address, nothing of Tailscale's either, and it says the server is on the home network. A
 server on an older Prism, from before joining, says it needs setup run on it again, with Use a Code Instead, which
 opens code entry with the server's address filled in.
 
@@ -921,7 +924,8 @@ tab. Allow on a notification needs the device unlocked first; Don't Allow doesn'
 and every device with a key, with when each was added and last seen, and Remove… takes a device's key away, so its next
 call is refused (a Mac with ssh goes on over ssh). A request lasts five minutes, a device asks once at a time, and at
 most five wait for an answer at once. One that asked at the public door says it's over the internet, on the sheet, the
-row and the notification, as anyone who finds that address can ask: allow it only if it's yours.
+row and the notification, as anyone who finds that address can ask: allow it only if it's yours. One that asked at the
+home network's door says so the same way, as anyone on the Wi-Fi can ask there.
 
 ## Checking with the stand-in suites
 

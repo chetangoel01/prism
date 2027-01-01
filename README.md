@@ -185,7 +185,8 @@ A TV reaches the server over the home network, not Tailscale: the front door's d
 trusts the first time it sees it and holds it to after. The TV finds the server by itself with Bonjour, or takes its
 address typed in, and asks to connect; it's let in once someone allows it on an iPhone, iPad or Mac, as for any other
 device. The door is off unless setup was told TVs use the server (its last question, or TVs in Prism's setup window):
-then it's on port 4173, and the TVs' streams on 4174.
+then it's on port 4173, and the TVs' streams on 4174. An iPhone or iPad without Tailscale can use the same door at
+home ([At home without Tailscale](#at-home-without-tailscale-the-home-networks-door)).
 
 `tv/try.sh`, `googletv/try.sh` and `webos/try.sh` open the app in that TV's simulator, connected to a sample server,
 and `tests/tv-simulators.sh` makes "Prism on Apple TV", "Prism on Google TV" and "Prism on LG TV" in ~/Applications,
@@ -396,6 +397,18 @@ less than the tailnet's:
 
 A pairing code then gives the public address too (`public=` in its link): a device without Tailscale pairs there, one
 with Tailscale at the tailnet address.
+
+### At home without Tailscale: the home network's door
+
+With the door for TVs on (port 4173, see [The TV apps](#the-tv-apps)), an iPhone or iPad without Tailscale connects
+there too, at home: Find Your Server lists the server at its address on the Wi-Fi (Bonjour's `_prism-tv._tcp`, the same
+as the TVs find), or Enter Address takes it typed, such as `192.168.1.20`. The phone trusts the server's own certificate
+the first time, as a TV does, keeps it with its pairing and refuses any other after, its downloads (`/save`) included. It
+asks to connect and is allowed on another device as anywhere else. Its key does there what it does on the tailnet,
+while a TV's does only what the TV apps do and a Mac's is refused, as it runs the helper as the owner. No reply there
+says who owns the server or its tailnet address, and its streams are read on port 4174, under keys of their own, as the
+TVs' are. Away from home the server can't be reached at that address, so the phone shows what's downloaded on it until
+it's back; with Tailscale or the public door it connects anywhere.
 
 ### How the apps reach the server
 
@@ -844,8 +857,9 @@ Install Tailscale on the device and sign in with the server's account, unless th
 - **Enter Address** takes the server's tailnet address and port 4172, which needs no name lookup, or its ts.net name,
   which needs Tailscale's DNS on the device and HTTPS certificates on the tailnet, or the server's public address
   ([the public door](#without-tailscale-the-public-door-optional)), such as its ts.net name on port 8443, which needs
-  no Tailscale. Given something else, such as the server's home network address or a name that only starts with a
-  tailnet address, it says what to type instead. A pairing link is read the same way; one with a public address uses
+  no Tailscale, or at home the server's address on the Wi-Fi, such as `192.168.1.20` (port 4173 unless given), which
+  works only at home ([the home network's door](#at-home-without-tailscale-the-home-networks-door)). Given something
+  else, such as a `.local` name or a name that only starts with a tailnet address, it says what to type instead. A pairing link is read the same way; one with a public address uses
   it when the device isn't on Tailscale.
 
 Under them, one line says how to get a server: Prism on a Mac, or [setup's one line](#a-server-of-your-own).
@@ -951,8 +965,9 @@ main and each pull request that touches the server or the tests (`.github/workfl
   ports, with the login headers `tailscale serve` sends. It asks to join as an iPhone and a Mac, allows, denies and lets
   requests expire, uses each key and removes it, pairs with a code, and runs a Mac's call through a private `sshd` with
   the `authorized_keys` line `install-frontdoor.sh` prints. Then it does the same through the stand-in, and checks the
-  home network's door for TVs and the public door: what `/hello` leaves out there, which kinds and keys it refuses,
-  the limits and tickets for asking to connect, and a phone's stream read at its public address.
+  home network's door for TVs and phones and the public door: what `/hello` leaves out there, which kinds and keys it
+  refuses, what a TV's key and a phone's do there, a phone's download over the home network's HTTPS, the limits and
+  tickets for asking to connect, and a phone's stream read at each.
 - `tests/native.py` checks the helper on a server without Docker, on this Mac: a throwaway LaunchAgent of the test's own
   stands in for Radarr, a small stand-in for qBittorrent's Web API, and a status file for the WireGuard tunnel. It
   checks the services, a restart, the downloads list, the VPN's states, a refused country change and a reconnect, and

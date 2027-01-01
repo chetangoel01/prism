@@ -31,9 +31,10 @@ with a 401, which says who removed its device ("by") for 30 days after.
 While --forwarded-port listens, the front door is advertised on the local network (Bonjour, _mediamanager._tcp) with
 its tailnet address, which is what a phone connects to.
 
-With --lan-port it also opens a door on the home network for TVs that don't use Tailscale, HTTPS with the server's own
-certificate, which a TV pins when it connects (LanDoor, below): /hello, /join and /pair for a TV, /call with a TV's key for
-what the TV apps do. Its streams are on --lan-stream-port (LanStream): /away/<key>/ and /play/<key>/, Jellyfin's
+With --lan-port it also opens a door on the home network for TVs, and iPhones and iPads at home, that don't use Tailscale,
+HTTPS with the server's own certificate, which a device pins when it connects (LanDoor, below): /hello, /join and /pair
+for them, /call with a TV's key for what the TV apps do and with a phone's for what it does on the tailnet, and a phone's
+downloads (/save). Its streams are on --lan-stream-port (LanStream): /away/<key>/ and /play/<key>/, Jellyfin's
 streams read through this door so Jellyfin's sign-in stays on the server. Nothing there answers an address that isn't
 on a private network.
 
@@ -87,7 +88,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = 12     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 13     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
 TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
                                                            '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
@@ -1324,17 +1325,20 @@ class Server(http.server.ThreadingHTTPServer):
 
 
 # The home network (--lan-port), for a TV that doesn't use Tailscale: an Apple TV, a Google TV or an LG TV on the same network as
-# the server. It answers only an address on a private network (LanServer.verify_request), never one on the internet or
-# the tailnet, and only a TV: /hello, /join and /pair for a TV kind, and /call with a TV's key for what the TV apps do
-# (TV_ACTIONS: their screens, playing, their own settings, Discover and its requests, the server's downloads paused,
-# resumed or taken off the list, never deleted; a TV removes only itself). It speaks HTTPS with this server's
-# own certificate (lan/cert.pem, made once), which a TV pins the first time it connects and checks every time after.
-# A TV's player reads streams over plain HTTP on --lan-stream-port, as Apple's player can't be told to trust a pinned
+# the server, and an iPhone or an iPad without Tailscale at home. It answers only an address on a private network
+# (LanServer.verify_request), never one on the internet or the tailnet, and only those: /hello, /join and /pair for their
+# kinds, /call with a TV's key for what the TV apps do (TV_ACTIONS: their screens, playing, their own settings, Discover
+# and its requests, the server's downloads paused, resumed or taken off the list, never deleted; a TV removes only
+# itself), and with an iPhone's or an iPad's key for what it does on the tailnet, with its downloads (/save). A Mac's key
+# is refused, as it runs the helper as the owner. It speaks HTTPS with this server's own certificate (lan/cert.pem, made
+# once), which a device pins the first time it connects and checks every time after.
+# Players read streams over plain HTTP on --lan-stream-port, as Apple's player can't be told to trust a pinned
 # certificate: the server's own encodings by their keys (/away/<key>/, as on the tailnet), and Jellyfin's and
 # Audiobookshelf's through this door (/play/<key>/), each under a key of its own, so Jellyfin's sign-in, which a stream's
-# address carries, never goes over the network. Every address in a reply to a TV is changed to these. Bonjour says where the door is,
-# as _prism-tv._tcp with the server's address on the network.
+# address carries, never goes over the network. Every address in a reply there is changed to these. Bonjour says where
+# the door is, as _prism-tv._tcp with the server's address on the network.
 TV_KINDS = ('appletv', 'googletv', 'lgtv')
+HOME_KINDS = TV_KINDS + ('iphone', 'ipad')     # Who connects at the home network's door.
 TV_ACTIONS = frozenset({
     'ping', 'screen', 'library', 'episodes', 'episodeStill', 'movieLogo', 'search', 'title', 'genres', 'abouts', 'serverInfo',
     'play', 'played', 'link', 'thumbnails', 'subtitles', 'markWatched', 'leaveWatching', 'preferences', 'setPreferences',
@@ -1619,7 +1623,7 @@ class LanServer(Server):
 
 
 class LanDoor(Door):
-    """The home network's door (above), for TVs."""
+    """The home network's door (above), for TVs, iPhones and iPads."""
     rewriting = False
     trimming = False
 
@@ -1649,11 +1653,13 @@ class LanDoor(Door):
                         LAN_JOINS[data['id']] = self.client_address[0]
                 if self.trimming and isinstance(data, dict):
                     # Who owns the server and its tailnet address are for the owner's devices on the tailnet.
-                    reply['data'] = {k: v for k, v in data.items() if k not in ('owner', 'address')}
+                    reply['data'] = {**{k: v for k, v in data.items() if k not in ('owner', 'address')}, 'door': 'home',
+                                     **({'kinds': [k for k in data['kinds'] if k in HOME_KINDS]}
+                                        if isinstance(data.get('kinds'), list) else {})}
                 if self.rewriting:
                     # Who else is asking to connect, and their numbers, are not a TV's: in Downloads' reply, also as a
-                    # screen's answer.
-                    for answer in [data, *(data.get('answers') or [] if isinstance(data, dict) else [])]:
+                    # screen's answer. A phone allows them, as on the tailnet.
+                    for answer in [data, *(data.get('answers') or [] if isinstance(data, dict) else [])] * (not self.phone()):
                         if isinstance(answer, dict):
                             answer.pop('joining', None)
                             if isinstance(answer.get('data'), dict):
@@ -1671,14 +1677,28 @@ class LanDoor(Door):
         return False
 
     def refuse_kind(self):
-        self.refuse(403, 'On the home network only a TV connects. Connect this device with Tailscale.')
+        self.refuse(403, 'On the home network only a TV, an iPhone or an iPad connects. Connect this device with Tailscale.')
 
     def has_key(self):
-        """As the tailnet's, but a stand-in's call without a key is refused too, as a server's is."""
+        """As the tailnet's, but a stand-in's call without a key is refused too, as a server's is, and a Mac's key is."""
         if not self.headers.get('Authorization', '').startswith('Bearer '):
             self.refuse(401, f'This device isn’t connected to {server_name()}. Connect it again.')
             return False
-        return super().has_key()
+        if not super().has_key():
+            return False
+        if self.kind() not in HOME_KINDS:
+            self.refuse_kind()
+            return False
+        return True
+
+    def kind(self):
+        """What the key's device is. One that names none is a phone's, as caller() takes it (paired before Connect); a
+        stand-in's code pairing gives a key that names no device, taken for a TV's there."""
+        return (self.device or {}).get('kind') or ('appletv' if STAND_IN and not self.device else 'iphone')
+
+    def phone(self):
+        """Whether the key checked is an iPhone's or an iPad's, which does here what it does on the tailnet."""
+        return self.kind() in ('iphone', 'ipad')
 
     def do_HEAD(self):
         self.close_connection = True
@@ -1687,7 +1707,8 @@ class LanDoor(Door):
         self.end_headers()
 
     def do_GET(self):
-        path = urllib.parse.urlsplit(self.path).path
+        parts = urllib.parse.urlsplit(self.path)
+        path = parts.path
         if path == '/hello':
             self.trimming = True
             return self.run(HELPER + ['--hello'], b'', timeout=60)
@@ -1695,14 +1716,30 @@ class LanDoor(Door):
             if self.asked_here(path):
                 self.run(HELPER + ['--join-wait', path[6:]], b'', timeout=JOIN_WAIT)
             return
+        if path == '/save':     # A phone's download, over HTTPS, as its key goes with it.
+            if self.has_key() and self.phone_only() and (given := self.save_request(parts.query)) is not None:
+                self.save(given)
+            return
         self.refuse(404, 'Unknown address.')
 
     def do_DELETE(self):
-        path = urllib.parse.urlsplit(self.path).path
+        parts = urllib.parse.urlsplit(self.path)
+        path = parts.path
+        if path == '/save':
+            if self.has_key() and self.phone_only() and (given := self.save_request(parts.query)) is not None:
+                self.forget_save(given)
+            return
         if not re.fullmatch('/join/[0-9a-f]{8}', path):
             return self.refuse(404, 'Unknown address.')
         if self.asked_here(path):
             self.run(HELPER + ['--join-cancel', path[6:]], b'', timeout=60)
+
+    def phone_only(self):
+        """Whether an iPhone's or an iPad's key was checked, refusing a TV's."""
+        if self.phone():
+            return True
+        self.refuse(403, 'A TV can’t do that on the home network.')
+        return False
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
@@ -1712,12 +1749,8 @@ class LanDoor(Door):
             return
         if path not in ('/call', '/pair', '/join'):
             return self.refuse(404, 'Unknown address.')
-        if path == '/call':
-            if not self.has_key():
-                return
-            # A stand-in's code pairing gives a key that names no device: taken for a TV's there.
-            if (self.device or {}).get('kind', 'appletv' if STAND_IN else '') not in TV_KINDS:
-                return self.refuse_kind()
+        if path == '/call' and not self.has_key():
+            return
         try:
             fields = json.loads(given)
         except ValueError:
@@ -1726,12 +1759,12 @@ class LanDoor(Door):
             return self.refuse(400, 'The request is not one the server reads.')
         if path == '/call':
             action = fields.get('action')
-            if action not in TV_ACTIONS:
+            if not self.phone() and action not in TV_ACTIONS:
                 return self.refuse(403, 'A TV can’t do that on the home network.')
-            if action == 'removeDevice' and self.device and fields.get('id') != self.device.get('id'):
+            if not self.phone() and action == 'removeDevice' and self.device and fields.get('id') != self.device.get('id'):
                 return self.refuse(403, 'A TV can only remove itself.')
             self.rewriting = True
-        elif fields.get('kind') not in TV_KINDS:
+        elif fields.get('kind') not in HOME_KINDS:
             return self.refuse_kind()
         self.joining = path == '/join'
         self.posted(path, given)

@@ -652,6 +652,12 @@ nonisolated struct Kept: Codable, Sendable {
         Task { @MainActor in Downloaded.shared.failed(waiting, task: id, words, canGoOn: resume != nil) }
     }
 
+    /// At the server's door on the home network, its own certificate, checked as the calls check it (Helper.Pins).
+    nonisolated func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
+        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        await Helper.Pins.shared.urlSession(session, didReceive: challenge)
+    }
+
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         Task { @MainActor in
             Downloaded.shared.woken?()

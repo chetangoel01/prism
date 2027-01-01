@@ -47,9 +47,13 @@ nonisolated enum Helper {
     }()
     static var kind: String { device == "iPad" ? "ipad" : device == "Apple TV" ? "appletv" : "iphone" }
 
-    /// What to check when the server doesn't answer: Tailscale, where this device reaches it through Tailscale.
+    /// What to check when the server doesn't answer: Tailscale, where this device reaches it through Tailscale, or the
+    /// home network, where it reaches it there.
     static func whatToCheck(_ server: URL? = pairing?.server) -> String {
-        server.map(needsTailscale) ?? true ? "Check that Tailscale is on, on this \(device), and that \(serverName) is awake."
+        if let server, isHome(server) {
+            return "Check that this \(device) is on the same Wi-Fi as \(serverName), and that it’s awake."
+        }
+        return server.map(needsTailscale) ?? true ? "Check that Tailscale is on, on this \(device), and that \(serverName) is awake."
             : "Check that this \(device) is online, and that \(serverName) is awake."
     }
     /// This device as the server knows it, as it was named when it was paired: where it plays and reads.
@@ -109,7 +113,9 @@ nonisolated enum Helper {
         let paired: Paired
         do { paired = try await ask(server, "POST", "pair", ["code": code, "name": name, "kind": kind]) } catch Failure.noAnswer {
             throw Failure.refused("Couldn’t reach \(server.host() ?? "the server"). "
-                + (needsTailscale(server) ? "Check that Tailscale is on, on this \(device)." : "Check that this \(device) is online."))
+                + (needsTailscale(server) ? "Check that Tailscale is on, on this \(device)."
+                    : isHome(server) ? "Check that this \(device) is on the same Wi-Fi as the server."
+                    : "Check that this \(device) is online."))
         }
         keep(Pairing(server: server, key: paired.key, id: paired.id, name: paired.name, pin: Pins.shared.seen(server)))
         await refreshServer()

@@ -44,7 +44,7 @@ OUT = Path(os.environ.get('MEDIA_MANAGER_SHOTS', ROOT / 'results/ios-screens'))
 BUNDLE = plistlib.loads((APP / 'Info.plist').read_bytes())['CFBundleIdentifier'] if APP.exists() else None
 PORT = 4178
 STREAM = 4179
-HOME_NETWORK = 4186     # The stand-in's door for TVs on the home network, for the TV apps' pictures; 4187 its streams.
+HOME_NETWORK = 4186     # The stand-in's door on the home network, for the TV apps and a phone without Tailscale; 4187 its streams.
 PUBLIC = 4188     # Its public door, as a device without Tailscale reaches it over the internet (here, plain on 127.0.0.1).
 TALLEST = 1290
 
@@ -69,6 +69,9 @@ UNPAIRED = {
     # At the public door: over the internet, with no posters, and the wait for Allow there.
     'connect-public': f'connect:http://127.0.0.1:{PUBLIC}',
     'waiting-public': f'connect:http://127.0.0.1:{PUBLIC} join:1',
+    # At the door on the home network, as a phone without Tailscale finds it at home, with its own certificate.
+    'connect-home': f'connect:https://127.0.0.1:{HOME_NETWORK}',
+    'waiting-home': f'connect:https://127.0.0.1:{HOME_NETWORK} join:1',
 }
 # name: the preview words (see ios/MediaManager/Preview.swift).
 SHOTS = {
@@ -530,7 +533,7 @@ def main():
     # ssh dropping hangs up on this script: exit through the finally blocks, so no simulator is left booted.
     for one in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(one, lambda *_: sys.exit(1))
-    servers = front_door()
+    servers = front_door(home_network=True)
     SERVERS[:] = servers
     try:
         for key in devices:

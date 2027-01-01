@@ -13,13 +13,15 @@ authorized_keys line install-frontdoor.sh prints. A denied device and a removed 
 ("by": the calling device, by the front door's MEDIA_MANAGER_DEVICE or device=<id> over its ssh key, or the server
 itself), and only requests still waiting count toward the five. Whose device calls over the forward is what a made-up
 Tailscale says, also when that gives no answer. Then it does the same through the stand-in (frontdoor.py --stand-in),
-which the screen tests use. See failure-modes.md (243 to 255, 280, 733). Last, the home network's door for TVs
-(--lan-port) on the stand-in: its own certificate, only a TV and a TV's actions, and streams read through it without
-Jellyfin's sign-in, each version in a list of streams under a session of its own, and a piece's times below 0 made 0.
+which the screen tests use. See failure-modes.md (243 to 255, 280, 733). Last, the home network's door (--lan-port) on
+the stand-in: its own certificate, only a TV, an iPhone or an iPad, a TV only for a TV's actions and a phone for a phone's
+with its downloads, never a Mac, and streams read through it without Jellyfin's sign-in, each version in a list of
+streams under a session of its own, and a piece's times below 0 made 0.
 The public door (--public-port), for an iPhone or iPad without Tailscale, on both: no owner, address or library pictures
 before a device connects, asks to connect limited for each address and waited on only with their ticket, marked as
 from the internet for the devices that allow them, only an iPhone's or iPad's key, and streams at its public address.
 """
+import base64
 import getpass
 import hashlib
 import http.client
@@ -1050,12 +1052,14 @@ def home_network():
         hello = reply.get('data') or {}
         check("The home network's door speaks HTTPS with the server's own certificate, made once and kept",
               status == 200 and seen and seen == pin and (home / 'lan/key.pem').stat().st_mode & 0o777 == 0o600, status)
-        check('Its /hello names the server but not its owner or tailnet address',
+        check('Its /hello names the server but not its owner or tailnet address, and who connects there',
               hello.get('name') == 'Media Server' and 'owner' not in hello and 'address' not in hello
-              and hello.get('posters'), sorted(hello))
-        status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Test iPhone', 'model': 'iPhone 18 Pro', 'kind': 'iphone'})
-        check('It refuses a phone, which connects with Tailscale', status == 403 and 'only a TV' in reply.get('message', ''),
-              reply)
+              and hello.get('posters') and hello.get('door') == 'home' and 'mac' not in hello.get('kinds', ['mac'])
+              and 'iphone' in hello.get('kinds', []), sorted(hello))
+        status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Den', 'model': 'Mac mini', 'kind': 'mac'})
+        check('It refuses a Mac, which runs the helper as the owner', status == 403
+              and 'only a TV, an iPhone or an iPad' in reply.get('message', ''), reply)
+        home_phone(lan, streams)
         status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Bedroom', 'model': 'OLED65C4PUA', 'kind': 'lgtv'})
         lg = reply.get('data') or {}
         check('An LG TV asks to connect too', status == 200 and re.fullmatch(r'\d{4}', str(lg.get('number', ''))), reply)
@@ -1177,6 +1181,48 @@ def home_network():
             if running is not None:
                 running.terminate()
                 running.wait(10)
+
+
+def home_phone(lan, streams):
+    """An iPhone at home without Tailscale, at the home network's door: it asks, is allowed, and does what it does on the
+    tailnet, its downloads over HTTPS; a TV's key still can't, nor a Mac's."""
+    status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Kitchen iPhone', 'model': 'iPhone 18 Pro', 'kind': 'iphone'})
+    asked = reply.get('data') or {}
+    answer = (ask_tv(lan, 'GET', f"/join/{asked.get('id')}")[1].get('data') or {}) if asked.get('id') else {}
+    key = answer.get('key') or ''
+    check('An iPhone asks to connect on the home network, and gets its key once allowed',
+          status == 200 and re.fullmatch(r'\d{4}', str(asked.get('number', ''))) and answer.get('state') == 'allowed'
+          and key.startswith('stand-in-'), (reply, answer))
+    status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'devices'}, key=key)
+    listed = reply.get('data') or {}
+    check('It does what a phone does on the tailnet, as listing the devices', status == 200 and listed.get('devices'),
+          (status, reply.get('message')))
+    waiting = ask_tv(lan, 'POST', '/join', {'name': 'Den', 'model': 'Google TV Streamer', 'kind': 'googletv'})[1].get('data') or {}
+    status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'downloads'}, key=key)
+    check('Its Downloads names who asks to connect, as it can allow them', status == 200
+          and waiting.get('id') in [r.get('id') for r in (reply.get('data') or {}).get('joining') or []], sorted(reply.get('data') or {}))
+    ask_tv(lan, 'DELETE', f"/join/{waiting.get('id')}")
+    status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'serverInfo'}, key=key)
+    check("No reply to it tells the owner's login or the tailnet address", status == 200
+          and 'owner@example.com' not in json.dumps(reply) and '100.64.' not in json.dumps(reply), reply)
+    library = ask_tv(lan, 'POST', '/call', {'action': 'library'}, key=key)[1].get('data') or {}
+    movie = (library.get('movies') or [{}])[0]
+    request = json.dumps({'action': 'save', 'what': 'movie', 'id': movie.get('tmdbId'), 'language': None})
+    path = '/save?request=' + base64.urlsafe_b64encode(request.encode()).decode().rstrip('=')
+    status, _, _ = ask_tv(lan, 'GET', path, key=key, timeout=180)
+    check('It downloads a title through that door, over HTTPS', status == 200, status)
+    check('Without a key, or with a TV\'s, no download', ask_tv(lan, 'GET', path)[0] == 401
+          and ask_tv(lan, 'GET', path, key='stand-in')[0] == 403 and ask_tv(lan, 'DELETE', path, key='stand-in')[0] == 403)
+    status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'serverInfo'}, key='stand-in-9d41b2c0')
+    check("A Mac's key is refused there", status == 403 and 'only a TV, an iPhone or an iPad' in reply.get('message', ''), reply)
+    status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'play', 'what': 'movie', 'id': movie.get('tmdbId'),
+                                                      'device': 'Kitchen iPhone', 'fromStart': True, 'audio': -1, 'burn': -1,
+                                                      'maxBitrate': None}, key=key, timeout=180)
+    master = (reply.get('data') or {}).get('master') or ''
+    check("Its stream is read through the stream port, under a key, as a TV's is",
+          status == 200 and re.fullmatch(rf'http://127\.0\.0\.1:{streams}/play/[A-Za-z0-9_-]{{32}}/[^/]+/master\.m3u8', master)
+          and read(master)[0] == 200, master or reply)
+    ask_tv(lan, 'POST', '/call', {'action': 'removeDevice', 'id': answer.get('id', '')}, key=key)
 
 
 def public_streams(public, movie):

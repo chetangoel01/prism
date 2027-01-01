@@ -42,3 +42,50 @@ struct AppMark: View {
         .applying(CGAffineTransform(scaleX: size / 1024, y: size / 1024))
     }
 }
+
+/// What Prism says about itself, and the credit each site it shows details or pictures from asks for: on the iPhone's
+/// and iPad's Settings → About Prism, and the Mac's About Prism window.
+enum About {
+    static let privacyPolicy = URL(string: "https://github.com/chetangoel01/prism/blob/main/PRIVACY.md")!
+    static let support = URL(string: "https://github.com/chetangoel01/prism/blob/main/SUPPORT.md")!
+    static let sourceCode = URL(string: "https://github.com/chetangoel01/prism")!
+
+    /// PRIVACY.md in one sentence.
+    static let promise = "Prism has no accounts, analytics or tracking, and sends nothing to its makers. It talks to "
+        + "your own server, and loads pictures from the sites below."
+
+    /// "Version 0.1 (1)", from the app's Info.plist.
+    static var version: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let short = info["CFBundleShortVersionString"] as? String ?? "?"
+        return "Version \(short) (\(info["CFBundleVersion"] as? String ?? "?"))"
+    }
+
+    struct Credit: Identifiable {
+        let name: String
+        let what: String
+        let site: URL
+        /// The sentence the site asks apps to show, word for word.
+        var notice: String?
+        var id: String { name }
+    }
+
+    static let credits = [
+        Credit(name: "TMDB", what: "Movie and show details, posters and backdrops.",
+               site: URL(string: "https://www.themoviedb.org")!,
+               notice: "This product uses the TMDB API but is not endorsed or certified by TMDB."),
+        Credit(name: "TheTVDB", what: "Show and episode pictures.", site: URL(string: "https://thetvdb.com")!),
+        Credit(name: "Hardcover", what: "Book details, covers and ratings.", site: URL(string: "https://hardcover.app")!),
+        Credit(name: "Open Library", what: "Book covers.", site: URL(string: "https://openlibrary.org")!),
+    ]
+
+    /// TMDB's own logo, unchanged (ios/MediaManager/TMDB.png, from themoviedb.org/about/logos-attribution), which its
+    /// terms ask to show beside the notice, smaller than the app's own mark.
+    static var tmdbLogo: Image? {
+        #if canImport(UIKit)
+        UIImage(named: "TMDB").map { Image(uiImage: $0) }
+        #else
+        NSImage(named: "TMDB").map { Image(nsImage: $0) }
+        #endif
+    }
+}

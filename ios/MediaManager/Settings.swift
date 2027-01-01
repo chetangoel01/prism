@@ -3,7 +3,7 @@ import SwiftUI
 /// The pages Settings opens, one view each, so another page or group can be added beside them.
 enum SettingsPage: String, Hashable {
     case server, services, devices, playback, remembered, downloads, books, typeface, bookPlaces, discover, notifications
-    case movieQuality, showQuality
+    case movieQuality, showQuality, about
 
     /// The pages under this one, from Settings' own: Services is in the server's page, and so on.
     var path: [SettingsPage] {
@@ -19,7 +19,7 @@ enum SettingsPage: String, Hashable {
 
 /// Settings, behind Home's gear (on an iPad, the server popover's Settings…): the server and its own settings, what is
 /// kept on the server for every device (playback, books, Discover), and what is this phone's own: downloads,
-/// notifications, the appearance and its connection.
+/// notifications, the appearance and its connection; then About Prism, with the privacy policy and credits.
 struct SettingsScreen: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -72,6 +72,7 @@ struct SettingsScreen: View {
                 } footer: {
                     Text("Playback, Books and Discover are kept on \(Helper.serverName), so your \(Helper.device == "iPad" ? "iPhone" : "iPad") and Macs use the same. The rest is just for this \(Helper.device).")
                 }
+                Section { row(.about, "About Prism", "info", .gray) }
             }
             // A solid bar, so a row going under the title doesn't show through it. The title is inline, as on the
             // iPad's sheet: a solid bar hides a large one.
@@ -97,6 +98,7 @@ struct SettingsScreen: View {
                 case .bookPlaces: BookPlaces()
                 case .discover: DiscoverSettings()
                 case .notifications: NotificationSettings()
+                case .about: AboutPage()
                 }
             }
             .task {

@@ -194,6 +194,8 @@ SHOTS = {
     'server-details-vpn-changing': ('changing', 'Home', 'window:server', 'Both'),
     # Settings' tabs: General, Playback (two shows' picks remembered, PREFERENCES), Downloads, Books (Sepia, Charter,
     # 1.25×), Discover (two services picked) and Devices.
+    # About Prism (the app menu's): the privacy policy, support and the credits, TMDB's with its logo and notice.
+    'about': ('busy', 'Home', 'window:about', 'Both'),
     'settings': ('busy', 'Home', 'window:settings', 'Both'),
     'settings-playback': ('busy', 'Home', 'window:settings settings:playback', 'Both'),
     'settings-downloads': ('busy', 'Home', 'window:settings settings:downloads', 'Both'),

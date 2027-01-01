@@ -34,6 +34,8 @@ xcrun actool "$PWD/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" \
   --output-partial-info-plist "$PWD/build/AppIcon.plist" --errors --warnings > build/actool.log ||
   { cat build/actool.log; exit 1; }
 touch "$APP"     # Or macOS keeps showing the icon it remembers.
+# TMDB's logo for About Prism (About.tmdbLogo): the phone's own copy, as with Packer.
+cp ios/MediaManager/TMDB.png "$APP/Contents/Resources/"
 # Signed with the team's Apple Development certificate when this Mac's keychain has it, so the Keychain item that keeps
 # its pairing (Helper.swift) trusts every build by the team: one signed ad hoc is trusted by that build alone, and macOS
 # asks each new one whether it may read it, which the app waits on. Otherwise, as on a Mac without it, ad hoc.

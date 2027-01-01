@@ -171,18 +171,29 @@ fun TvTabs() {
     var contentHasFocus by remember { mutableStateOf(false) }
     val kept = rememberSaveableStateHolder()
 
-    LaunchedEffect(Connection.pairing) {
-        Store.refreshEverything()
-        openPreview()
-    }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { Store.refreshEverything() } }
     // Focus on a tab's name, which shows that tab, as moving along the tabs does. Twice: coming into the tabs, focus
     // first lands on the name they last had (their focusRestorer), then moves.
     fun toTabName(name: String) = repeat(2) { runCatching { tabFocus.getValue(name).requestFocus() } }
-    // What a tab's content asks for with NothingHere's button: Go to Discover shows that tab; Try Again reads everything
-    // again, on its own, so another button isn't held up. Where the button is to go, focus goes first to the tab's name,
-    // over what it shows: a button that goes with the focus leaves it where the tabs start, which would show Home. Try
-    // Again's stays while the tab still says the same (the library still not read, or the same service silent).
+    // Everything read again, `read` once the library is. NothingHere's button goes with the focus when what the tab says
+    // changes, leaving focus where the tabs start, which shows Home: as soon as the library is read, before the screen
+    // changes with it, the tab's name takes the focus instead. While the tab says the same (the library still not read,
+    // the same service silent), the button stays and keeps it.
+    suspend fun refresh(read: () -> Unit = {}) {
+        val tab = chosen
+        val said = nothingShown(tab)
+        Store.refreshEverything {
+            read()
+            if (TabContent.onButton && chosen == tab && nothingShown(tab) != said) toTabName(tab)
+        }
+    }
+
+    LaunchedEffect(Connection.pairing) {
+        refresh()
+        openPreview()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { refresh() } }
+    // What a tab's content asks for with NothingHere's button: Go to Discover shows that tab, its name taking the focus
+    // first; Try Again reads everything again, on its own, so another button isn't held up.
     LaunchedEffect(Unit) {
         snapshotFlow { TabContent.asked }.filterNotNull().collect { asked ->
             TabContent.asked = null
@@ -191,16 +202,10 @@ fun TvTabs() {
                 chosen = asked
                 return@collect
             }
-            val tab = chosen
-            val said = nothingShown(tab)
             scope.launch {
                 TabContent.trying = true
                 try {
-                    // As soon as the library is read, before the screen changes with it.
-                    Store.refreshEverything {
-                        TabContent.trying = false
-                        if (TabContent.onButton && chosen == tab && nothingShown(tab) != said) toTabName(tab)
-                    }
+                    refresh { TabContent.trying = false }
                 } finally {
                     TabContent.trying = false
                 }

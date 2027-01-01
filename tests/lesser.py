@@ -133,6 +133,16 @@ def run(h, selector):
     check('Library: a season of different lesser copies', seasons[2].get('note') == '2 episodes: only a lesser copy was available; still looking for a better one',
           json.dumps(seasons[2]))
     check('Library: no note without settled.json', all('note' not in s for s in h.library_show(show)['seasons']))
+    # A show from the 1950s: its episodes have aired, so one without a file counts against the season.
+    check('Dates: before 1970 too, but not Docker\'s year 1', (h.epoch('1954-10-18T00:00:00Z') or 0) < 0
+          and h.epoch('0001-01-01T00:00:00Z') is None, str(h.epoch('1954-10-18T00:00:00Z')))
+    old = [{'id': 700 + n, 'seasonNumber': 2, 'episodeNumber': n, 'hasFile': n == 1, 'episodeFileId': 70, 'airDateUtc': '1953-09-0%dT00:00:00Z' % n}
+           for n in range(1, 4)]
+    h.arr = lambda app, path, timeout=5: old if path.startswith('episode?seriesId=') else []
+    library = h.library_show(show)
+    check('Library: a 1950s season counts all its aired episodes', (library['owned'], library['total']) == (1, 3)
+          and [s['number'] for s in library['seasons']] == [2], json.dumps(library['seasons']))
+    h.arr = lambda app, path, timeout=5: episodes if path.startswith('episode?seriesId=') else []
     # The language each was made in, for the TVs' language filters.
     check('Library: a movie\'s original language', h.library_movie({**movie(1, 11), 'originalLanguage': {'id': 26, 'name': 'Hindi'}})['language'] == 'Hindi')
     check('Library: a show\'s original language', h.library_show({**show, 'originalLanguage': {'id': 1, 'name': 'English'}})['language'] == 'English')

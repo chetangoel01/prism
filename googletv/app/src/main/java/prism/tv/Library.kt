@@ -62,13 +62,13 @@ import androidx.tv.material3.Text
  */
 @Composable
 fun LibraryGrid(shows: Boolean) {
-    val library = Store.library ?: return Waiting(Store.failure)
+    val library = Store.library ?: return LibraryWaiting()
     val choice = if (shows) LibraryChoice.shows else LibraryChoice.movies
     val all: List<Any> = if (shows) library.shows else library.movies
+    if (all.isEmpty()) return NoLibraryTitles(shows, library)
     val titles = choice.apply(all)
     val kind = if (shows) "show" else "movie"
-    val count = if (all.isEmpty()) null else if (choice.isNarrowed) "${titles.size} of ${all.size} ${kind}s"
-        else "${all.size} $kind" + if (all.size == 1) "" else "s"
+    val count = if (choice.isNarrowed) "${titles.size} of ${all.size} ${kind}s" else "${all.size} $kind" + if (all.size == 1) "" else "s"
     val grid = rememberLazyGridState()
     FollowTabScroll(grid)
     LazyVerticalGrid(
@@ -79,13 +79,11 @@ fun LibraryGrid(shows: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(TvLook.gap),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        if (all.isNotEmpty()) {
-            // Its chips lined up with the posters.
-            item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
-                FilterBar(choice.filters(all, movies = !shows), if (choice.isNarrowed) choice::clear else null, count, inset = 0.dp)
-            }
+        // Its chips lined up with the posters.
+        item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+            FilterBar(choice.filters(all, movies = !shows), if (choice.isNarrowed) choice::clear else null, count, inset = 0.dp)
         }
-        if (titles.isEmpty() && all.isNotEmpty()) {
+        if (titles.isEmpty()) {
             item(key = "nothing", span = { GridItemSpan(maxLineSpan) }) {
                 Text("Nothing in ${Connection.serverName} matches these filters.", color = Color.Gray,
                     modifier = Modifier.padding(top = 40.dp))
@@ -119,7 +117,7 @@ fun subtitle(show: Show) = when {
 @Composable
 fun SearchScreen() {
     var text by rememberSaveable { mutableStateOf(Preview.word("search") ?: "") }
-    val library = Store.library ?: return Waiting(Store.failure)
+    val library = Store.library ?: return LibraryWaiting()
     val words = text.trim().lowercase()
     val found: List<Any> = if (words.isEmpty()) emptyList() else
         (library.movies.filter { it.title.lowercase().contains(words) } + library.shows.filter { it.title.lowercase().contains(words) })

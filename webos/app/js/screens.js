@@ -24,6 +24,8 @@ var ICONS = {
     tune: '<path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/>',
     episodes: '<path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z"/>',
     warning: '<path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/>',
+    movie: '<path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/>',
+    tv: '<path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/>',
     sleep: '<path d="M12.34 2.02C6.59 1.82 2 6.42 2 12c0 5.52 4.48 10 10 10 3.71 0 6.93-2.02 8.66-5.02-7.51-.25-12.09-8.43-8.32-14.96z"/>',
 };
 
@@ -82,6 +84,50 @@ function field(key, value, placeholder, typed, go, options) {
 /** While the library loads, or why it didn't. */
 function waitingView(failure) {
     return h('div.waiting', { text: failure || 'Loading…' });
+}
+
+/**
+ * What a tab with nothing to show says, rather than a screen that looks as if it broke, as the Apple TV's and the
+ * iPhone's do: a picture, why, and the way on (a button), in the middle of the screen under the tabs. Down from the
+ * tabs lands on the button.
+ */
+function nothingView(symbol, title, message, action) {
+    return h('div.nothing-here', {},
+        h('div.nothing-symbol', {}, icon(symbol)),
+        h('h2', { text: title }),
+        h('p.quiet', { text: message }),
+        action ? buttons('nothing-buttons', action) : null);
+}
+
+/** While the library loads; once it couldn't be read, why, with Try Again. */
+function libraryWaiting() {
+    if (!Store.failure) return waitingView(null);
+    return nothingView('warning', 'Couldn’t Load Your Library', Store.failure, tryLibraryAgain());
+}
+
+/**
+ * Try Again: the library read from the server again, which its words say while it is. Where it came, the button goes,
+ * and the highlight with it to the tab's name, over what the tab shows now.
+ */
+function tryLibraryAgain() {
+    return button('try-again', Store.trying ? 'Trying Again…' : 'Try Again', function () {
+        if (Store.trying) return;
+        Store.trying = true;
+        App.changed();
+        var done = function () {
+            Store.trying = false;
+            App.changed();
+        };
+        Store.refreshEverything().then(done, done);
+    }, { primary: true, icon: 'again', cls: Store.trying ? 'dim' : null });
+}
+
+/** Go to Discover: that tab, with the highlight on its name, as moving along the tabs leaves it. */
+function goToDiscover() {
+    return button('go-to-discover', 'Go to Discover', function () {
+        var index = Tabs.names.map(function (name) { return name[0]; }).indexOf('discover');
+        Nav.focus(Tabs.tab(index));
+    }, { primary: true });
 }
 
 // Cards
@@ -604,7 +650,8 @@ var Tabs = {
 /** Home: what's newest at the top, with Play; then Continue Watching and Recently Added. */
 function homeView() {
     var library = Store.library;
-    if (!library) return waitingView(Store.failure);
+    if (!library) return libraryWaiting();
+    if (!library.movies.length && !library.shows.length) return noTitlesView(library);
     var added = Store.added();
     // The newest title with a picture to show that can play now, a movie or a show.
     var hero = added.filter(function (item) {
@@ -619,10 +666,23 @@ function homeView() {
     if (added.length) {
         scroller.appendChild(shelf('Recently Added', 'row-added', added.slice(0, 20).map(function (item) { return titleCard('added', item); })));
     }
-    if (!library.movies.length && !library.shows.length) {
-        scroller.appendChild(h('p.quiet.empty', { text: 'Nothing in ' + Connection.serverName() + ' yet. Request something from Prism on your Mac or iPhone.' }));
-    }
     return scroller;
+}
+
+/**
+ * Home with no movie and no show: that Radarr or Sonarr didn't answer, with Try Again, or that nothing has come yet,
+ * with the way to Discover.
+ */
+function noTitlesView(library) {
+    var silent = [['radarr', 'Radarr'], ['sonarr', 'Sonarr']].filter(function (service) {
+        return library.errors.indexOf(service[0]) >= 0;
+    }).map(function (service) { return service[1]; });
+    if (silent.length) {
+        return nothingView('warning', 'Couldn’t Read Your Library',
+            silent.length === 1 ? silent[0] + ' isn’t answering.' : 'Radarr and Sonarr aren’t answering.', tryLibraryAgain());
+    }
+    return nothingView('movie', 'No Movies or Shows Yet', 'Find something to watch in Discover. It shows here once it has downloaded.',
+        goToDiscover());
 }
 
 /** The newest title, large, from the top of the screen, under the tabs: Play and Details. */
@@ -698,22 +758,35 @@ function watchingCard(watching) {
  */
 function libraryView(shows) {
     var library = Store.library;
-    if (!library) return waitingView(Store.failure);
+    if (!library) return libraryWaiting();
     var choice = shows ? LibraryChoices.shows : LibraryChoices.movies;
     var all = shows ? library.shows : library.movies;
+    if (!all.length) return noLibraryTitlesView(shows, library);
     var titles = chooseTitles(choice, all.slice());
     var kind = shows ? 'show' : 'movie';
     var count = choice.isNarrowed() ? titles.length + ' of ' + all.length + ' ' + kind + 's' : plural(all.length, kind);
     var scroller = h('div.scroller.grid-page.filtered', { attrs: { 'data-scroll': 'y', 'data-key': shows ? 'shows-scroll' : 'movies-scroll', 'data-under': '160' } });
-    if (all.length) {
-        scroller.appendChild(filterBar(shows ? 'shows-filters' : 'movies-filters', libraryFilters(choice, all, !shows),
-            choice.isNarrowed() ? function () { choice.clear(); } : null, count));
-    }
-    if (all.length && !titles.length) {
+    scroller.appendChild(filterBar(shows ? 'shows-filters' : 'movies-filters', libraryFilters(choice, all, !shows),
+        choice.isNarrowed() ? function () { choice.clear(); } : null, count));
+    if (!titles.length) {
         scroller.appendChild(h('p.quiet.nothing', { text: 'Nothing in ' + Connection.serverName() + ' matches these filters.' }));
     }
     scroller.appendChild(h('div.grid', {}, titles.map(function (item) { return titleCard(shows ? 'shows' : 'movies', item); })));
     return scroller;
+}
+
+/**
+ * Movies or TV Shows with none to show: that Radarr or Sonarr didn't answer, with Try Again, or that none has come yet,
+ * with the way to Discover.
+ */
+function noLibraryTitlesView(shows, library) {
+    var service = shows ? 'Sonarr' : 'Radarr';
+    if (library.errors.indexOf(service.toLowerCase()) >= 0) {
+        return nothingView('warning', service + ' Isn’t Answering',
+            'Your ' + (shows ? 'TV shows' : 'movies') + ' appear here once it answers again.', tryLibraryAgain());
+    }
+    return nothingView(shows ? 'tv' : 'movie', shows ? 'No TV Shows Yet' : 'No Movies Yet',
+        'Request one in Discover, and it shows here once it has downloaded.', goToDiscover());
 }
 
 /**
@@ -793,7 +866,7 @@ var Search = {
 
 function searchView() {
     var library = Store.library;
-    if (!library) return waitingView(Store.failure);
+    if (!library) return libraryWaiting();
     var results = h('div.search-results');
     function show() {
         results.textContent = '';

@@ -55,6 +55,7 @@ import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
@@ -167,6 +168,7 @@ fun TvTabs() {
     // The page that holds focus, as itself: a page opened since, even one equal to it, isn't it.
     var focusedPage by remember { mutableStateOf<Page?>(null) }
     var tabsHaveFocus by remember { mutableStateOf(false) }
+    var contentHasFocus by remember { mutableStateOf(false) }
     val kept = rememberSaveableStateHolder()
 
     LaunchedEffect(Connection.pairing) {
@@ -174,6 +176,27 @@ fun TvTabs() {
         openPreview()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { Store.refreshEverything() } }
+    // What a tab's content asks for with NothingHere's button: Go to Discover shows that tab, with focus on its name as
+    // moving along the tabs leaves it; Try Again reads the library again. Either way, where the button has gone, focus
+    // goes to the tab's name, over what it shows now, unless the remote has moved on meanwhile.
+    LaunchedEffect(Unit) {
+        snapshotFlow { TabContent.asked }.filterNotNull().collect { asked ->
+            TabContent.asked = null
+            if (asked == TabContent.AGAIN) {
+                TabContent.trying = true
+                try {
+                    Store.refreshEverything()
+                } finally {
+                    TabContent.trying = false
+                }
+            } else {
+                chosen = asked
+            }
+            delay(100)
+            val gone = asked != TabContent.AGAIN || !contentHasFocus
+            if (gone && pages.isEmpty() && !Player.onScreen && !tabsHaveFocus) runCatching { tabFocus.getValue(chosen).requestFocus() }
+        }
+    }
     LaunchedEffect(Unit) {
         // A preview's Audiobooks waits for the server's books, which come after the tabs show.
         if (waiting) withTimeoutOrNull(15_000) { snapshotFlow { Books.has }.first { it } }
@@ -192,7 +215,7 @@ fun TvTabs() {
         // Nothing under an open page takes focus: only the newest page has the remote. (A group of its own around the
         // content, as focusRestorer sets the content's own way in.)
         Box(Modifier.fillMaxSize().focusProperties { onEnter = { if (pages.isNotEmpty()) cancelFocusChange() } }.focusGroup()) {
-        Box(Modifier.fillMaxSize().focusRequester(contentFocus).focusRestorer().focusGroup()) {
+        Box(Modifier.fillMaxSize().onFocusChanged { contentHasFocus = it.hasFocus }.focusRequester(contentFocus).focusRestorer().focusGroup()) {
             kept.SaveableStateProvider(tabs[selected].first) {
                 when (tabs[selected].first) {
                     "home" -> HomeScreen()

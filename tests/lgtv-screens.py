@@ -90,6 +90,18 @@ SHOTS = {
     'player-trouble': ('play:movie at:60 ask:trouble', 12),
     'player-rest': ('play:movie at:60 ask:rest', 13),
 }
+# Home, Movies and TV Shows with nothing to show, and why, the stand-in in another mode while the TV stays connected: a
+# server just set up, whose Go to Discover goes to that tab; one whose Radarr and Sonarr never answered; and one that
+# doesn't answer at all. name -> (the stand-in's mode, preview words, seconds to wait, keys pressed then, seconds after).
+EMPTY = {
+    'empty-home': ('new', 'tab:home', 6, ['down'], 2),
+    'empty-movies': ('new', 'tab:movies', 5, [], 0),
+    'empty-shows': ('new', 'tab:shows', 5, [], 0),
+    'empty-go-to-discover': ('new', 'tab:home', 6, ['down', 'ok'], 5),
+    'unread-home': ('unread', 'tab:home', 6, ['down'], 2),
+    'unread-movies': ('unread', 'tab:movies', 5, [], 0),
+    'unanswered-home': ('unreachable', 'tab:home', 14, ['down'], 2),
+}
 # The remote's keys, as an LG remote sends them. "hold" presses and holds OK; "hold-right" holds Right for 3 seconds.
 KEYS = {'left': (37, 'ArrowLeft'), 'up': (38, 'ArrowUp'), 'right': (39, 'ArrowRight'), 'down': (40, 'ArrowDown'),
         'ok': (13, 'Enter'), 'back': (461, 'GoBack'), 'playPause': (179, 'MediaPlayPause')}
@@ -419,9 +431,21 @@ def main():
         for name, (words, wait) in SHOTS.items():
             if not wanted or any(w in name for w in wanted):
                 shoot(page, OUT / f'{name}.png', words, wait)
+        for name, (mode, words, wait, keys, after) in EMPTY.items():
+            if not wanted or any(w in name for w in wanted):
+                phone.stand_in_mode(mode)
+                page.open(words)
+                time.sleep(wait)
+                for key in keys:
+                    page.key(key)
+                    time.sleep(0.6)
+                time.sleep(after)
+                page.picture(OUT / f'{name}.png')
+        phone.stand_in_mode(None)
         if not wanted or 'remote' in wanted:
             walk(page)
     finally:
+        phone.stand_in_mode(None)
         close_simulator(profile)
         for server in servers:
             server.terminate()

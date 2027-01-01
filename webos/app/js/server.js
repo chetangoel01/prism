@@ -455,6 +455,8 @@ function chapterEnd(playback, index, length) {
 var Store = {
     library: null,
     failure: null,
+    /** The library being read again for Try Again. */
+    trying: false,
     episodes: {},
     logos: {},
     watching: [],
@@ -462,6 +464,7 @@ var Store = {
     clear: function () {
         Store.library = null;
         Store.failure = null;
+        Store.trying = false;
         Store.episodes = {};
         Store.logos = {};
         Store.watching = [];

@@ -19,7 +19,9 @@ they come set up, and a server Mac's own VPN, which says nothing of where it com
 helper's do (downloads, requests and books), while Discover's rows still come from the kept copies and the library is as
 last read; =changing has a VPN change running; =adding has Jellyfin still adding the newest movie, which can't play yet;
 =odd sends the newest movie without its certification, as a server of another age could, and =apart every movie; =alone has one
-show, which comes without its title.
+show, which comes without its title; =unread has Radarr and Sonarr not answering on a server that never read them, so
+its library is empty and names both in its errors.
+A file beside the state file named <state>-mode, holding one of these names, runs that mode instead, from the next call.
 Restart takes a service down and brings it back over about ten seconds.
 MEDIA_MANAGER_FIXTURE_CLEAR=<days> starts with finished downloads cleared that many days after they finish (0, never, by default).
 MEDIA_MANAGER_FIXTURE_VPN_SITES=<name>[,<name>...] starts with those of Prowlarr's sites going through the VPN.
@@ -118,6 +120,9 @@ HERE = Path(__file__).resolve().parent
 MODE = os.environ.get('MEDIA_MANAGER_FIXTURE', 'busy')
 HLS = os.environ.get('MEDIA_MANAGER_FIXTURE_HLS')
 STATE = Path(os.environ.get('MEDIA_MANAGER_FIXTURE_STATE') or Path(tempfile.gettempdir()) / f'media-manager-fixture-{MODE}.json')
+# Another mode, named in a file beside the state file, which a test can write and remove while the app runs.
+if STATE.with_name(STATE.stem + '-mode').exists():
+    MODE = STATE.with_name(STATE.stem + '-mode').read_text().strip() or MODE
 SAVES = STATE.with_name(STATE.stem + '-saves.txt')
 AWAY = STATE.with_name(STATE.stem + '-unreachable')
 DROP = STATE.with_name(STATE.stem + '-drop')
@@ -1605,6 +1610,8 @@ def answer(state, action, fields):
             library['shows'] = []
         if MODE in ('new', 'first'):
             library.update(movies=[], shows=[])
+        if MODE == 'unread':     # Neither answered, and nothing was read before.
+            library.update(movies=[], shows=[], errors=['radarr', 'sonarr'])
         if MODE == 'down':     # As last read.
             library['errors'] = ['radarr', 'sonarr']
         for kind, number in (('movies', 'tmdbId'), ('shows', 'tvdbId')):
@@ -1623,7 +1630,7 @@ def answer(state, action, fields):
             library['shows'] = library['shows'][:1]
             for show in library['shows']:
                 del show['title']
-        library['videos'] = [] if MODE in ('new', 'first') else home_videos(state)
+        library['videos'] = [] if MODE in ('new', 'first', 'unread') else home_videos(state)
         return library
     elif action == 'videoPicture':     # A different frame of the test pattern for each.
         at = next((i for i, v in enumerate(home_videos(state)) if v['id'] == fields['id']), None)

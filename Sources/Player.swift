@@ -1497,9 +1497,11 @@ private struct HoldsShape: NSViewRepresentable {
 
     func playerViewWillExitFullScreen(_ playerView: AVPlayerView) { leave() }
 
-    /// The button pressed to get here moves away from under the pointer as the picture grows, and AVKit never hears that
-    /// the pointer left its controls, so they would stay until it passed over them again: each place the pointer isn't
-    /// over is told it left, as AppKit would have.
+    func playerViewDidExitFullScreen(_ playerView: AVPlayerView) { settle(playerView) }
+
+    /// The button pressed to go in or out of full screen moves away from under the pointer as the picture grows or
+    /// shrinks, and AVKit never hears that the pointer left its controls, so they would stay until it passed over them
+    /// again: each place the pointer isn't over is told it left, as AppKit would have.
     private func settle(_ playerView: AVPlayerView) {
         guard let window = playerView.contentOverlayView?.window, let content = window.contentView else { return }
         let pointer = window.mouseLocationOutsideOfEventStream

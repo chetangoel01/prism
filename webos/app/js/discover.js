@@ -359,18 +359,13 @@ var Discover = {
  */
 function discoverView() {
     var rows = Discover.rows;
-    if (!rows && !Discover.loading && !Discover.failure) Discover.load();
-    // The switch is there before Discover's own rows: Bollywood doesn't wait on them, and the library's Hindi titles
-    // show even where Seerr doesn't answer.
-    if (Bollywood.on) return bollywoodView();
-    var scroller = discoverScroller();
-    if (rows && rows.featured.length) scroller.appendChild(featuredView(rows.featured, Discover, 'Trending'));
-    else scroller.classList.add('no-hero');
-    scroller.appendChild(bollywoodSwitch());
     if (!rows) {
-        scroller.appendChild(h('p.quiet.empty', { text: Discover.failure || 'Loading…' }));
-        return scroller;
+        if (!Discover.loading && !Discover.failure) Discover.load();
+        return waitingView(Discover.failure);
     }
+    var scroller = h('div.scroller.discover', { attrs: { 'data-scroll': 'y', 'data-key': 'discover-scroll', 'data-under': '160' } });
+    if (rows.featured.length) scroller.appendChild(featuredView(rows.featured, Discover, 'Trending'));
+    else scroller.classList.add('no-hero');
     var asked = Discover.asked.filter(function (item) { return item.found; });
     if (asked.length) {
         scroller.appendChild(shelf('Your Requests', 'row-asked', asked.map(function (item) {
@@ -398,32 +393,26 @@ function discoverView() {
     }
     if (rows.services.length) {
         scroller.appendChild(shelf('Streaming Services', 'row-services', rows.services.map(function (service) {
-            return serviceCard('service-' + service.id, service, function () {
+            return focusable(h('div.card.service-card', {},
+                h('div.art.service', {}, h('span.fallback', { text: service.name }), picture(pictureUrl(service.picture), null, service.name)),
+                h('div.card-title', { text: service.name })), 'service-' + service.id, function () {
                 App.open({ kind: 'list', name: 'On ' + service.name, service: service });
             });
         })));
     }
-    // Every movie or show, to narrow with the list's filters, then each genre's.
+    // Every movie or show, to narrow with the list's filters, then Bollywood's (made in Hindi) and each genre's.
     scroller.appendChild(shelf('Browse', 'row-genres', [
         genreCard('genre-all-movies', 'All Movies', function () { App.open({ kind: 'list', name: 'Movies' }); }),
         genreCard('genre-all-shows', 'All Shows', function () { App.open({ kind: 'list', name: 'Shows', start: { type: 'tv' } }); }),
+        genreCard('genre-bollywood', 'Bollywood', function () { App.open({ kind: 'list', name: 'Bollywood', bollywood: true }); }),
     ].concat(Discover.genres.map(function (genre) {
         return genreCard('genre-' + genre.name, genre.name, function () { App.open({ kind: 'list', name: genre.name, genre: genre }); });
     }))));
     return scroller;
 }
 
-/** Discover's scroller, Bollywood's too: one place kept for both. */
-function discoverScroller() {
-    return h('div.scroller.discover', { attrs: { 'data-scroll': 'y', 'data-key': 'discover-scroll', 'data-under': '160' } });
-}
-
-/** A streaming service's own mark, with its name. */
-function serviceCard(key, service, act) {
-    return focusable(h('div.card.service-card', {},
-        h('div.art.service', {}, h('span.fallback', { text: service.name }), picture(pictureUrl(service.picture), null, service.name)),
-        h('div.card-title', { text: service.name })), key, act);
-}
+/** Bollywood's movies and shows, by the language TMDB says they were made in. */
+var BOLLYWOOD = 'hi';
 
 /** A genre's name on a tile of its own colour. */
 function genreCard(key, name, act) {
@@ -479,9 +468,9 @@ function listCard(key, pictures, name, subtitle, act) {
 }
 
 /**
- * What's trending (or Bollywood's most popular), large, one after another, under `label`: its picture, name, ratings and
- * Details. Left and right on Details move between them; they move on by themselves every 8 seconds while the highlight is
- * elsewhere, as Google TV's do. `state` keeps which shows (Discover, or Bollywood).
+ * What's trending, large, one after another, under `label`: its picture, name, ratings and Details. Left and right on
+ * Details move between them; they move on by themselves every 8 seconds while the highlight is elsewhere, as Google TV's
+ * do. `state` keeps which shows.
  */
 function featuredView(featured, state, label) {
     var index = Math.min(state.featured, featured.length - 1);
@@ -514,12 +503,12 @@ function featuredView(featured, state, label) {
         dots);
 }
 
-/** Trending, or what's most popular in Bollywood, move on by themselves while the highlight is elsewhere. */
+/** Trending moves on by itself while the highlight is elsewhere. */
 setInterval(function () {
     if (App.view !== 'tabs' || App.pages.length || Player.onScreen() || document.hidden) return;
     if (Tabs.names[Tabs.selected][0] !== 'discover') return;
-    var state = Bollywood.on ? Bollywood : Discover;
-    var featured = Bollywood.on ? Bollywood.featuredList() : Discover.rows && Discover.rows.featured;
+    var state = Discover;
+    var featured = Discover.rows && Discover.rows.featured;
     if (!featured || featured.length < 2) return;
     if (Nav.current && Nav.current.getAttribute('data-key') === 'featured-details') return;
     if (Date.now() - state.featuredAt < 8000) return;

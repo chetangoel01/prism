@@ -223,7 +223,7 @@ data class Listing(val name: String, val chart: String? = null, val genre: Genre
         get() = ExploreChoice(type = if (genre != null && genre.movie == null) "tv" else "movie", genre = genre, service = service,
                               language = if (bollywood) BOLLYWOOD else null)
 
-    /** What it opens with: the choice given (a row's See All, or All Shows), else what it is for. */
+    /** What it opens with: the choice given (All Shows opens on shows), else what it is for. */
     val start: ExploreChoice get() = choice ?: base
 }
 
@@ -356,87 +356,5 @@ object Discover {
         details[title.key]?.let { if (!it.canRequest && it.status != null && it.status > 2) requested[title.key] = it.status }
         loadRequests()
         return took to words
-    }
-}
-
-/**
- * Bollywood: Discover narrowed by its switch to titles made in Hindi. Movies and shows from Explore, each row one of its
- * choices, and the movies and shows the library has that were made in Hindi (from the library itself). The switch is
- * kept while the app runs and forgotten with the server; the rows are read once for each server, and again after an hour.
- */
-object Bollywood {
-    /** Whether Discover shows Bollywood's titles, not everything. */
-    var on by mutableStateOf(false)
-
-    /** A row: its name and the choice behind it, which See All opens with every filter. */
-    class Row(val name: String, val choice: ExploreChoice)
-
-    val ROWS = listOf(
-        Row("Popular Movies", ExploreChoice(language = BOLLYWOOD)),
-        Row("Popular Shows", ExploreChoice(type = "tv", language = BOLLYWOOD)),
-        Row("New Movies", ExploreChoice(sort = "new", language = BOLLYWOOD)),
-        Row("New Shows", ExploreChoice(type = "tv", sort = "new", language = BOLLYWOOD)),
-        Row("Top Rated Movies", ExploreChoice(sort = "top", language = BOLLYWOOD)),
-        Row("Top Rated Shows", ExploreChoice(type = "tv", sort = "top", language = BOLLYWOOD)),
-        Row("Best of the 2010s", ExploreChoice(sort = "top", decade = 2010, language = BOLLYWOOD)),
-        Row("Best of the 2000s", ExploreChoice(sort = "top", decade = 2000, language = BOLLYWOOD)),
-        Row("Best of the ’90s", ExploreChoice(sort = "top", decade = 1990, language = BOLLYWOOD)),
-        Row("Best of the ’70s", ExploreChoice(sort = "top", decade = 1970, language = BOLLYWOOD)),
-    )
-
-    /** The genres it offers to browse, as TMDB names them, where the server's list has them. */
-    val GENRES = listOf("Romance", "Comedy", "Drama", "Action", "Thriller", "Crime", "Family", "Music", "History")
-
-    /** Each row's titles, by its name, once read; a row Seerr gave nothing for is empty, and one it couldn't read is
-     *  missing (or as it was last read). */
-    var rows by mutableStateOf<Map<String, List<Found>>?>(null)
-        private set
-    var failure by mutableStateOf<String?>(null)
-        private set
-    private var readAt = 0L
-
-    fun clear() {
-        on = false
-        rows = null
-        failure = null
-        readAt = 0L
-    }
-
-    /** The movies and shows in the library made in Hindi, as the server names the language, newest first: a show once it
-     *  has an episode. */
-    fun owned(library: Library): List<Any> = (library.movies.filter { it.language == "Hindi" }.map { it to it.added } +
-        library.shows.filter { it.language == "Hindi" && it.owned > 0 }.map { it to it.added })
-        .sortedByDescending { it.second }.map { it.first }
-
-    /** The big pictures: the most popular movies and shows with a backdrop. */
-    fun featured(): List<Found> {
-        val read = rows ?: return emptyList()
-        fun popular(row: String, most: Int) = read[row].orEmpty().filter { it.backdrop != null }.take(most)
-        return (popular("Popular Movies", 4) + popular("Popular Shows", 2)).distinctBy { it.key }
-    }
-
-    /** Every row at once, a few calls at a time; Discover shows them as they all come. */
-    suspend fun load(again: Boolean = false) {
-        if (rows != null && !again && System.currentTimeMillis() - readAt < 3_600_000) return
-        val pairing = Connection.pairing
-        val failures = mutableListOf<String>()
-        val read = ROWS.mapLimited(3) { row ->
-            row.name to try {
-                val reply = FrontDoor.call("explore", row.choice.fields(1), timeoutSeconds = 60) as? JSONObject
-                Found.list(reply?.optJSONArray("results"))
-            } catch (error: Failure) {
-                failures.add(error.message ?: "")
-                null
-            }
-        }
-        if (pairing != Connection.pairing) return
-        if (read.all { it.second == null }) {
-            if (rows == null) failure = failures.firstOrNull()?.ifEmpty { null } ?: "Bollywood couldn’t be read from ${Connection.serverName}."
-            return
-        }
-        // A row that couldn't be read keeps what it had, and is read again the next time Bollywood shows, not an hour on.
-        rows = rows.orEmpty() + read.mapNotNull { (name, found) -> found?.let { name to it } }
-        failure = null
-        readAt = if (failures.isEmpty()) System.currentTimeMillis() else 0L
     }
 }

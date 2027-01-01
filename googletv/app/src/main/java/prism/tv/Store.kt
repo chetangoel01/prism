@@ -69,7 +69,6 @@ object Connection {
         Store.clear()
         Books.clear()
         Discover.clear()
-        Bollywood.clear()
         LibraryChoice.movies.reset()
         LibraryChoice.shows.reset()
         Downloads.clear()
@@ -346,10 +345,4 @@ object Preview {
     }
 
     fun word(key: String): String? = words[key]
-}
-
-/** Up to `limit` of the calls at once. */
-suspend fun <T, R> List<T>.mapLimited(limit: Int, make: suspend (T) -> R): List<R> {
-    val gate = Semaphore(limit)
-    return coroutineScope { map { item -> async { gate.withPermit { make(item) } } }.awaitAll() }
 }

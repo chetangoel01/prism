@@ -315,9 +315,8 @@ fun TvTabs() {
 }
 
 /** A preview's "open:movie", "open:show", "open:discover-movie", "open:discover-show", "open:person", "open:list",
- *  "open:explore" (a service's titles), "open:bollywood-list" (with "row:N", Bollywood's Nth row's See All), "open:book",
- *  "ask:seasons", "play:movie", "play:episode" and "play:book", the library's filters and "bollywood:on" (Discover's
- *  switch), once the library is read. */
+ *  "open:explore" (a service's titles), "open:bollywood" (Bollywood's titles), "open:book", "ask:seasons", "play:movie",
+ *  "play:episode" and "play:book", and the library's filters, once the library is read. */
 private suspend fun openPreview() {
     val library = Store.library ?: return
     Preview.word("at")?.toDoubleOrNull()?.let { Player.startPreviewAt(it) }
@@ -327,7 +326,6 @@ private suspend fun openPreview() {
         Preview.word("decade")?.toIntOrNull()?.let { choice.decade = it }
         Preview.word("sort")?.let { if (it in listOf("added", "title", "year")) choice.order = it }
     }
-    if (Preview.word("bollywood") == "on") Bollywood.on = true
     when (Preview.word("open")) {
         "movie" -> library.movies.firstOrNull { it.backdrop != null }?.let { pages.add(Page.OfMovie(it)) }
         "show" -> library.shows.firstOrNull { it.owned > 0 }?.let { pages.add(Page.OfShow(it)) }
@@ -346,8 +344,7 @@ private suspend fun openPreview() {
             if (Discover.rows == null) Discover.load()
             Discover.rows?.services?.firstOrNull()?.let { pages.add(Page.OfList(Listing("On ${it.name}", service = it))) }
         }
-        "bollywood-list" -> Bollywood.ROWS.getOrNull(Preview.word("row")?.toIntOrNull() ?: 0)
-            ?.let { pages.add(Page.OfList(Listing("Bollywood", choice = it.choice, bollywood = true))) }
+        "bollywood" -> pages.add(Page.OfList(Listing("Bollywood", bollywood = true)))
     }
     if (Preview.word("open") == "book" || Preview.word("play") == "book") {
         if (Books.library == null) Books.load()

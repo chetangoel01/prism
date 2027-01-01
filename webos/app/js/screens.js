@@ -469,7 +469,6 @@ var Tabs = {
         var index = Tabs.names.map(function (n) { return n[0]; }).indexOf(wanted);
         Tabs.selected = index >= 0 ? index : 0;
         Tabs.searchText = Preview.word('search') || '';
-        if (Preview.word('bollywood') === 'on') Bollywood.on = true;
         Tabs.zones = {};
         Tabs.views = {};
         Tabs.stale = {};
@@ -519,7 +518,6 @@ var Tabs = {
         });
         var name = Tabs.names[Tabs.selected][0];
         if (name === 'discover') Discover.entered();
-        if (name === 'discover' && Bollywood.on) Bollywood.entered();
         if (name === 'books') Books.entered();
         if (!Tabs.views[name]) {
             Tabs.views[name] = Tabs.make(name);

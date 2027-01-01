@@ -133,7 +133,7 @@ private struct AskingRow: View {
                     .background(.tint.opacity(0.14), in: .rect(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(request.name).fontWeight(.semibold)
-                    Text("\(request.model) · asked \(Date(timeIntervalSince1970: request.asked).formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))")
+                    Text(([request.model, request.fromWhere].compactMap { $0 } + ["asked \(Date(timeIntervalSince1970: request.asked).formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))"]).joined(separator: " · "))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }

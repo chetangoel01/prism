@@ -135,7 +135,7 @@ enum Notify: String, CaseIterable, Identifiable {
 
     func notice(joining: [JoinRequest]) {
         tell(.deviceAsking, joining.filter(\.isCurrent).map {
-            Notice(id: $0.id, title: "“\($0.name)” wants to connect", body: "Allow it if it shows \($0.number).")
+            Notice(id: $0.id, title: "“\($0.name)” wants to connect", body: $0.allowLine)
         }, category: "join")
     }
 

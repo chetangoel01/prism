@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 21     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 22     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -10268,8 +10268,10 @@ def called(name):
 
 
 def asking(requests):
-    """The requests still waiting for an answer, as the devices that can answer list them."""
-    return [{k: r[k] for k in ('id', 'number', 'name', 'model', 'kind', 'asked')} for r in requests if r['state'] == 'waiting']
+    """The requests still waiting for an answer, as the devices that can answer list them: `public` when it came over the
+    internet, through the public door, rather than the tailnet or the home network."""
+    return [{**{k: r[k] for k in ('id', 'number', 'name', 'model', 'kind', 'asked')}, **({'public': True} if r.get('public') else {})}
+            for r in requests if r['state'] == 'waiting']
 
 
 def waiting_to_join():
@@ -10283,9 +10285,10 @@ def waiting_to_join():
         return []
 
 
-def join(name, model, kind, address):
+def join(name, model, kind, address, public=False):
     """The front door's /join: a device asks to connect, and one already connected allows it or doesn't. Not an action,
-    so no device can call it. A device asks once at a time (a new ask replaces its last), and at most five ask at once."""
+    so no device can call it. A device asks once at a time (a new ask replaces its last), and at most five ask at once.
+    `public`: asked at the public door, over the internet, which the devices that allow it say."""
     if not (isinstance(name, str) and 0 < len(name.strip()) <= 60 and name.isprintable()
             and isinstance(model, str) and len(model) <= 60 and model.isprintable() and kind in KINDS
             and isinstance(address, str) and 0 < len(address) <= 45):
@@ -10299,7 +10302,8 @@ def join(name, model, kind, address):
         taken = {r['id'] for r in state['requests']} | {d.get('id') for d in known} | {'server'}
         id = next(i for i in iter(lambda: secrets.token_hex(4), None) if i not in taken)
         request = {'id': id, 'number': f'{secrets.randbelow(10_000):04d}', 'name': called(name.strip()), 'model': model.strip(),
-                   'kind': kind, 'address': address, 'asked': now, 'expires': now + JOIN_SECONDS, 'state': 'waiting'}
+                   'kind': kind, 'address': address, 'asked': now, 'expires': now + JOIN_SECONDS, 'state': 'waiting',
+                   **({'public': True} if public is True else {})}
         state['requests'].append(request)
     # Who can answer, for the asking device's "Sent to your Macs and your iPad". Macs with their own ssh keys aren't known.
     # An Apple TV can ask but not answer.
@@ -10483,8 +10487,11 @@ def pairing_code():
     with phones_file() as state:
         state['code'] = {'hash': a_hash_of(code), 'expires': expires, 'tries': 0}
     shown = f'{code[:4]}-{code[4:]}'
-    return {'code': shown, 'server': address, 'expires': expires,
-            'link': 'mediamanager://pair?' + urllib.parse.urlencode({'server': address, 'code': shown})}
+    # With the public door on, its address too, for a device without Tailscale: the app uses the tailnet's when it can.
+    public = str(front_door().get('publicAddress') or '')
+    return {'code': shown, 'server': address, 'expires': expires, **({'public': public} if public else {}),
+            'link': 'mediamanager://pair?' + urllib.parse.urlencode({'server': address, **({'public': public} if public else {}),
+                                                                      'code': shown})}
 
 
 def pair_mac(name, model):
@@ -11345,7 +11352,7 @@ def main():
     # Only the front door runs these, for devices that have no key yet: --redeem with a code and a name on stdin, --join
     # with what the device says it is and its tailnet address, --join-wait and --join-cancel with the request's ID.
     joining_ways = {'--redeem': lambda f: redeem(f.get('code'), f.get('name'), f.get('kind')),
-                    '--join': lambda f: join(f.get('name'), f.get('model'), f.get('kind'), f.get('address')),
+                    '--join': lambda f: join(f.get('name'), f.get('model'), f.get('kind'), f.get('address'), f.get('public')),
                     '--hello': lambda f: hello()}
     by_id = {'--join-wait': join_wait, '--join-cancel': join_cancel}
     if len(sys.argv) == 2 and sys.argv[1] in joining_ways or sys.argv[1:2] in (['--join-wait'], ['--join-cancel']) and len(sys.argv) == 3:

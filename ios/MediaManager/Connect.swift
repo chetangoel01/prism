@@ -347,7 +347,7 @@ private struct ConnectScreen: View {
     }
 
     private func check() async {
-        guard Tailscale.isOn(for: server) else {
+        guard !Helper.needsTailscale(server) || Tailscale.isOn(for: server) else {
             trouble = .tailscaleOff
             return
         }
@@ -365,7 +365,7 @@ private struct ConnectScreen: View {
                 connect()
             }
         } catch Helper.Failure.otherAccount(let message) {
-            trouble = .otherAccount(message)
+            trouble = Helper.needsTailscale(server) ? .otherAccount(message) : .refused(message)
         } catch Helper.Failure.refused(let message) {
             trouble = .refused(message)
         } catch is Helper.OldServer {
@@ -383,7 +383,7 @@ private struct ConnectScreen: View {
             do {
                 asked(ConnectFlow.Waiting(server: server, hello: hello, asking: try await Helper.join(server, name: UIDevice.current.name, model: Helper.device)))
             } catch Helper.Failure.otherAccount(let message) {
-                trouble = .otherAccount(message)
+                trouble = Helper.needsTailscale(server) ? .otherAccount(message) : .refused(message)
             } catch Helper.Failure.noAnswer {
                 trouble = .quiet
             } catch is Helper.OldServer {
@@ -396,7 +396,7 @@ private struct ConnectScreen: View {
     }
 }
 
-/// The server answered: its name, and whose tailnet this phone found it on.
+/// The server answered: its name, and whose tailnet this phone found it on, or that it's over the internet.
 private struct Online: View {
     let hello: Helper.Hello
     @Environment(\.dynamicTypeSize) private var size
@@ -407,7 +407,8 @@ private struct Online: View {
         HStack(spacing: 6) {
             Circle().fill(.green).frame(width: 8, height: 8)
             let owner = hello.owner ?? ""
-            let tailnet = owner.isEmpty ? " · on your tailnet" : " · on your tailnet as \(person(owner))"
+            let tailnet = hello.isPublic ? " · over the internet"
+                : owner.isEmpty ? " · on your tailnet" : " · on your tailnet as \(person(owner))"
             Text("\(Text(hello.name).fontWeight(.medium))\(Text(tailnet).foregroundStyle(.secondary))")
         }
         .font(.subheadline)
@@ -464,6 +465,11 @@ private struct TroubleCard: View {
         }
     }
 
+    private var awake: String {
+        Helper.needsTailscale(server) ? "Check that it’s awake and on Tailscale."
+            : "Check that it’s awake, and that this \(Helper.device) is online."
+    }
+
     private var title: String {
         switch trouble {
         case .tailscaleOff: "Tailscale is off"
@@ -482,16 +488,16 @@ private struct TroubleCard: View {
         case .quiet:
             // When it last answered, if it is the server this phone was connected to.
             if Connection.last?.server == server, let since = Reach.shared.since {
-                "\(lastAnswered(since)). Check that it’s awake and on Tailscale."
+                "\(lastAnswered(since)). \(awake)"
             } else {
-                "Check that it’s awake and on Tailscale."
+                awake
             }
         }
     }
 }
 
 /// Whether this phone is on its tailnet, and the Tailscale app.
-private enum Tailscale {
+enum Tailscale {
     /// An IPv4 address in 100.64.0.0/10 on a tunnel: some carriers use that range on cellular, which isn't one. The
     /// stand-in on 127.0.0.1 needs no tailnet, and a preview's "tailscale:off" says there is none.
     static func isOn(for server: URL) -> Bool {
@@ -629,8 +635,8 @@ private struct WaitingScreen: View {
     }
 
     private func cancel() {
-        let (server, id) = (waiting.server, waiting.asking.id)
-        Task { await Helper.cancel(server, id) }
+        let (server, asking) = (waiting.server, waiting.asking)
+        Task { await Helper.cancel(server, asking) }
     }
 
     private func wait() async {
@@ -638,7 +644,7 @@ private struct WaitingScreen: View {
         while !Task.isCancelled {
             let answer: Helper.Answer
             do {
-                answer = try await Helper.answer(waiting.server, asking.id)
+                answer = try await Helper.answer(waiting.server, asking)
                 unanswered = 0
             } catch is CancellationError {
                 return
@@ -757,6 +763,10 @@ struct AllowSheet: View {
     @State private var height: CGFloat = 420
 
     private var message: String {
+        if request.overInternet == true {
+            return "It’s asking to use \(Helper.serverName) over the internet, not from your tailnet or home network. "
+                + "Allow it only if it’s yours and shows this number."
+        }
         let owner = Helper.pairing?.owner.map(person) ?? ""
         return owner.isEmpty ? "It’s asking to use \(Helper.serverName) from your tailnet. Allow it only if it shows this number."
             : "It’s asking to use \(Helper.serverName), signed in to Tailscale as \(owner). Allow it only if it shows this number."
@@ -969,7 +979,7 @@ private func serverName(_ name: String?, _ server: URL) -> String {
     (name ?? server.host() ?? server.absoluteString).replacing(" ", with: "\u{00A0}")
 }
 
-/// A server's address typed: its tailnet address and port, or its ts.net name.
+/// A server's address typed: its tailnet address and port, its ts.net name, or its public address.
 private struct EnterAddress: View {
     let picked: (URL) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -992,9 +1002,9 @@ private struct EnterAddress: View {
                         .onChange(of: text) { isRefused = false }
                 } footer: {
                     if isRefused {
-                        Outcome("Use the server’s Tailscale address and port, like 100.64.0.1:4172, or its ts.net name. Its home network address won’t work away from home.")
+                        Outcome("Use the server’s Tailscale address and port, like 100.64.0.1:4172, its ts.net name, or its public address, like server.example.ts.net:8443. Its home network address won’t work away from home.")
                     } else {
-                        Text("The server’s tailnet address and port, or its ts.net name.")
+                        Text("The server’s tailnet address and port or its ts.net name, or without Tailscale its public address.")
                     }
                 }
             }

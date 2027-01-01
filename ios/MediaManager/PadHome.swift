@@ -117,7 +117,7 @@ struct PadHome: View {
         if store.isAwaitingDownloads || (store.library == nil && store.downloads == nil) {
             if store.libraryFailure != nil, store.server == .notAnswering {
                 EmptyScreen(title: store.server.title, symbol: "wifi.exclamationmark",
-                            message: "Check that Tailscale is on, on this iPad, and that \(Helper.serverName) is awake.",
+                            message: Helper.whatToCheck(),
                             action: ("Try Again", { Task { await store.refreshEverything() } }))
             } else {
                 ProgressView()

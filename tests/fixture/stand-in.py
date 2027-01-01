@@ -59,7 +59,8 @@ Joining is as the helper's, kept in <state>-joining.json under a lock of its own
 the front door's /hello, /join and /join/<id> run it with --hello, --join, --join-wait and --join-cancel, and its actions joining,
 allow, deny, devices, removeDevice, serverInfo and rename answer from it; downloads carries `joining` while a device
 asks. With MEDIA_MANAGER_STAND_IN_ALLOW=after:3, every request is allowed 3 seconds after it is made; =ask makes one
-iPad ask to join as soon as the file is first read, for the pictures of the Allow sheet and Settings → Devices.
+iPad ask to join as soon as the file is first read, for the pictures of the Allow sheet and Settings → Devices, and
+=ask:public makes it ask over the internet, at the public door.
 The saved preferences (`preferences`, `setPreferences`) are kept in <state>-preferences.json under a lock of their own, as
 the helper keeps them, with its defaults and a rougher check: a key it doesn't know or a value of the wrong kind refuses the
 change. MEDIA_MANAGER_STAND_IN_PREFERENCES (JSON) starts them with those values, for pictures.
@@ -323,10 +324,10 @@ def joining_file():
                 {'id': '5e0c9a71', 'name': 'Alex’s iPhone', 'model': 'iPhone 18 Pro', 'kind': 'iphone', 'added': 1764900000, 'seen': now - 3600},
                 {'id': '9d41b2c0', 'name': 'Mac mini', 'model': 'Mac mini', 'kind': 'mac', 'added': 1764580000, 'seen': now - 120},
                 {'id': '0c7e55a3', 'name': 'Alex’s iPad', 'model': 'iPad Air 11-inch', 'kind': 'ipad', 'added': 1765100000, 'seen': now - 3600}]}
-            if ALLOW == 'ask':
+            if ALLOW in ('ask', 'ask:public'):
                 kept['requests'].append({'id': 'a1b2c3d4', 'number': '7305', 'name': 'Alex’s iPad', 'model': 'iPad Air 11-inch',
                                          'kind': 'ipad', 'address': '100.64.0.9', 'asked': now - 12, 'expires': now + 3600,
-                                         'state': 'waiting'})
+                                         'state': 'waiting', **({'public': True} if ALLOW == 'ask:public' else {})})
         kept['requests'] = [r for r in kept['requests'] if r['expires'] > time.time()]
         if ALLOW.startswith('after:'):
             for request in kept['requests']:
@@ -339,7 +340,8 @@ def joining_file():
 
 
 def asking(kept):
-    return [{k: r[k] for k in ('id', 'number', 'name', 'model', 'kind', 'asked')} for r in kept['requests'] if r['state'] == 'waiting']
+    return [{**{k: r[k] for k in ('id', 'number', 'name', 'model', 'kind', 'asked')}, **({'public': True} if r.get('public') else {})}
+            for r in kept['requests'] if r['state'] == 'waiting']
 
 
 def server_devices(kept):
@@ -368,7 +370,7 @@ def joined(way, argument):
             now = int(time.time())
             request = {'id': secrets.token_hex(4), 'number': f'{secrets.randbelow(10_000):04d}', 'name': asked['name'],
                        'model': asked.get('model', ''), 'kind': asked['kind'], 'address': asked['address'], 'asked': now,
-                       'expires': now + 300, 'state': 'waiting'}
+                       'expires': now + 300, 'state': 'waiting', **({'public': True} if asked.get('public') is True else {})}
             kept['requests'].append(request)
             devices = {k: sum(d['kind'] == k for d in kept['devices']) for k in ('iphone', 'ipad', 'mac')}
         return {'id': request['id'], 'number': request['number'], 'expires': request['expires'], 'devices': devices}

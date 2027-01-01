@@ -37,6 +37,10 @@ what the TV apps do. Its streams are on --lan-stream-port (LanStream): /away/<ke
 streams read through this door so Jellyfin's sign-in stays on the server. Nothing there answers an address that isn't
 on a private network.
 
+With --public-port it also opens a door for iPhones and iPads that don't use Tailscale, on 127.0.0.1 behind an HTTPS
+proxy that gives it a public address (--public-url), such as Tailscale Funnel: the same calls with a device's key, its
+streams and downloads through the same address, and asks to connect limited and ticketed (PublicDoor, below).
+
 A reply over 1 KB goes gzipped to a device that accepts it. Tailscale's whois answer for an address is kept a minute,
 as a phone opens a connection for each call it makes at once, and up to an hour while Tailscale gives no other. With no
 answer now and none from the last hour, the reply is a 503. The front door also has the helper read ahead what the
@@ -83,7 +87,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = 11     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 12     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
 TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
                                                            '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
@@ -99,6 +103,10 @@ def options():
     parser.add_argument('--forwarded-port', type=int, help="where serve's TCP forwarder sends connections by address")
     parser.add_argument('--lan-port', type=int, help='the door on the home network, for TVs without Tailscale (HTTPS)')
     parser.add_argument('--lan-stream-port', type=int, help="where those TVs' players read streams (HTTP); --lan-port + 1")
+    parser.add_argument('--public-port', type=int,
+                        help='the door for iPhones and iPads without Tailscale, on 127.0.0.1 behind an HTTPS proxy such as '
+                             "Tailscale Funnel (HTTP); needs --public-url or frontdoor.json's publicAddress")
+    parser.add_argument('--public-url', help='the https:// address that proxy gives that door, as devices reach it')
     parser.add_argument('--stand-in', help="the stand-in's path, for previews: no checks, nothing real")
     parser.add_argument('--configure', action='store_true', help="write frontdoor.json from Tailscale's status, then stop")
     parser.add_argument('--spool', help="the front door starts this: makes one download into saves/<name>, then stops")
@@ -129,12 +137,30 @@ def configure():
         model = ''
     port = OPTIONS.forwarded_port or 4172
     path = STATE / 'frontdoor.json'
+    public = public_address(OPTIONS.public_url) if OPTIONS.public_url else ''
+    if OPTIONS.public_url and not public:
+        sys.exit('--public-url needs an https:// address, with no path.')
     with open(path.with_suffix('.new'), 'w') as file:
         json.dump({'login': login, 'address': 'https://' + name, 'ipAddress': f'http://{ipv4}:{port}', 'streamHost': ipv4,
-                   'name': name.split('.')[0], 'model': model}, file)
+                   'name': name.split('.')[0], 'model': model, **({'publicAddress': public} if public else {})}, file)
     os.chmod(path.with_suffix('.new'), 0o600)
     os.replace(path.with_suffix('.new'), path)
-    print(f'Front door for {login} at https://{name} and http://{ipv4}:{port}')
+    print(f'Front door for {login} at https://{name} and http://{ipv4}:{port}' + (f', and at {public} for devices without '
+                                                                                   'Tailscale' if public else ''))
+
+
+def public_address(text):
+    """An https:// origin as the public door's address ("https://name.example:8443"), or '' if it isn't one."""
+    try:
+        parts = urllib.parse.urlsplit(str(text or '').strip())
+        port = parts.port
+    except ValueError:
+        return ''
+    if parts.scheme != 'https' or not parts.hostname or parts.path not in ('', '/') or parts.query or parts.fragment \
+            or parts.username or parts.password:
+        return ''
+    host = f'[{parts.hostname}]' if ':' in parts.hostname else parts.hostname
+    return f'https://{host.lower()}' + (f':{port}' if port and port != 443 else '')
 
 
 if OPTIONS.configure:
@@ -146,6 +172,10 @@ HELPER = [STAND_IN] if STAND_IN else [sys.executable, str(Path(__file__).resolve
 PYTHON = Path(json.__file__).resolve()
 CONFIG = {} if STAND_IN else json.loads((STATE / 'frontdoor.json').read_text())
 KEY = STATE / 'frontdoor-key'
+# Where devices without Tailscale reach the public door (--public-port), as its HTTPS proxy names it.
+PUBLIC_URL = public_address(OPTIONS.public_url or CONFIG.get('publicAddress'))
+if OPTIONS.public_port and not PUBLIC_URL:
+    sys.exit("--public-port needs --public-url https://..., or a publicAddress in frontdoor.json.")
 
 
 def note(words):
@@ -1402,8 +1432,9 @@ def stream_ports():
     return {p for p in ports if p}
 
 
-def lan_url(url, host):
-    """One of the helper's addresses for a player, as a TV on the home network reads it (above). Others stay."""
+def lan_url(url, host, base=None):
+    """One of the helper's addresses for a player, as a TV on the home network reads it (above), or with `base` as a
+    device reads it through the public door, at that origin. Others stay."""
     if not isinstance(url, str) or not url.startswith('http://'):
         return url
     parts = urllib.parse.urlsplit(url)
@@ -1415,7 +1446,7 @@ def lan_url(url, host):
     ports = stream_ports()
     if parts.hostname not in stream_hosts() or not port or (ports is not None and port not in ports):
         return url
-    where = f"http://{f'[{host}]' if ':' in host else host}:{lan_stream_port()}"
+    where = base or f"http://{f'[{host}]' if ':' in host else host}:{lan_stream_port()}"
     if AWAY_PATH.fullmatch(parts.path) or re.fullmatch(r'/away/[A-Za-z0-9_-]{32}/(sdr/)?', parts.path):
         return where + parts.path
     query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
@@ -1450,22 +1481,22 @@ def lan_untold():
     return frozenset(str(v) for v in (CONFIG.get('login'), CONFIG.get('streamHost'), CONFIG.get('address')) if v)
 
 
-def lan_strings(value, host, untold=frozenset()):
+def lan_strings(value, host, untold=frozenset(), base=None):
     """A reply with each of its addresses changed by lan_url, and any words with something untold (above) in them left
     out, as a list's item or a dictionary's entry."""
     if isinstance(value, dict):
-        kept = ((k, lan_strings(v, host, untold)) for k, v in value.items())
+        kept = ((k, lan_strings(v, host, untold, base)) for k, v in value.items())
         return {k: v for k, v in kept if v is not UNTOLD}
     if isinstance(value, list):
-        return [v for v in (lan_strings(v, host, untold) for v in value) if v is not UNTOLD]
-    changed = lan_url(value, host)
+        return [v for v in (lan_strings(v, host, untold, base) for v in value) if v is not UNTOLD]
+    changed = lan_url(value, host, base)
     return UNTOLD if isinstance(changed, str) and any(word in changed for word in untold) else changed
 
 
 UNTOLD = object()     # What lan_strings leaves out.
 
 
-def lan_playlist(text, host, folder_url=None):
+def lan_playlist(text, host, folder_url=None, base=None):
     """An HLS playlist for a TV: its addresses changed by lan_url, and Jellyfin's sign-in taken out of those it names
     relative to itself, as this door adds it to each it passes on.
     Jellyfin's list of streams offers an HDR title as it is and as SDR copies it makes (HEVC and H.264) at the same
@@ -1475,7 +1506,7 @@ def lan_playlist(text, host, folder_url=None):
     first plays under a session of its own, which Jellyfin ends a minute after it is last read."""
     def changed(address, version=1):
         if address.startswith('http://'):
-            return lan_url(address, host)
+            return lan_url(address, host, base)
         if '?' in address:
             path, _, query = address.partition('?')
             kept = [(k, f'{v}-{version}' if version > 1 and v and k.lower() == 'playsessionid' else v)
@@ -1711,6 +1742,10 @@ class LanStream(Door):
     def may_stream(self):
         return True     # The address is the key: an unknown one is refused for not being found.
 
+    def stream_base(self):
+        """The origin the addresses in a playlist are changed to: None for this door's own (lan_url's)."""
+        return None
+
     def asked(self):
         """As the tailnet's, with a stream of Jellyfin's key kept out of the log too."""
         return re.sub('/play/[^/]+', '/play/…', super().asked())
@@ -1722,7 +1757,7 @@ class LanStream(Door):
             text = Path(path).read_text()
         except OSError:
             return self.refuse(404, 'This stream has ended. Play it again.')
-        body = lan_playlist(text, lan_host(self)).encode()
+        body = lan_playlist(text, lan_host(self), base=self.stream_base()).encode()
         if not quiet:
             note(f'{self.asked()} 200')
         if not head:
@@ -1794,7 +1829,7 @@ class LanStream(Door):
             kind = answer.headers.get('Content-Type') or 'application/octet-stream'
             if 'mpegurl' in kind.lower() or wanted.endswith('.m3u8'):
                 text = answer.read().decode('utf-8', 'replace')
-                body = lan_playlist(text, lan_host(self)).encode()
+                body = lan_playlist(text, lan_host(self), base=self.stream_base()).encode()
                 self.send_response(answer.status)
                 self.send_header('Content-Type', kind)
                 self.send_header('Content-Length', str(len(body)))
@@ -1820,6 +1855,210 @@ class LanStream(Door):
                 shutil.copyfileobj(answer, self.wfile, 1 << 20)
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 self.close_connection = True
+
+
+# The public door (--public-port), for an iPhone or iPad without Tailscale: the same calls as on the tailnet, over the
+# internet. It listens on 127.0.0.1 alone, plain HTTP, behind an HTTPS proxy on this Mac that gives it a public address
+# (--public-url): Tailscale Funnel, `tailscale funnel --bg --https=8443 http://127.0.0.1:<port>`, or the owner's own. There
+# is no Tailscale login to check, so a device's key is the whole check: /call, /save and DELETE /save need a key of an
+# iPhone's or an iPad's (a Mac's or a TV's is refused: a Mac runs the helper as the owner, and the TVs have their own
+# door); /hello tells only the server's name and what it has, with no owner, address or pictures from its library;
+# /pair and /join are limited for each address that asks (the helper's five tries for a code stand too); an ask to
+# connect is marked as coming from the internet for the devices that allow it, and only the device that asked, by the
+# ticket it was given with its number, waits on the answer or calls it off. Streams are read through this door at the
+# same public address, as the home network's door reads them for TVs: Jellyfin's and Audiobookshelf's under a key of
+# their own without Jellyfin's sign-in (/play/<key>/), the server's own encodings by theirs (/away/<key>/). Every address
+# in a reply is changed to these, and who owns the server and where it is on the tailnet aren't told.
+PUBLIC_KINDS = ('iphone', 'ipad')
+PUBLIC_TICKET = 'Prism-Ticket'
+PUBLIC_JOINS = {}     # A request to connect asked here, by id: the ticket its device was given.
+PUBLIC_JOINS_LOCK = threading.Lock()
+PUBLIC_WINDOW = 600     # Seconds.
+PUBLIC_MOST = {'/join': 5, '/pair': 10}     # Asked from one address within PUBLIC_WINDOW.
+PUBLIC_ASKED = {}     # (path, address): the times it was asked.
+PUBLIC_ASKED_LOCK = threading.Lock()
+
+
+def public_allows(path, address):
+    """Whether this address may ask this now, counting it if so. Forgets addresses that stopped asking."""
+    now = time.monotonic()
+    with PUBLIC_ASKED_LOCK:
+        for known in [k for k, times in PUBLIC_ASKED.items() if now - times[-1] > PUBLIC_WINDOW]:
+            del PUBLIC_ASKED[known]
+        times = [t for t in PUBLIC_ASKED.get((path, address), []) if now - t <= PUBLIC_WINDOW]
+        if len(times) >= PUBLIC_MOST[path]:
+            PUBLIC_ASKED[(path, address)] = times
+            return False
+        PUBLIC_ASKED[(path, address)] = times + [now]
+        return True
+
+
+def public_untold():
+    """What a device at the public door isn't told: who owns the server, and its tailnet address. Not the server's ts.net
+    name, which the public address may share."""
+    return frozenset(str(v) for v in (CONFIG.get('login'), CONFIG.get('streamHost')) if v)
+
+
+class PublicServer(Server):
+    """The public door's server: only its HTTPS proxy, on this Mac, connects; any other address is closed at once."""
+    def verify_request(self, request, client_address):
+        with contextlib.suppress(ValueError):
+            return ipaddress.ip_address(client_address[0].split('%')[0]).is_loopback
+        return False
+
+
+class PublicDoor(LanStream):
+    """The public door (above)."""
+    rewriting = trimming = joining = False
+
+    def login(self):
+        return None
+
+    def is_his(self):
+        return True     # The key is the check, where there is one.
+
+    def address(self):
+        """The device's own address, as its proxy adds it last to X-Forwarded-For, for the limits, the helper's idea of
+        where a stream starts, and the devices that allow an ask. The proxy's own, if it names none."""
+        forwarded = self.headers.get('X-Forwarded-For', '').split(',')[-1].strip()
+        with contextlib.suppress(ValueError):
+            return str(ipaddress.ip_address(forwarded))
+        return self.client_address[0]
+
+    def stream_base(self):
+        return PUBLIC_URL
+
+    def asked(self):
+        return re.sub('/play/[^/]+', '/play/…', Door.asked(self))
+
+    def end_headers(self):
+        Door.end_headers(self)     # No page elsewhere reads this door: no Access-Control-Allow-Origin.
+
+    def reply(self, status, body, kind='application/json'):
+        if status == 200 and (self.rewriting or self.trimming or self.joining):
+            with contextlib.suppress(ValueError, TypeError, AttributeError):
+                reply = json.loads(body)
+                data = reply.get('data')
+                if self.joining and isinstance(data, dict) and isinstance(data.get('id'), str):
+                    ticket = secrets.token_urlsafe(24)
+                    with PUBLIC_JOINS_LOCK:
+                        if len(PUBLIC_JOINS) >= 200:
+                            PUBLIC_JOINS.pop(next(iter(PUBLIC_JOINS)))
+                        PUBLIC_JOINS[data['id']] = ticket
+                    data['ticket'] = ticket
+                if self.trimming and isinstance(data, dict):
+                    reply['data'] = {**{k: v for k, v in data.items() if k not in ('owner', 'address')},
+                                     'posters': [], 'backdrops': [], 'door': 'public',
+                                     **({'kinds': [k for k in data['kinds'] if k in PUBLIC_KINDS]}
+                                        if isinstance(data.get('kinds'), list) else {})}
+                if self.rewriting:
+                    reply = lan_strings(reply, None, public_untold(), PUBLIC_URL)
+                body = json.dumps(reply).encode()
+        Door.reply(self, status, body, kind)
+
+    def has_key(self):
+        """A key of an iPhone's or an iPad's. One that names no kind is a phone's, as caller() takes it: paired before
+        Connect, or the stand-in's own."""
+        if not self.headers.get('Authorization', '').startswith('Bearer '):
+            self.refuse(401, f'This device isn’t connected to {server_name()}. Connect it again.')
+            return False
+        if not Door.has_key(self):
+            return False
+        if ((self.device or {}).get('kind') or 'iphone') not in PUBLIC_KINDS:
+            self.refuse_kind()
+            return False
+        return True
+
+    def refuse_kind(self):
+        self.refuse(403, 'Over the internet only an iPhone or an iPad connects. Connect this device with Tailscale, '
+                         'or on the home network.')
+
+    def ticketed(self, path):
+        """Whether this request carries the ticket given with this ask to connect, here (PUBLIC_JOINS)."""
+        with PUBLIC_JOINS_LOCK:
+            ticket = PUBLIC_JOINS.get(path[6:])
+        given = self.headers.get(PUBLIC_TICKET, '')
+        if ticket and hmac.compare_digest(given.encode(), ticket.encode()):
+            return True
+        self.refuse(404, 'Unknown address.')
+        return False
+
+    def join(self, given):
+        """As the tailnet's, marked as asked from the internet."""
+        try:
+            fields = json.loads(given)
+            asked = {'name': fields['name'], 'model': fields.get('model', ''), 'kind': fields['kind']}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return self.refuse(400, 'A device asking to connect gives its name and what it is.')
+        self.run(HELPER + ['--join'], json.dumps({**asked, 'address': self.address(), 'public': True}).encode(), timeout=60)
+
+    def do_HEAD(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith(('/away/', '/play/')):
+            return LanStream.do_GET(self, head=True)
+        self.close_connection = True
+        self.send_response(404)
+        self.send_header('Content-Length', '0')
+        Door.end_headers(self)
+
+    def do_OPTIONS(self):
+        self.refuse(404, 'Unknown address.')
+
+    def do_GET(self):
+        parts = urllib.parse.urlsplit(self.path)
+        if parts.path.startswith(('/away/', '/play/')):
+            return LanStream.do_GET(self)
+        if parts.path == '/hello':
+            self.trimming = True
+            return self.run(HELPER + ['--hello'], b'', timeout=60)
+        if re.fullmatch('/join/[0-9a-f]{8}', parts.path):
+            if self.ticketed(parts.path):
+                self.run(HELPER + ['--join-wait', parts.path[6:]], b'', timeout=JOIN_WAIT)
+            return
+        if parts.path != '/save':
+            return self.refuse(404, 'Unknown address.')
+        if self.has_key() and (given := self.save_request(parts.query)) is not None:
+            self.save(given)
+
+    def do_DELETE(self):
+        parts = urllib.parse.urlsplit(self.path)
+        if parts.path == '/save':
+            if self.has_key() and (given := self.save_request(parts.query)) is not None:
+                self.forget_save(given)
+            return
+        if not re.fullmatch('/join/[0-9a-f]{8}', parts.path):
+            return self.refuse(404, 'Unknown address.')
+        if self.ticketed(parts.path):
+            with PUBLIC_JOINS_LOCK:
+                PUBLIC_JOINS.pop(parts.path[6:], None)
+            self.run(HELPER + ['--join-cancel', parts.path[6:]], b'', timeout=60)
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        # Read before any refusal, as the home network's door does: a connection closed with a body unread is reset, and
+        # the proxy may pass on no answer.
+        given = self.body()
+        if given is None:
+            return
+        if path not in ('/call', '/pair', '/join'):
+            return self.refuse(404, 'Unknown address.')
+        if path == '/call' and not self.has_key():
+            return
+        try:
+            fields = json.loads(given)
+        except ValueError:
+            fields = None
+        if not isinstance(fields, dict):
+            return self.refuse(400, 'The request is not one the server reads.')
+        if path == '/call':
+            self.rewriting = True
+        elif fields.get('kind') not in PUBLIC_KINDS:
+            return self.refuse_kind()
+        # What reaches the helper without a key is counted for each address.
+        elif not public_allows(path, self.address()):
+            return self.refuse(429, 'Too many tries from this network. Try again in a few minutes.')
+        self.joining = path == '/join'
+        self.posted(path, given)
 
 
 def advertise(port, address, service='_mediamanager._tcp'):
@@ -1916,6 +2155,9 @@ if __name__ == '__main__':
         nearby = '127.0.0.1' if STAND_IN else lan_address
         if not STAND_IN or os.environ.get('MEDIA_MANAGER_STAND_IN_NEARBY'):
             threading.Thread(target=advertise, args=(OPTIONS.lan_port, nearby, '_prism-tv._tcp'), daemon=True).start()
+    if OPTIONS.public_port:
+        # Only its HTTPS proxy, on this Mac, reaches it.
+        threading.Thread(target=PublicServer(('127.0.0.1', OPTIONS.public_port), PublicDoor).serve_forever, daemon=True).start()
     if not STAND_IN:
         threading.Thread(target=read_ahead, daemon=True).start()
     open_away(OPTIONS.port, None if STAND_IN else OPTIONS.forwarded_port)

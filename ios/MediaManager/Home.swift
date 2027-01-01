@@ -32,7 +32,7 @@ struct HomeScreen: View {
                             HomeVideosShelf(videos: Array((store.library?.videos ?? []).prefix(20)))
                             if store.library == nil, store.libraryFailure != nil, store.downloads == nil {
                                 EmptyScreen(title: "\(Helper.serverName) Isn’t Answering", symbol: "wifi.exclamationmark",
-                                            message: "Check that Tailscale is on, on this \(UIDevice.current.model), and that \(Helper.serverName) is awake.",
+                                            message: Helper.whatToCheck(),
                                             action: ("Try Again", { Task { await store.refreshEverything() } }))
                             } else if store.library == nil, store.downloads == nil {
                                 // Until the screen's reply comes, as on the iPad and the Mac.

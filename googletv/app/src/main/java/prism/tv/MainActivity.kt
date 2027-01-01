@@ -200,6 +200,9 @@ fun TvTabs() {
                     }
                 }
             } else {
+                // Its name takes focus before the button goes, which would leave it to Home's name and so show Home again.
+                // Twice: coming into the tabs, focus lands on the name they last had (their focusRestorer), then moves.
+                repeat(2) { runCatching { tabFocus.getValue(asked).requestFocus() } }
                 chosen = asked
                 toTabName()
             }

@@ -92,8 +92,9 @@ SHOTS = {
 }
 # Home, Movies and TV Shows with nothing to show, and why, the stand-in in another mode while the TV stays connected: a
 # server just set up, whose Go to Discover goes to that tab; one whose Radarr and Sonarr never answered; and one that
-# doesn't answer at all; then Try Again once Radarr and Sonarr answer, which shows the movies with the highlight on
-# Movies' name. name -> (the stand-in's mode, preview words, seconds to wait, keys pressed then, seconds after); a key
+# doesn't answer at all; then Try Again on Movies: once Radarr and Sonarr answer (the movies, with the highlight on
+# Movies' name), once they answer with none (No Movies Yet), while they still don't (the highlight stays on Try Again),
+# and once the server answers again. name -> (the stand-in's mode, preview words, seconds to wait, keys pressed then, seconds after); a key
 # "mode:<mode>" switches the stand-in's mode there ("mode:" back to how it started).
 EMPTY = {
     'empty-home': ('new', 'tab:home', 6, ['down'], 2),
@@ -104,7 +105,10 @@ EMPTY = {
     'unread-home': ('unread', 'tab:home', 6, ['down'], 2),
     'unread-movies': ('unread', 'tab:movies', 5, [], 0),
     'unread-movies-again': ('unread', 'tab:movies', 5, ['down', 'mode:', 'ok'], 6),
+    'unread-movies-again-none': ('unread', 'tab:movies', 5, ['down', 'mode:new', 'ok'], 6),
+    'unread-movies-again-still': ('unread', 'tab:movies', 5, ['down', 'ok'], 6),
     'unanswered-home': ('unreachable', 'tab:home', 14, ['down'], 2),
+    'unanswered-movies-again': ('unreachable', 'tab:movies', 14, ['down', 'mode:', 'ok'], 10),
 }
 # The remote's keys, as an LG remote sends them. "hold" presses and holds OK; "hold-right" holds Right for 3 seconds.
 KEYS = {'left': (37, 'ArrowLeft'), 'up': (38, 'ArrowUp'), 'right': (39, 'ArrowRight'), 'down': (40, 'ArrowDown'),

@@ -181,7 +181,8 @@ fun TvTabs() {
     fun toTabName(name: String) = repeat(2) { runCatching { tabFocus.getValue(name).requestFocus() } }
     // What a tab's content asks for with NothingHere's button: Go to Discover shows that tab; Try Again reads everything
     // again, on its own, so another button isn't held up. Where the button is to go, focus goes first to the tab's name,
-    // over what it shows: a button that goes with the focus leaves it where the tabs start, which would show Home.
+    // over what it shows: a button that goes with the focus leaves it where the tabs start, which would show Home. Try
+    // Again's stays while the tab still says the same (the library still not read, or the same service silent).
     LaunchedEffect(Unit) {
         snapshotFlow { TabContent.asked }.filterNotNull().collect { asked ->
             TabContent.asked = null
@@ -190,13 +191,15 @@ fun TvTabs() {
                 chosen = asked
                 return@collect
             }
+            val tab = chosen
+            val said = nothingShown(tab)
             scope.launch {
                 TabContent.trying = true
                 try {
                     // As soon as the library is read, before the screen changes with it.
                     Store.refreshEverything {
                         TabContent.trying = false
-                        if (TabContent.onButton && !showsNothing(chosen)) toTabName(chosen)
+                        if (TabContent.onButton && chosen == tab && nothingShown(tab) != said) toTabName(tab)
                     }
                 } finally {
                     TabContent.trying = false

@@ -288,14 +288,19 @@ fun NothingHere(icon: ImageVector, title: String, message: String, action: Pair<
     }
 }
 
-/** Whether a tab shows NothingHere, and so its button, with the library as it is. */
-fun showsNothing(tab: String): Boolean {
-    val library = Store.library ?: return true
+/**
+ * Which NothingHere a tab shows with the library as it is, or null for none: while it stays the same, so does its
+ * button, and the focus on it.
+ */
+fun nothingShown(tab: String): String? {
+    val library = Store.library ?: return "unloaded"
+    fun said(empty: Boolean, vararg services: String) =
+        if (!empty) null else if (services.any { it in library.errors }) "$tab:silent" else "$tab:none"
     return when (tab) {
-        "home" -> library.movies.isEmpty() && library.shows.isEmpty()
-        "movies" -> library.movies.isEmpty()
-        "shows" -> library.shows.isEmpty()
-        else -> false
+        "home" -> said(library.movies.isEmpty() && library.shows.isEmpty(), "radarr", "sonarr")
+        "movies" -> said(library.movies.isEmpty(), "radarr")
+        "shows" -> said(library.shows.isEmpty(), "sonarr")
+        else -> null
     }
 }
 

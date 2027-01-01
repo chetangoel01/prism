@@ -1437,8 +1437,8 @@ def lan_url(url, host, base=None):
     device reads it through the public door, at that origin. Others stay."""
     if not isinstance(url, str) or not url.startswith('http://'):
         return url
-    parts = urllib.parse.urlsplit(url)
     try:
+        parts = urllib.parse.urlsplit(url)
         port = parts.port
     except ValueError:
         return url
@@ -1871,26 +1871,67 @@ class LanStream(Door):
 # in a reply is changed to these, and who owns the server and where it is on the tailnet aren't told.
 PUBLIC_KINDS = ('iphone', 'ipad')
 PUBLIC_TICKET = 'Prism-Ticket'
-PUBLIC_JOINS = {}     # A request to connect asked here, by id: the ticket its device was given.
+# A request to connect asked here, by id: a hash of the ticket its device was given, and until when it counts. Kept in
+# a file too, so a device waiting while the front door starts again still collects its answer.
+PUBLIC_JOINS = {}
+PUBLIC_JOINS_FILE = STATE / 'public-joins.json'
 PUBLIC_JOINS_LOCK = threading.Lock()
 PUBLIC_WINDOW = 600     # Seconds.
-PUBLIC_MOST = {'/join': 5, '/pair': 10}     # Asked from one address within PUBLIC_WINDOW.
-PUBLIC_ASKED = {}     # (path, address): the times it was asked.
+# Asked from one network (an IPv4 address, or an IPv6 /64, which one device can move around in) within PUBLIC_WINDOW,
+# and from all of them together: the helper's own limits (two asks to connect waiting from the internet at once, five
+# wrong codes) are for the owner's devices, and a code tried here doesn't count toward those.
+PUBLIC_MOST = {'/join': 5, '/pair': 10}
+PUBLIC_MOST_ALL = {'/join': 30, '/pair': 60}
+PUBLIC_ASKED = {}     # (path, network, or '*' for all): the times it was asked.
 PUBLIC_ASKED_LOCK = threading.Lock()
+PUBLIC_HELLO_SECONDS = 60     # /hello is answered from its last reply this long: anyone can ask it, as often as they like.
+PUBLIC_HELLO = []     # [when, body]
+PUBLIC_HELLO_LOCK = threading.Lock()
+
+
+def public_network(address):
+    """Who asks, for the limits: an IPv4 address, or an IPv6 address's /64."""
+    with contextlib.suppress(ValueError):
+        ip = ipaddress.ip_address(address)
+        if ip.version == 6 and ip.ipv4_mapped:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f'{ip}/64', strict=False)) if ip.version == 6 else str(ip)
+    return address
 
 
 def public_allows(path, address):
-    """Whether this address may ask this now, counting it if so. Forgets addresses that stopped asking."""
+    """Whether this network may ask this now, with all of them together, counting it if so. Forgets those that stopped
+    asking."""
     now = time.monotonic()
+    keys = ((path, public_network(address)), (path, '*'))
     with PUBLIC_ASKED_LOCK:
         for known in [k for k, times in PUBLIC_ASKED.items() if now - times[-1] > PUBLIC_WINDOW]:
             del PUBLIC_ASKED[known]
-        times = [t for t in PUBLIC_ASKED.get((path, address), []) if now - t <= PUBLIC_WINDOW]
-        if len(times) >= PUBLIC_MOST[path]:
-            PUBLIC_ASKED[(path, address)] = times
-            return False
-        PUBLIC_ASKED[(path, address)] = times + [now]
-        return True
+        counted = {key: [t for t in PUBLIC_ASKED.get(key, []) if now - t <= PUBLIC_WINDOW] for key in keys}
+        allowed = len(counted[keys[0]]) < PUBLIC_MOST[path] and len(counted[keys[1]]) < PUBLIC_MOST_ALL[path]
+        for key, times in counted.items():
+            PUBLIC_ASKED[key] = times + [now] * allowed
+        return allowed
+
+
+def public_joins():
+    """PUBLIC_JOINS, once read from its file, without those that ended. Under PUBLIC_JOINS_LOCK."""
+    if not PUBLIC_JOINS:
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+            PUBLIC_JOINS.update({str(k): (str(v[0]), float(v[1])) for k, v in json.loads(PUBLIC_JOINS_FILE.read_text()).items()})
+    now = time.time()
+    for ended in [k for k, (_, until) in PUBLIC_JOINS.items() if until < now]:
+        del PUBLIC_JOINS[ended]
+    return PUBLIC_JOINS
+
+
+def keep_public_joins():
+    """Writes PUBLIC_JOINS to its file, only this user's to read. Under PUBLIC_JOINS_LOCK."""
+    with contextlib.suppress(OSError):
+        made = PUBLIC_JOINS_FILE.with_suffix('.new')
+        made.write_text(json.dumps({k: list(v) for k, v in PUBLIC_JOINS.items()}))
+        os.chmod(made, 0o600)
+        os.replace(made, PUBLIC_JOINS_FILE)
 
 
 def public_untold():
@@ -1909,7 +1950,7 @@ class PublicServer(Server):
 
 class PublicDoor(LanStream):
     """The public door (above)."""
-    rewriting = trimming = joining = False
+    rewriting = trimming = joining = waiting = False
 
     def login(self):
         return None
@@ -1935,26 +1976,41 @@ class PublicDoor(LanStream):
         Door.end_headers(self)     # No page elsewhere reads this door: no Access-Control-Allow-Origin.
 
     def reply(self, status, body, kind='application/json'):
-        if status == 200 and (self.rewriting or self.trimming or self.joining):
-            with contextlib.suppress(ValueError, TypeError, AttributeError):
-                reply = json.loads(body)
-                data = reply.get('data')
-                if self.joining and isinstance(data, dict) and isinstance(data.get('id'), str):
-                    ticket = secrets.token_urlsafe(24)
-                    with PUBLIC_JOINS_LOCK:
-                        if len(PUBLIC_JOINS) >= 200:
-                            PUBLIC_JOINS.pop(next(iter(PUBLIC_JOINS)))
-                        PUBLIC_JOINS[data['id']] = ticket
-                    data['ticket'] = ticket
-                if self.trimming and isinstance(data, dict):
-                    reply['data'] = {**{k: v for k, v in data.items() if k not in ('owner', 'address')},
-                                     'posters': [], 'backdrops': [], 'door': 'public',
-                                     **({'kinds': [k for k in data['kinds'] if k in PUBLIC_KINDS]}
-                                        if isinstance(data.get('kinds'), list) else {})}
-                if self.rewriting:
-                    reply = lan_strings(reply, None, public_untold(), PUBLIC_URL)
-                body = json.dumps(reply).encode()
+        if status == 200 and (self.rewriting or self.trimming or self.joining or self.waiting):
+            try:
+                body = self.changed(body)
+            except (ValueError, TypeError, AttributeError, KeyError):
+                # Never the reply as it was, with what this door leaves out.
+                return self.refuse(502, f'{server_name()} sent a reply this address can’t pass on.')
         Door.reply(self, status, body, kind)
+
+    def changed(self, body):
+        """The helper's reply as this door gives it (above)."""
+        reply = json.loads(body)
+        data = reply.get('data')
+        if self.joining and isinstance(data, dict) and isinstance(data.get('id'), str):
+            ticket = secrets.token_urlsafe(24)
+            with PUBLIC_JOINS_LOCK:
+                joins = public_joins()
+                if len(joins) >= 200:
+                    joins.pop(min(joins, key=lambda k: joins[k][1]))
+                joins[data['id']] = (hashlib.sha256(ticket.encode()).hexdigest(), float(data.get('expires') or 0) + 60)
+                keep_public_joins()
+            # Not how many devices the owner has, which the wait's words name.
+            data.update(ticket=ticket, devices={})
+        if self.waiting and isinstance(data, dict):
+            data.pop('by', None)     # Not the name of the owner's device that said no.
+        if self.trimming and isinstance(data, dict):
+            reply['data'] = {**{k: v for k, v in data.items() if k not in ('owner', 'address')},
+                             'posters': [], 'backdrops': [], 'door': 'public',
+                             **({'kinds': [k for k in data['kinds'] if k in PUBLIC_KINDS]}
+                                if isinstance(data.get('kinds'), list) else {})}
+        if self.rewriting:
+            reply = lan_strings(reply, None, public_untold(), PUBLIC_URL)
+        body = json.dumps(reply).encode()
+        if self.trimming and reply.get('ok') is True:
+            PUBLIC_HELLO[:] = [time.monotonic(), body]
+        return body
 
     def has_key(self):
         """A key of an iPhone's or an iPad's. One that names no kind is a phone's, as caller() takes it: paired before
@@ -1976,9 +2032,9 @@ class PublicDoor(LanStream):
     def ticketed(self, path):
         """Whether this request carries the ticket given with this ask to connect, here (PUBLIC_JOINS)."""
         with PUBLIC_JOINS_LOCK:
-            ticket = PUBLIC_JOINS.get(path[6:])
-        given = self.headers.get(PUBLIC_TICKET, '')
-        if ticket and hmac.compare_digest(given.encode(), ticket.encode()):
+            kept = public_joins().get(path[6:])
+        given = hashlib.sha256(self.headers.get(PUBLIC_TICKET, '').encode()).hexdigest()
+        if kept and hmac.compare_digest(given.encode(), kept[0].encode()):
             return True
         self.refuse(404, 'Unknown address.')
         return False
@@ -2009,10 +2065,15 @@ class PublicDoor(LanStream):
         if parts.path.startswith(('/away/', '/play/')):
             return LanStream.do_GET(self)
         if parts.path == '/hello':
-            self.trimming = True
-            return self.run(HELPER + ['--hello'], b'', timeout=60)
+            # One at a time while its last reply is too old; the rest then get the new one.
+            with PUBLIC_HELLO_LOCK:
+                if PUBLIC_HELLO and time.monotonic() - PUBLIC_HELLO[0] < PUBLIC_HELLO_SECONDS:
+                    return Door.reply(self, 200, PUBLIC_HELLO[1])
+                self.trimming = True
+                return self.run(HELPER + ['--hello'], b'', timeout=60)
         if re.fullmatch('/join/[0-9a-f]{8}', parts.path):
             if self.ticketed(parts.path):
+                self.waiting = True
                 self.run(HELPER + ['--join-wait', parts.path[6:]], b'', timeout=JOIN_WAIT)
             return
         if parts.path != '/save':
@@ -2030,7 +2091,8 @@ class PublicDoor(LanStream):
             return self.refuse(404, 'Unknown address.')
         if self.ticketed(parts.path):
             with PUBLIC_JOINS_LOCK:
-                PUBLIC_JOINS.pop(parts.path[6:], None)
+                public_joins().pop(parts.path[6:], None)
+                keep_public_joins()
             self.run(HELPER + ['--join-cancel', parts.path[6:]], b'', timeout=60)
 
     def do_POST(self):
@@ -2054,9 +2116,12 @@ class PublicDoor(LanStream):
             self.rewriting = True
         elif fields.get('kind') not in PUBLIC_KINDS:
             return self.refuse_kind()
-        # What reaches the helper without a key is counted for each address.
+        # What reaches the helper without a key is counted for each network, and for all of them.
         elif not public_allows(path, self.address()):
             return self.refuse(429, 'Too many tries from this network. Try again in a few minutes.')
+        if path == '/pair' and not STAND_IN:
+            # Its wrong tries don't end the code (helper.py's redeem), where the tailnet's and the TVs' do.
+            return self.run(HELPER + ['--redeem-public'], given)
         self.joining = path == '/join'
         self.posted(path, given)
 

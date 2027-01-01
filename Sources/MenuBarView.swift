@@ -80,7 +80,7 @@ struct MenuBarMenu: View {
             } label: {
                 Image(systemName: request.symbol)
                 Text("“\(request.name)” wants to connect")
-                Text("Allow it if it shows \(request.number).")
+                Text(request.allowLine)
             }
             .disabled(store.isChanging)
         }

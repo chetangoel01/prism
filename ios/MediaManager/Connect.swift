@@ -266,9 +266,11 @@ private struct FindScreen: View {
     private func found(_ results: Set<NWBrowser.Result>) {
         var byAddress: [URL: Server] = [:]
         for result in results {
-            // The address goes through the same parsing as one typed, so a record can only name a tailnet address.
+            // The address goes through the same parsing as one typed, and must be a tailnet address (or the stand-in's), in
+            // plain http: never a name, which anyone on this network could advertise as a public address.
             guard case .service(let name, _, _, _) = result.endpoint, case .bonjour(let record) = result.metadata,
-                  let ip = record["ip"], let url = Connection.serverAddress("\(ip):\(record["port"] ?? "4172")") else { continue }
+                  let ip = record["ip"], let url = Connection.serverAddress("\(ip):\(record["port"] ?? "4172")"),
+                  url.scheme == "http", Helper.needsTailscale(url) else { continue }
             byAddress[url] = Server(name: name.replacing(/\ \(\d+\)$/, with: ""), model: record["model"] ?? "", url: url)
         }
         servers = byAddress.values.sorted { ($0.name, $0.address) < ($1.name, $1.address) }

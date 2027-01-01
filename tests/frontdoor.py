@@ -149,10 +149,18 @@ class MadeUp:
             'name': 'Media Server', 'model': 'MacBook Pro', 'publicAddress': PUBLIC_URL}))
         self.port, self.forwarded, self.public = free_port(), free_port(), free_port()
         self.log = self.home / 'frontdoor.log'
+        self.start()
+
+    def start(self):
         with open(self.log, 'ab') as log:
             self.door = started([PYTHON, str(self.state / 'frontdoor.py'), '--port', str(self.port), '--forwarded-port',
                                  str(self.forwarded), '--public-port', str(self.public)], self.port, log=log,
                                 HOME=str(self.home), PATH=f"{self.home / 'bin'}:{os.environ.get('PATH', '')}")
+        for _ in range(50):     # Its public door, a moment later.
+            with socket.socket() as probe:
+                if probe.connect_ex(('127.0.0.1', self.public)) == 0:
+                    return
+            time.sleep(0.1)
 
     def helper(self, request, caller=None, *arguments):
         """The helper as a Mac with its own ssh key calls it (no caller), or as the front door runs it."""
@@ -436,6 +444,11 @@ def public_door(server, mac):
           status == 200 and hello.get('name') == 'Media Server' and hello.get('version') == 1 and 'owner' not in hello
           and 'address' not in hello and hello.get('posters') == [] and hello.get('backdrops') == []
           and hello.get('door') == 'public' and hello.get('kinds') == ['iphone', 'ipad'] and OWNER not in json.dumps(reply), reply)
+    server.helper({'action': 'rename', 'name': 'Den'})
+    check("For a minute, /hello there is answered from its last reply, as anyone can ask it",
+          out('GET', '/hello')[1].get('data', {}).get('name') == 'Media Server'
+          and server.ask('GET', '/hello')[1].get('data', {}).get('name') == 'Den')
+    server.helper({'action': 'rename', 'name': 'Media Server'})
     refused = [out('POST', '/join', {'name': 'Den', 'model': 'Mac mini', 'kind': kind})
                for kind in ('mac', 'appletv', 'googletv', 'lgtv', None)]
     check('Only an iPhone or an iPad asks to connect there',
@@ -443,8 +456,12 @@ def public_door(server, mac):
     status, reply = out('POST', '/join', {'name': 'Test iPad', 'model': 'iPad Air', 'kind': 'ipad'})
     asked = reply.get('data') or {}
     ticket = asked.get('ticket', '')
-    check('An iPad asks to connect there and gets its number with a ticket', status == 200
-          and re.fullmatch('[0-9]{4}', asked.get('number', '')) and len(ticket) >= 32, reply)
+    check("An iPad asks to connect there and gets its number with a ticket, but not how many devices the owner has",
+          status == 200 and re.fullmatch('[0-9]{4}', asked.get('number', '')) and len(ticket) >= 32
+          and asked.get('devices') == {}, reply)
+    kept = (server.state / 'public-joins.json').read_text()
+    check('The front door keeps a hash of the ticket, in a file only its user reads', asked.get('id', '-') in kept
+          and ticket not in kept and (server.state / 'public-joins.json').stat().st_mode & 0o777 == 0o600, kept[:120])
     listed = {r['id']: r for r in server.helper({'action': 'joining'})['data']['joining']}
     check('The devices that allow it see that it asked over the internet', listed.get(asked.get('id'), {}).get('public') is True
           and set(listed.get(asked.get('id'), {})) == {'id', 'number', 'name', 'model', 'kind', 'asked', 'public'}, listed)
@@ -454,9 +471,12 @@ def public_door(server, mac):
           and out('DELETE', f"/join/{asked.get('id')}")[0] == 404
           and asked.get('id') in [r['id'] for r in server.helper({'action': 'joining'})['data']['joining']])
     server.helper({'action': 'allow', 'id': asked.get('id', '')})
+    server.stop()     # Its ticket still counts when the front door has started again.
+    server.start()
     answer = out('GET', f"/join/{asked.get('id')}", headers={'Prism-Ticket': ticket})[1].get('data') or {}
     key = answer.get('key', '')
-    check('With its ticket it gets its key once allowed', answer.get('state') == 'allowed' and len(key) > 30, answer)
+    check('With its ticket it gets its key once allowed, also after the front door started again',
+          answer.get('state') == 'allowed' and len(key) > 30, answer)
     status, reply = out('POST', '/call', {'action': 'serverInfo'}, key=key)
     info = (reply.get('data') or {})
     check("Its key calls the helper there, and no reply tells the owner's login", status == 200 and reply.get('ok') is True
@@ -482,6 +502,13 @@ def public_door(server, mac):
           made)
     check('A code never pairs a Mac there', out('POST', '/pair', {'code': 'XXXX-XXXX', 'name': 'x',
                                                                                    'kind': 'mac'})[0] == 403)
+    # Asked over the internet and denied: the device isn't told which of the owner's devices said no.
+    denied = (out('POST', '/join', {'name': 'Stranger', 'model': 'iPhone', 'kind': 'iphone'}, address='198.51.100.12')[1]
+              .get('data') or {})
+    server.call(mac, 'deny', id=denied.get('id', ''))
+    answer_denied = out('GET', f"/join/{denied.get('id')}", headers={'Prism-Ticket': denied.get('ticket', '')})[1].get('data')
+    check("A device denied there is told so, without the name of the device that said no", answer_denied == {'state': 'denied'},
+          answer_denied)
     # Five asks to connect from one network in ten minutes, and ten tries of a code.
     statuses = [out('POST', '/join', {'name': 'Test iPhone', 'model': 'iPhone', 'kind': 'iphone'}, address='198.51.100.8')
                 for _ in range(6)]
@@ -494,9 +521,37 @@ def public_door(server, mac):
     for status, reply in (statuses[4], other):
         data = reply.get('data') or {}
         out('DELETE', f"/join/{data.get('id')}", headers={'Prism-Ticket': data.get('ticket', '')})
-    tries = [out('POST', '/pair', {'code': 'XXXX-XXXX', 'name': 'x', 'kind': 'iphone'}, address='198.51.100.10')[0]
+    # Two asks wait from the internet at once, apart from the tailnet's five.
+    waiting = [out('POST', '/join', {'name': 'Third iPhone', 'model': 'iPhone', 'kind': 'iphone'}, address=address)[1]
+               for address in ('198.51.100.20', '198.51.100.21', '198.51.100.22')]
+    tailnet = server.join(address='100.64.0.60')[1]
+    check('At most two ask to connect over the internet at once, and a device on the tailnet still can',
+          [w.get('ok') for w in waiting] == [True, True, False] and tailnet.get('ok') is True
+          and waiting[2].get('message') == 'Too many devices are asking to connect over the internet. Try again in a few minutes.',
+          [w.get('message') for w in waiting] + [tailnet.get('message')])
+    server.ask('DELETE', f"/join/{(tailnet.get('data') or {}).get('id')}")
+    # One IPv6 network is one network, whatever address in its /64 it asks from.
+    moving = [out('POST', '/join', {'name': 'Test iPhone', 'model': 'iPhone', 'kind': 'iphone'}, address=f'2001:db8:1::{n}')[0]
+              for n in range(1, 7)]
+    check('An IPv6 network asks five times in ten minutes, from any of its addresses; another network still can',
+          moving == [200] * 5 + [429]
+          and out('POST', '/join', {'name': 'x', 'model': 'iPhone', 'kind': 'iphone'}, address='2001:db8:2::1')[0] == 200, moving)
+    for data in [w.get('data') or {} for w in waiting]:
+        out('DELETE', f"/join/{data.get('id')}", headers={'Prism-Ticket': data.get('ticket', '')})
+    joined = json.loads((server.state / 'joining.json').read_text())
+    joined['requests'] = [r for r in joined['requests'] if not r.get('public')]
+    (server.state / 'joining.json').write_text(json.dumps(joined))
+    # A code tried there: ten times from an address, and its wrong tries don't end the owner's code.
+    tries = [out('POST', '/pair', {'code': 'XXXX-XXXX', 'name': 'x', 'kind': 'iphone'}, address='198.51.100.10')
              for _ in range(11)]
-    check('A code is tried at most ten times from an address in ten minutes', 429 not in tries[:10] and tries[10] == 429, tries)
+    check('A code is tried at most ten times from an address in ten minutes', 429 not in [t[0] for t in tries[:10]]
+          and tries[10][0] == 429 and tries[9][1].get('message') == 'That code isn’t right. Check it and try again.',
+          [t[0] for t in tries])
+    paired = out('POST', '/pair', {'code': made.get('code'), 'name': 'Travel iPad', 'kind': 'ipad'}, address='198.51.100.13')
+    key_paired = (paired[1].get('data') or {}).get('key', '')
+    check("Wrong codes tried there don't end the owner's code: it still pairs, there too",
+          paired[0] == 200 and key_paired and out('POST', '/call', {'action': 'serverInfo'}, key=key_paired)[0] == 200, paired)
+    server.helper({'action': 'unpair', 'id': (paired[1].get('data') or {}).get('id', '')})
     check('Called off with its ticket, an ask is gone',
           not any(r['address'].startswith('198.51.100.') for r in server.requests()), server.requests())
     check('It answers nothing else', out('GET', '/devices')[0] == 404 and out('OPTIONS', '/call')[0] == 404
@@ -862,7 +917,11 @@ playlist = f.lan_playlist('#EXTM3U\\n#EXT-X-STREAM-INF:BANDWIDTH=9\\n' + away.re
                           base=f.PUBLIC_URL)
 answers = {a: f.PublicServer.verify_request(None, None, (a, 50000)) for a in ('127.0.0.1', '::1', '192.168.1.20', '100.64.0.7',
                                                                                '8.8.8.8')}
-print(json.dumps({'url': f.PUBLIC_URL, 'addresses': addresses, 'told': told, 'playlist': playlist, 'answers': answers}))
+networks = [f.public_network(a) for a in ('198.51.100.7', '2001:db8:1:2::7', '2001:db8:1:2:aaaa::1', '2001:db8:1:3::7',
+                                          '::ffff:198.51.100.7', 'not an address')]
+broken = f.lan_url('http://[x', '192.168.1.5')
+print(json.dumps({'url': f.PUBLIC_URL, 'addresses': addresses, 'told': told, 'playlist': playlist, 'answers': answers,
+                  'networks': networks, 'broken': broken}))
 """
 
 
@@ -898,6 +957,10 @@ def public_rules():
     check("A playlist's addresses point at the public door",
           found.get('playlist') == '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9\nhttps://prism.example.test:8443/away/'
           + 'a' * 32 + '/main.m3u8\n', found.get('playlist'))
+    check('The limits count an IPv4 address, or an IPv6 /64, as one network', found.get('networks') == [
+        '198.51.100.7', '2001:db8:1:2::/64', '2001:db8:1:2::/64', '2001:db8:1:3::/64', '198.51.100.7', 'not an address'],
+          found.get('networks'))
+    check("An address that can't be read is passed on as it is", found.get('broken') == 'http://[x', found.get('broken'))
     check('Only its proxy on this Mac reaches the public door',
           found.get('answers') == {'127.0.0.1': True, '::1': True, '192.168.1.20': False, '100.64.0.7': False, '8.8.8.8': False},
           found.get('answers'))

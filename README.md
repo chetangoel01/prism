@@ -371,7 +371,8 @@ An iPhone or iPad can also reach the server without Tailscale, over the internet
 unless asked for: `install-frontdoor.sh` with `MEDIA_MANAGER_PUBLIC_PORT=8443` (or `10000`) runs the front door with
 `--public-port 4175` and puts that port on the internet with Tailscale Funnel, at the server's ts.net name:
 `https://<name>.<tailnet>.ts.net:8443`. Funnel needs the tailnet's HTTPS certificates and the `funnel` attribute for the
-server in the tailnet's access controls; without them the installer says so and the rest works as before. Run again,
+server in the tailnet's access controls; without them the installer says so, leaves the door closed, and the rest works
+as before. Run again,
 it keeps the door as it was; `MEDIA_MANAGER_PUBLIC_PORT=` turns it off and closes Funnel's port. Another HTTPS proxy of
 your own works too: `frontdoor.py --public-port <port> --public-url https://<its name>` behind it.
 
@@ -380,11 +381,15 @@ less than the tailnet's:
 
 - every call, download (`/save`) and stream needs the key of an iPhone or an iPad. A Mac's key is refused, as it runs
   the helper as the owner, and so is a TV's, which has the home network's door.
-- `/hello` gives the server's name and what it has, without its owner, its tailnet address or posters from its library.
-- only an iPhone or an iPad asks to connect, and each network may ask five times in ten minutes and try a pairing code
-  ten times (the helper's five wrong tries for a code still stand). The device that asked gets a ticket with its
-  number, and only a request with that ticket (`Prism-Ticket`) waits on the answer or calls it off. The devices that
-  allow it are told it asked over the internet.
+- `/hello` gives the server's name and what it has, without its owner, its tailnet address or posters from its library,
+  from a reply at most a minute old.
+- only an iPhone or an iPad asks to connect. Each network (an IPv4 address, or an IPv6 /64) may ask five times in ten
+  minutes and try a pairing code ten times, and all of them together 30 and 60 times. At most two asks from the
+  internet wait at once, apart from the tailnet's five, and a wrong code tried there doesn't count toward the five that
+  end it, so a stranger can't fill the list or end the owner's code. The device that asked gets a ticket with its
+  number, and only a request with that ticket (`Prism-Ticket`) waits on the answer or calls it off; the front door
+  keeps a hash of it in `public-joins.json`, so a restart doesn't lose it. The devices that allow it are told it asked
+  over the internet, and it isn't told how many devices the owner has or which one said no.
 - no reply says who owns the server or where it is on the tailnet, and the addresses a player is given are the public
   door's own: Jellyfin's and Audiobookshelf's under a key of their own without Jellyfin's sign-in (`/play/<key>/`), as
   the home network's door gives TVs, and the server's own encodings at `/away/<key>/`.

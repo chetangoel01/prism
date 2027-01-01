@@ -53,10 +53,27 @@ case $FUNNEL in
 esac
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
+# The public door's port on the internet, first: only once Funnel has it does the door open, and does a pairing code
+# give its address. Funnel needs the tailnet's HTTPS certificates and its policy's funnel attribute for this Mac;
+# without them `tailscale funnel` waits for them to be turned on, so it's asked only when both are there, and for
+# 30 seconds at most.
+if [ -n "$FUNNEL" ]; then
+  NAME=$("$TAILSCALE" status --json | "$PYTHON" -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
+  if "$TAILSCALE" status --json 2>/dev/null | "$PYTHON" -c 'import json, sys; s = json.load(sys.stdin); me = s["Self"]
+allowed = set(me.get("Capabilities") or []) | set(me.get("CapMap") or {})
+sys.exit(me["DNSName"].rstrip(".") not in (s.get("CertDomains") or []) or not any(c == "funnel" or c.endswith("/cap/funnel") for c in allowed))' \
+      && perl -e 'alarm 30; exec @ARGV' "$TAILSCALE" funnel --bg --https="$FUNNEL" "http://127.0.0.1:$PUBLIC_LOCAL" >/dev/null 2>&1; then
+    echo "iPhones and iPads without Tailscale reach the front door at https://$NAME:$FUNNEL."
+  else
+    echo "Funnel isn't on for this Mac, so iPhones and iPads need Tailscale still. Turn on HTTPS certificates and Funnel"
+    echo "for it in the Tailscale admin console (DNS, and Access controls' nodeAttrs \"funnel\"), then run this again."
+    FUNNEL= PUBLIC=
+  fi
+fi
+
 # frontdoor.json: the owner's login, this Mac's addresses, the server's name and its model, from Tailscale, and the
 # public door's address, which a pairing code gives too.
 if [ -n "$FUNNEL" ]; then
-  NAME=$("$TAILSCALE" status --json | "$PYTHON" -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
   MEDIA_MANAGER_HOME="$STATE" "$PYTHON" "$STATE/frontdoor.py" --configure --forwarded-port "$FORWARDED" \
     --public-url "https://$NAME:$FUNNEL"
 else
@@ -117,17 +134,8 @@ sys.exit(s["Self"]["DNSName"].rstrip(".") not in (s.get("CertDomains") or []))';
   "$TAILSCALE" serve --bg --https=443 "http://127.0.0.1:$PORT" >/dev/null 2>&1
 fi
 "$TAILSCALE" serve --bg --tcp="$FORWARDED" --proxy-protocol=1 "tcp://127.0.0.1:$FORWARDED" >/dev/null 2>&1
-# The public door: Funnel needs the tailnet's HTTPS certificates and its policy's funnel attribute for this Mac. A
-# door turned off, or moved to another port, closes its old one.
+# A public door turned off, or moved to another port, closes its old one.
 if [ -n "$WAS" ] && [ "$WAS" != "$FUNNEL" ]; then
-  "$TAILSCALE" funnel --https="$WAS" off >/dev/null 2>&1 || true
-fi
-if [ -n "$FUNNEL" ]; then
-  if "$TAILSCALE" funnel --bg --https="$FUNNEL" "http://127.0.0.1:$PUBLIC_LOCAL" >/dev/null 2>&1; then
-    echo "iPhones and iPads without Tailscale reach the front door at https://$NAME:$FUNNEL."
-  else
-    echo "Funnel didn't start, so iPhones and iPads need Tailscale still. Turn on HTTPS certificates and Funnel for this Mac"
-    echo "in the Tailscale admin console (DNS, and Access controls' nodeAttrs \"funnel\"), then run this again."
-  fi
+  perl -e 'alarm 30; exec @ARGV' "$TAILSCALE" funnel --https="$WAS" off >/dev/null 2>&1 || true
 fi
 "$TAILSCALE" serve status 2>/dev/null

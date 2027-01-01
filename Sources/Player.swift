@@ -1492,9 +1492,29 @@ private struct HoldsShape: NSViewRepresentable {
             }
         }
         show()
+        settle(playerView)
     }
 
     func playerViewWillExitFullScreen(_ playerView: AVPlayerView) { leave() }
+
+    /// The button pressed to get here moves away from under the pointer as the picture grows, and AVKit never hears that
+    /// the pointer left its controls, so they would stay until it passed over them again: each place the pointer isn't
+    /// over is told it left, as AppKit would have.
+    private func settle(_ playerView: AVPlayerView) {
+        guard let window = playerView.contentOverlayView?.window, let content = window.contentView else { return }
+        let pointer = window.mouseLocationOutsideOfEventStream
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        for view in all(content) {
+            for area in view.trackingAreas where area.options.contains(.mouseEnteredAndExited)
+                && !view.convert(area.options.contains(.inVisibleRect) ? view.bounds : area.rect, to: nil).contains(pointer) {
+                // Which place it left, as AVKit reads it from the event.
+                NSEvent.enterExitEvent(with: .mouseExited, location: pointer, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                       trackingNumber: Int(bitPattern: Unmanaged.passUnretained(area).toOpaque()), userData: nil)
+                    .map { (area.owner as? NSResponder)?.mouseExited(with: $0) }
+            }
+        }
+    }
 
     /// The window can close while its picture fills the screen, as when the last episode ends.
     func leave() {

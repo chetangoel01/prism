@@ -21,10 +21,10 @@ nonisolated extension Helper {
         var pin: String? = nil
     }
 
-    /// A server's door for TVs on the home network (frontdoor.py --lan-port): HTTPS with the server's own certificate,
-    /// which no authority signed. A TV trusts the certificate it sees the first time it reaches the server, keeps it with
-    /// its pairing, and refuses any other after, as ssh trusts a host's key; the number matched on another device is what
-    /// lets the TV in. Every other server's certificate is checked as usual.
+    /// A server's door for TVs, iPhones and iPads on the home network (frontdoor.py --lan-port): HTTPS with the
+    /// server's own certificate, which no authority signed. A TV trusts the certificate it sees the first time it
+    /// reaches the server, keeps it with its pairing, and refuses any other after, as ssh trusts a host's key; the
+    /// number matched on another device is what lets the TV in. Every other server's certificate is checked as usual.
     nonisolated final class Pins: NSObject, URLSessionDelegate, Sendable {
         static let shared = Pins()
         /// The certificate each server showed before this device connected to it, by origin; the pairing keeps it after.
@@ -358,7 +358,7 @@ nonisolated extension Helper {
     /// joining (Dec 2026), which can't connect a device by Connect.
     struct Hello: Decodable, Sendable {
         let name: String
-        /// Whose Tailscale the server is on. The door for TVs on the home network leaves it out.
+        /// Whose Tailscale the server is on. The door on the home network leaves it out.
         let owner: String?
         let version: Int?
         /// The kinds of device that may ask to connect; servers before the Apple TV app don't say.

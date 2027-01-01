@@ -102,8 +102,8 @@ def options():
     parser = argparse.ArgumentParser(description='Prism front door for phones.')
     parser.add_argument('--port', type=int, default=4171)
     parser.add_argument('--forwarded-port', type=int, help="where serve's TCP forwarder sends connections by address")
-    parser.add_argument('--lan-port', type=int, help='the door on the home network, for TVs without Tailscale (HTTPS)')
-    parser.add_argument('--lan-stream-port', type=int, help="where those TVs' players read streams (HTTP); --lan-port + 1")
+    parser.add_argument('--lan-port', type=int, help='the door on the home network, for devices without Tailscale (HTTPS)')
+    parser.add_argument('--lan-stream-port', type=int, help="where those devices' players read streams (HTTP); --lan-port + 1")
     parser.add_argument('--public-port', type=int,
                         help='the door for iPhones and iPads without Tailscale, on 127.0.0.1 behind an HTTPS proxy such as '
                              "Tailscale Funnel (HTTP); needs --public-url or frontdoor.json's publicAddress")

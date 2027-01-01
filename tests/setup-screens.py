@@ -132,7 +132,7 @@ SHOTS = {
                       {'proton-us.conf': VPN_GOOD}),
     'b1-vpn-bad': ('setup:questions', [], {**ANSWERS, 'vpn': '{state}/notes.conf'}, 'Removable Volumes',
                    {'notes.conf': 'Proton VPN, account notes\n'}),
-    # TVs on this home network said yes to: the toggle comes on from the answers file.
+    # Home Network said yes to: the toggle comes on from the answers file.
     'b1-tvs': ('setup:questions', [], {**ANSWERS, 'tvs': True}, 'Removable Volumes', {}),
     # Books alone ticked, from the answers file: Movies and TV Shows unticked, Books greyed, as one must stay, and the
     # line under them and the media folder's name only what books need.

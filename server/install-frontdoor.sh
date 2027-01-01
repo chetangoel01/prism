@@ -15,7 +15,7 @@ DOMAIN="gui/$(id -u)"
 
 # Setup's folder, label and Python for a new front door. One installed before keeps its own, read from its LaunchAgent,
 # so running this again never moves it, and setup's own Python, a signed copy macOS asks about by name, comes in
-# MEDIA_MANAGER_PYTHON. So does its door for TVs on the home network (frontdoor.py --lan-port), off unless setup's
+# MEDIA_MANAGER_PYTHON. So does its door for TVs, iPhones and iPads on the home network (--lan-port), off unless setup's
 # MEDIA_MANAGER_TV_PORT names a port, and kept as it was when that isn't set at all. And its public door for iPhones
 # and iPads without Tailscale (frontdoor.py --public-port), at the ts.net name on the port MEDIA_MANAGER_PUBLIC_PORT
 # names through Tailscale Funnel: 8443 or 10000, as Funnel offers those and 443, which is serve's for the tailnet. Off

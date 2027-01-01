@@ -1809,8 +1809,8 @@ def install_helper(name):
         (STATE / file).chmod(0o755)
     server = STATE / 'server.json'
     server.write_text(json.dumps({'name': name}))
-    # The door for TVs, iPhones and iPads on the home network, as answered; with no answer, as from a Prism from before TVs, the front door
-    # keeps the one it had.
+    # The door for TVs, iPhones and iPads on the home network, as answered; with no answer, as from a Prism from before
+    # TVs, the front door keeps the one it had.
     tvs = answers().get('tvs')
     door = {} if tvs is None else {'MEDIA_MANAGER_TV_PORT': str(TV_PORT) if tvs else ''}
     run('/bin/sh', SERVER / 'install-frontdoor.sh',

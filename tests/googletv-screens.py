@@ -54,8 +54,7 @@ SHOTS = {
     'movies': ('tab:movies', 6),
     'shows': ('tab:shows', 6),
     'movies-filtered': ('tab:movies genre:Comedy', 6),
-    'bollywood': ('tab:bollywood', 10),
-    'bollywood-list': ('tab:bollywood open:bollywood-list row:1', 10),
+    'bollywood': ('tab:discover open:bollywood', 10),
     'discover': ('tab:discover', 10),
     'downloads': ('tab:downloads', 8),
     'search': ('tab:search search:the', 8),
@@ -115,7 +114,7 @@ WALK = [
     ('19-shows-tab', ['BACK', 'DPAD_RIGHT'], 4),
     ('20-show-page', ['DPAD_DOWN', 'DPAD_DOWN', 'DPAD_CENTER'], 6),     # Past the filters to the first show.
     ('21-show-episodes', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
-    ('22-settings-tab', ['BACK', 'BACK'] + ['DPAD_RIGHT'] * 6, 3),     # Past Bollywood, Audiobooks, Discover, Downloads, Search.
+    ('22-settings-tab', ['BACK', 'BACK'] + ['DPAD_RIGHT'] * 5, 3),     # Past Audiobooks, Discover, Downloads, Search.
     ('23-quality', ['DPAD_DOWN', 'DPAD_CENTER'], 3),
     ('24-quality-back', ['BACK'], 2),
     ('25-downloads-tab', ['BACK', 'DPAD_LEFT', 'DPAD_LEFT'], 5),
@@ -152,18 +151,13 @@ WALK = [
     ('54-book-page', ['DPAD_CENTER'], 5),
     ('55-book-chapters', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
     ('56-book-back', ['BACK'], 3),
-    # Bollywood, left of Audiobooks: its rows, a title to ask for, and back.
-    ('57-bollywood-tab', ['BACK', 'DPAD_LEFT'], 10),
-    ('58-bollywood-rows', ['DPAD_DOWN', 'DPAD_DOWN'], 2),
-    ('59-bollywood-title', ['DPAD_CENTER'], 5),
-    ('60-bollywood-back', ['BACK'], 3),
     # Movies' filters, the first thing Down reaches: a genre from its choices at the side, the movies narrowed to it,
     # then Clear, which leaves focus on the filters.
-    ('61-movies-filters', ['BACK', 'DPAD_LEFT', 'DPAD_LEFT', 'DPAD_DOWN'], 4),
-    ('62-genre-choices', ['DPAD_RIGHT', 'DPAD_CENTER'], 2),
-    ('63-genre-chosen', ['DPAD_DOWN'] * 3 + ['DPAD_CENTER'], 3),
-    ('64-filtered-grid', ['DPAD_DOWN'], 2),
-    ('65-cleared', ['DPAD_UP'] + ['DPAD_RIGHT'] * 4 + ['DPAD_CENTER'], 3),
+    ('57-movies-filters', ['BACK', 'DPAD_LEFT', 'DPAD_LEFT', 'DPAD_DOWN'], 4),
+    ('58-genre-choices', ['DPAD_RIGHT', 'DPAD_CENTER'], 2),
+    ('59-genre-chosen', ['DPAD_DOWN'] * 3 + ['DPAD_CENTER'], 3),
+    ('60-filtered-grid', ['DPAD_DOWN'], 2),
+    ('61-cleared', ['DPAD_UP'] + ['DPAD_RIGHT'] * 4 + ['DPAD_CENTER'], 3),
 ]
 
 
@@ -278,7 +272,7 @@ def player_walk(app):
 
 def walk(app):
     """The remote's buttons through Home, the player, Movies, a show, Settings, Downloads, Discover, asking for a
-    show there, Audiobooks, listening to one, then Bollywood and Movies' filters; pictures remote-NN-<step>.png."""
+    show there, Audiobooks, listening to one, then Movies' filters; pictures remote-NN-<step>.png."""
     launch(app, '')
     for name, keys, wait in WALK:
         press(keys)

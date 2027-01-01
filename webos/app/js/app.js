@@ -1,5 +1,5 @@
 /*
- * Prism on an LG TV: Connect until the TV has a key, then the tabs (Home, Movies, TV Shows, Bollywood, Audiobooks,
+ * Prism on an LG TV: Connect until the TV has a key, then the tabs (Home, Movies, TV Shows, Audiobooks,
  * Discover, Downloads, Search, Settings), with pages over them, and the player or an audiobook's Now Playing over everything. As
  * the Google TV app's MainActivity.
  *
@@ -220,9 +220,9 @@ var App = {
         else if (!Bridge.isDev()) window.close();
     },
 
-    /** A preview's "open:" a movie, a show, a title from Discover, a person, a top list, Explore's titles, a Bollywood
-     *  row's See All ("open:bollywood-list row:N") or a book, "play:" a movie, an episode or a book, once what they need is
-     *  read, and the library's filters. */
+    /** A preview's "open:" a movie, a show, a title from Discover, a person, a top list, Explore's titles, Bollywood's
+     *  ("open:bollywood") or a book, "play:" a movie, an episode or a book, once what they need is read, and the library's
+     *  filters. */
     openPreview: function () {
         var library = Store.library;
         // Not before the first read is all in: Continue Watching, which "play:episode" plays from, comes last.
@@ -260,9 +260,8 @@ var App = {
         } else if (open === 'explore') {
             var service = rows.services[0];
             if (service) App.open({ kind: 'list', name: 'On ' + service.name, service: service });
-        } else if (open === 'bollywood-list') {
-            var row = Bollywood.ROWS[Number(Preview.word('row')) || 0];
-            if (row) App.open({ kind: 'list', name: 'Bollywood', bollywood: true, start: row.choice });
+        } else if (open === 'bollywood') {
+            App.open({ kind: 'list', name: 'Bollywood', bollywood: true });
         } else if (open === 'book') {
             var book = Books.listening()[0] || Books.added()[0];
             if (book) App.open({ kind: 'book', book: book });

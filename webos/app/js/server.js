@@ -466,7 +466,6 @@ var Store = {
         Store.logos = {};
         Store.watching = [];
         Discover.clear();
-        Bollywood.clear();
         LibraryChoices.reset();
         Downloads.clear();
         Books.clear();

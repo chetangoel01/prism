@@ -396,7 +396,7 @@ fun ListPage(listing: Listing) {
     // The heading follows the genre chosen.
     val heading = when {
         isChart || listing.service != null -> listing.name
-        listing.bollywood -> "Bollywood" + (choice.genre?.let { " · ${it.name}" } ?: "")
+        listing.bollywood -> choice.genre?.let { "Bollywood · ${it.name}" } ?: if (choice.type == "movie") "Bollywood Movies" else "Bollywood Shows"
         else -> choice.genre?.name ?: if (choice.type == "movie") "All Movies" else "All Shows"
     }
 
@@ -441,7 +441,7 @@ private fun chartFilters(hideOwned: Boolean, decade: Int?, toggle: () -> Unit, c
 
 /** Explore's filters, as the phone's: what the page was opened for (Bollywood's language, a service) has no chip. */
 private fun exploreFilters(listing: Listing, choice: ExploreChoice, services: List<Service>, change: (ExploreChoice) -> Unit): List<Filter> {
-    val bothKinds = !listing.bollywood && (listing.genre == null || (listing.genre.movie != null && listing.genre.tv != null))
+    val bothKinds = listing.genre == null || (listing.genre.movie != null && listing.genre.tv != null)
     val genres = Discover.genres.filter { if (choice.type == "movie") it.movie != null else it.tv != null }
     return listOfNotNull(
         if (!bothKinds) null else Filter("Movies or Shows", if (choice.type == "movie") "Movies" else "Shows", false, choice.type,

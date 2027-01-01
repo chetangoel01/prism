@@ -61,7 +61,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Discover, as the iPhone's: what's trending in big pictures at the top, then Your Requests, Trending, Because You
- * Watched, Coming Soon, Popular Movies and Popular Shows, then the top lists, streaming services and genres to browse.
+ * Watched, Coming Soon, Popular Movies and Popular Shows, then the top lists, streaming services and genres to browse,
+ * Bollywood (titles made in Hindi) among them.
  * A title opens its page, where it is asked for; pressing and holding a movie asks for it from the row.
  */
 @Composable
@@ -121,10 +122,11 @@ fun DiscoverScreen() {
                     }
                 }
             }
-            // Every movie or show, to narrow with the list's filters, then each genre's.
+            // Every movie or show, to narrow with the list's filters, then Bollywood's (made in Hindi) and each genre's.
             shelf("Browse") {
                 item(key = "all-movies") { GenreCard("All Movies") { pages.add(Page.OfList(Listing("Movies"))) } }
                 item(key = "all-shows") { GenreCard("All Shows") { pages.add(Page.OfList(Listing("Shows", choice = ExploreChoice(type = "tv")))) } }
+                item(key = "bollywood") { GenreCard("Bollywood") { pages.add(Page.OfList(Listing("Bollywood", bollywood = true))) } }
                 items(Discover.genres, key = { it.name }) { genre ->
                     GenreCard(genre.name) { pages.add(Page.OfList(Listing(genre.name, genre = genre))) }
                 }
@@ -170,9 +172,8 @@ fun quickRequest(title: Found, choose: (Choices) -> Unit): (() -> Unit)? {
     }
 }
 
-/** What's trending (or Bollywood's most popular), large, one after another: its picture, name, ratings and a Details
- *  button, under `label`. Left and right move between them while Details has focus; they move on by themselves while
- *  the remote is elsewhere. */
+/** What's trending, large, one after another: its picture, name, ratings and a Details button, under `label`. Left
+ *  and right move between them while Details has focus; they move on by themselves while the remote is elsewhere. */
 @Composable
 fun Featured(featured: List<Found>, label: String = "Trending") {
     val state = rememberCarouselState()

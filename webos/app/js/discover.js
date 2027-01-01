@@ -400,15 +400,19 @@ function discoverView() {
             });
         })));
     }
-    // Every movie or show, to narrow with the list's filters, then each genre's.
+    // Every movie or show, to narrow with the list's filters, then Bollywood's (made in Hindi) and each genre's.
     scroller.appendChild(shelf('Browse', 'row-genres', [
         genreCard('genre-all-movies', 'All Movies', function () { App.open({ kind: 'list', name: 'Movies' }); }),
         genreCard('genre-all-shows', 'All Shows', function () { App.open({ kind: 'list', name: 'Shows', start: { type: 'tv' } }); }),
+        genreCard('genre-bollywood', 'Bollywood', function () { App.open({ kind: 'list', name: 'Bollywood', bollywood: true }); }),
     ].concat(Discover.genres.map(function (genre) {
         return genreCard('genre-' + genre.name, genre.name, function () { App.open({ kind: 'list', name: genre.name, genre: genre }); });
     }))));
     return scroller;
 }
+
+/** Bollywood's movies and shows, by the language TMDB says they were made in. */
+var BOLLYWOOD = 'hi';
 
 /** A genre's name on a tile of its own colour. */
 function genreCard(key, name, act) {
@@ -464,9 +468,9 @@ function listCard(key, pictures, name, subtitle, act) {
 }
 
 /**
- * What's trending (or Bollywood's most popular), large, one after another, under `label`: its picture, name, ratings and
- * Details. Left and right on Details move between them; they move on by themselves every 8 seconds while the highlight is
- * elsewhere, as Google TV's do. `state` keeps which shows (Discover, or Bollywood).
+ * What's trending, large, one after another, under `label`: its picture, name, ratings and Details. Left and right on
+ * Details move between them; they move on by themselves every 8 seconds while the highlight is elsewhere, as Google TV's
+ * do. `state` keeps which shows.
  */
 function featuredView(featured, state, label) {
     var index = Math.min(state.featured, featured.length - 1);
@@ -499,12 +503,12 @@ function featuredView(featured, state, label) {
         dots);
 }
 
-/** Trending, and Bollywood's most popular, move on by themselves while the highlight is elsewhere. */
+/** Trending moves on by itself while the highlight is elsewhere. */
 setInterval(function () {
     if (App.view !== 'tabs' || App.pages.length || Player.onScreen() || document.hidden) return;
-    var tab = Tabs.names[Tabs.selected][0];
-    var state = tab === 'discover' ? Discover : tab === 'bollywood' ? Bollywood : null;
-    var featured = tab === 'discover' ? Discover.rows && Discover.rows.featured : tab === 'bollywood' ? Bollywood.featuredList() : null;
+    if (Tabs.names[Tabs.selected][0] !== 'discover') return;
+    var state = Discover;
+    var featured = Discover.rows && Discover.rows.featured;
     if (!featured || featured.length < 2) return;
     if (Nav.current && Nav.current.getAttribute('data-key') === 'featured-details') return;
     if (Date.now() - state.featuredAt < 8000) return;
@@ -794,7 +798,7 @@ function listPage(page) {
     });
     // The heading follows the genre chosen.
     var heading = page.chart || page.service ? page.name
-        : page.bollywood ? 'Bollywood' + (choice.genre ? ' · ' + choice.genre.name : '')
+        : page.bollywood ? (choice.genre ? 'Bollywood · ' + choice.genre.name : choice.type === 'movie' ? 'Bollywood Movies' : 'Bollywood Shows')
         : choice.genre ? choice.genre.name : choice.type === 'movie' ? 'All Movies' : 'All Shows';
     var nothing = page.failure || (page.read === 0 ? 'Loading…' : narrowed ? 'Nothing matches these filters.' : 'Nothing here yet.');
     return h('div.list-view', {},

@@ -150,7 +150,10 @@ services:
       MEDIA_MANAGER_HOME: ${STACK}/state
       HOME: ${STACK}/state
       TZ: ${TZ}
-    command: [python3, "${STACK}/state/frontdoor.py", --port, "4171", --forwarded-port, "4172"]
+    # The public door (setup's MEDIA_MANAGER_PUBLIC_PORT) on 4176 behind Funnel; 0, or none in an .env from before it,
+    # leaves it closed.
+    command: [python3, "${STACK}/state/frontdoor.py", --port, "4171", --forwarded-port, "4172", --public-port,
+              "${PUBLIC_PORT:-0}"]
     volumes:
       - ${STACK}:${STACK}
       - ${MEDIA}:${MEDIA}

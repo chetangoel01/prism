@@ -2612,7 +2612,7 @@ def library_movie(movie, settled=None, looking=True):
 
 def original_name(title):
     """The language a movie or show was made in, as Radarr and Sonarr name it ("Hindi"), for the TVs' language filter and
-    their Bollywood tab; '' when they don't know it."""
+    Discover's Bollywood switch; '' when they don't know it."""
     name = (title.get('originalLanguage') or {}).get('name') if isinstance(title.get('originalLanguage'), dict) else None
     return safe(name)[:40] if isinstance(name, str) and name not in ('Unknown', 'Any', 'Original') else ''
 

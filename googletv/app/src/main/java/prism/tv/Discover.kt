@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -54,6 +56,7 @@ import androidx.tv.material3.Carousel
 import androidx.tv.material3.CarouselDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.FilterChip
+import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import androidx.tv.material3.rememberCarouselState
@@ -114,13 +117,19 @@ fun DiscoverScreen() {
     choices?.let { ChoicesDialog(it) { choices = null } }
 }
 
-/** Under the big pictures: everything, or only Bollywood's titles (made in Hindi), movies and shows alike. Focus stays
- *  on it while the screen under it changes. */
+/** Under the big pictures: everything, or only Bollywood's titles (made in Hindi), movies and shows alike, the one
+ *  chosen ticked, as a chip's own fill hardly shows without focus. Focus stays on it while the screen under it changes. */
 @Composable
 private fun BollywoodSwitch(modifier: Modifier) {
     Row(modifier.fillMaxWidth().padding(horizontal = TvLook.margin, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        FilterChip(selected = !Bollywood.on, onClick = { Bollywood.on = false }) { Text("Everything", maxLines = 1) }
-        FilterChip(selected = Bollywood.on, onClick = { Bollywood.on = true }) { Text("Bollywood", maxLines = 1) }
+        for ((words, on) in listOf("Everything" to false, "Bollywood" to true)) {
+            FilterChip(selected = Bollywood.on == on, onClick = { Bollywood.on = on },
+                leadingIcon = if (Bollywood.on != on) null else {
+                    { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                }) {
+                Text(words, maxLines = 1)
+            }
+        }
     }
 }
 

@@ -21,11 +21,16 @@ What is checked:
   setup window's list, and leaves out "Still yours to do" with nothing under it.
 - Device names: LG's own default is "LG 55″ TV" by its model's size, or "LG TV"; any other name stays; Devices lists
   it so, and a TV asking to join is shown so.
+- setup.py's public door on Linux (public_door(), with a made-up tailscale): off unless MEDIA_MANAGER_PUBLIC_PORT names
+  8443 or 10000; with Funnel allowed, opened on that port in front of 127.0.0.1:4176 and kept by a run that doesn't
+  set it; closed, and said so, without the funnel attribute; closed by an empty MEDIA_MANAGER_PUBLIC_PORT; any
+  other port refused. The front door's settings get its address, and compose.yml gives the front door its port.
 """
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -198,6 +203,91 @@ def names(helper, home):
     check('a TV asking to join is shown plainly', [r['name'] for r in asked] == ['LG 43″ TV'], str(asked))
 
 
+class Stopped(Exception):
+    pass
+
+
+def setup_public(setup, home):
+    """The public door on Linux, with a tailscale that prints a made-up status and notes each funnel it's given."""
+    bin_folder, log = Path(home, 'bin'), Path(home, 'tailscale.log')
+    bin_folder.mkdir()
+    status = Path(home, 'status.json')
+    fake = bin_folder / 'tailscale'
+    fake.write_text('#!/bin/sh\necho "$*" >> "$FAKE_TAILSCALE_LOG"\n'
+                    'case "$1" in status) cat "$FAKE_TAILSCALE_STATUS" ;; esac\n')
+    fake.chmod(0o755)
+    path, was = os.environ.get('PATH', ''), os.environ.pop('MEDIA_MANAGER_PUBLIC_PORT', None)
+    os.environ.update(PATH=f'{bin_folder}{os.pathsep}{path}', FAKE_TAILSCALE_LOG=str(log),
+                      FAKE_TAILSCALE_STATUS=str(status))
+    setup.STATE.mkdir(parents=True, exist_ok=True)
+    said = []
+    setup.say = lambda text='': said.append(text)
+
+    def stop(text, step=None):
+        raise Stopped(text)
+
+    setup.stop = stop
+    name = 'demo.example-tailnet.ts.net'
+
+    def door(port, funnel=True):
+        if port is None:
+            os.environ.pop('MEDIA_MANAGER_PUBLIC_PORT', None)
+        else:
+            os.environ['MEDIA_MANAGER_PUBLIC_PORT'] = port
+        status.write_text(json.dumps({'Self': {'DNSName': name + '.',
+                                               'CapMap': {'https://tailscale.com/cap/funnel': None} if funnel else {}},
+                                      'CertDomains': [name]}))
+        log.write_text('')
+        said.clear()
+        try:
+            address = setup.public_door()
+        except Stopped as stopped:
+            address = stopped
+        funnels = [line for line in log.read_text().splitlines() if line.startswith('funnel')]
+        return address, funnels, setup.answers().get('public')
+
+    try:
+        address, funnels, kept = door(None)
+        check('setup on Linux: no public door unless asked for', address == '' and funnels == [] and kept == '',
+              f'{address!r} {funnels} {kept!r}')
+        address, funnels, kept = door('8443')
+        check('MEDIA_MANAGER_PUBLIC_PORT=8443: Funnel opens 8443 in front of the public door, and its address is given',
+              address == f'https://{name}:8443' and funnels == ['funnel --bg --https=8443 http://127.0.0.1:4176']
+              and kept == '8443' and any(address in line for line in said), f'{address!r} {funnels} {kept!r}')
+        address, funnels, kept = door(None)
+        check('setup again without it keeps the door open', address == f'https://{name}:8443'
+              and funnels == ['funnel --bg --https=8443 http://127.0.0.1:4176'] and kept == '8443', f'{address!r} {funnels}')
+        address, funnels, kept = door(None, funnel=False)
+        check('without the funnel attribute the door stays closed, and setup says how to turn it on',
+              address == '' and funnels == ['funnel --https=8443 off'] and kept == ''
+              and any('nodeAttrs' in line for line in said),
+              f'{address!r} {funnels} {said}')
+        door('10000')
+        address, funnels, kept = door('')
+        check('MEDIA_MANAGER_PUBLIC_PORT= closes the port it had', address == '' and funnels == ['funnel --https=10000 off']
+              and kept == '', f'{address!r} {funnels} {kept!r}')
+        address, funnels, kept = door('443')
+        check('a port Funnel doesn’t offer besides 443 is refused', isinstance(address, Stopped) and funnels == [],
+              f'{address!r} {funnels}')
+
+        calls = []
+        setup.compose = lambda *arguments, **more: calls.append(arguments)
+        setup.newer_installed = lambda: True
+        setup.front_door('Prism Demo', f'https://{name}:8443')
+        setup.front_door('Prism Demo', '')
+        check('the front door’s settings get the public address only while the door is open',
+              len(calls) == 2 and calls[0][-2:] == ('--public-url', f'https://{name}:8443') and '--public-url' not in calls[1],
+              str(calls))
+        compose = (ROOT / 'server/compose.yml').read_text()
+        check('compose.yml gives the front door the public door’s port from .env, closed without one',
+              '--public-port, "${PUBLIC_PORT:-0}"' in re.sub(r'\s+', ' ', compose)
+              and "'PUBLIC_PORT': PUBLIC_DOOR if public else 0" in (ROOT / 'server/setup.py').read_text())
+    finally:
+        os.environ['PATH'] = path
+        if was is not None:
+            os.environ['MEDIA_MANAGER_PUBLIC_PORT'] = was
+
+
 def main():
     home = tempfile.mkdtemp(prefix='new-server-')
     try:
@@ -212,6 +302,7 @@ def main():
         setup = load(ROOT / 'server/setup.py', 'setup_under_test')
         setup_client(setup)
         setup_end(setup)
+        setup_public(load(ROOT / 'server/setup.py', 'setup_public'), home)
     finally:
         shutil.rmtree(home, ignore_errors=True)
     failed = [r for r in RESULTS if not r['ok']]

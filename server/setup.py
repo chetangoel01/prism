@@ -72,6 +72,8 @@ VPN_STATUS = '/Library/Application Support/Media Manager/vpn/status.json'     # 
 TUNNEL_STARTED = '/var/run/wireguard'
 TV_PORT = 4173     # The front door's door on the home network, for devices without Tailscale (frontdoor.py --lan-port).
 SITE_PROXY_PORT = 4175     # vpn-proxy.py's, on 127.0.0.1: Prowlarr's way to a search site through the VPN.
+PUBLIC_DOOR = 4176     # The front door's public door, on 127.0.0.1 behind Funnel (frontdoor.py --public-port).
+FUNNEL_PORTS = ('8443', '10000')     # The ports Funnel offers besides 443, which serve has for the tailnet.
 PORTS = {'jellyfin': 8096, 'radarr': 7878, 'sonarr': 8989, 'prowlarr': 9696, 'seerr': 5055, 'audiobookshelf': 13378,
          'shelfmark': 8084, 'bazarr': 6767, 'front door': 4171}
 # What a server can be for, in the order setup asks, by the name its answers and its folder in the media folder have,
@@ -2028,15 +2030,17 @@ def time_zone():
     return os.path.realpath('/etc/localtime').partition('/zoneinfo/')[2] or 'UTC'
 
 
-def stack_files(media, keys, downloads, kinds):
+def stack_files(media, keys, downloads, kinds, public):
     """compose.yml from this copy of the repository, and .env with what's this server's: its profiles start the
-    containers the chosen kinds need, and with a VPN the downloads'."""
+    containers the chosen kinds need, and with a VPN the downloads'. PUBLIC_PORT is the front door's public door, 0
+    when it's closed; .env keeps it for the helper's compose too."""
     shutil.copy(SERVER / 'compose.yml', ROOT / 'compose.yml')
     for folder in FOLDERS:
         (DATA / folder).mkdir(parents=True, exist_ok=True)
     values = {'UID': os.getuid(), 'GID': os.getgid(), 'DOCKER_GID': os.stat('/var/run/docker.sock').st_gid,
               'TZ': time_zone(), 'STACK': ROOT, 'DATA': DATA, 'MEDIA': media, 'TAILSCALE': shutil.which('tailscale'),
               **{f'{app.upper()}_KEY': keys[app] for app in SERVARR},
+              'PUBLIC_PORT': PUBLIC_DOOR if public else 0,
               'COMPOSE_PROFILES': ','.join([*kinds, *(['downloads'] if downloads else [])])}
     private(ROOT / '.env', ''.join(f"{name}='{value}'\n" for name, value in values.items()).encode())
 
@@ -2062,16 +2066,55 @@ def tailnet():
                  'once, then run setup again.')
 
 
-def front_door(name):
+def public_door():
+    """The public door, for iPhones and iPads without Tailscale, on the internet with Tailscale Funnel, as
+    install-frontdoor.sh opens it on a Mac: MEDIA_MANAGER_PUBLIC_PORT 8443 or 10000 opens it at the ts.net name on that
+    port, empty closes it, and unset keeps what the last run chose. Funnel needs the tailnet's HTTPS certificates and
+    its policy's funnel attribute for this computer; without them the door stays closed and setup says so. Its address,
+    or ''."""
+    was = answers().get('public') or ''
+    port = os.environ.get('MEDIA_MANAGER_PUBLIC_PORT', was)
+    if port and port not in FUNNEL_PORTS:
+        stop('MEDIA_MANAGER_PUBLIC_PORT is 8443 or 10000, the ports Funnel offers besides serve’s 443.')
+    tailscale = shutil.which('tailscale')
+
+    def funnel(*given):     # Funnel waits for an attribute it doesn't have, so it's given 30 seconds.
+        try:
+            return not subprocess.run([tailscale, 'funnel', *given], capture_output=True, timeout=30).returncode
+        except subprocess.TimeoutExpired:
+            return False
+
+    address = ''
+    if port:
+        status = json.loads(output(tailscale, 'status', '--json'))
+        me = status['Self']
+        name = me['DNSName'].rstrip('.')
+        allowed = set(me.get('Capabilities') or []) | set(me.get('CapMap') or {})
+        if name in (status.get('CertDomains') or []) and any(c == 'funnel' or c.endswith('/cap/funnel') for c in allowed) \
+                and funnel('--bg', f'--https={port}', f'http://127.0.0.1:{PUBLIC_DOOR}'):
+            address = f'https://{name}:{port}'
+            say(f'iPhones and iPads without Tailscale reach the server at {address}.')
+        else:
+            say('Funnel isn’t on for this computer, so iPhones and iPads need Tailscale still. Turn on HTTPS certificates '
+                'and Funnel for it in the Tailscale admin console (DNS, and Access controls’ nodeAttrs "funnel"), then run '
+                'setup again.')
+    if was and (was != port or not address):     # Turned off, moved, or no longer allowed: its old port closes.
+        funnel(f'--https={was}', 'off')
+    remember(public=port if address else '')
+    return address
+
+
+def front_door(name, public):
     """The helper, front door and port-sync in the state folder, where the server's image runs them, and the front
     door's settings from Tailscale (frontdoor.py --configure, run in that container, whose image Docker builds the first
-    time). The helper and front door stay where the server's are newer (newer_installed())."""
+    time), with the public door's address when it's open. The helper and front door stay where the server's are newer
+    (newer_installed())."""
     for file in ('port-sync.py',) if newer_installed() else ('helper.py', 'frontdoor.py', 'port-sync.py'):
         shutil.copy(SERVER / file, STATE / file)
         (STATE / file).chmod(0o755)
     (STATE / 'server.json').write_text(json.dumps({'name': name}))
     compose('run', '--rm', '--no-deps', '-T', 'media-manager', 'python3', str(STATE / 'frontdoor.py'), '--configure',
-            '--forwarded-port', '4172')
+            '--forwarded-port', '4172', *(['--public-url', public] if public else []))
 
 
 def proton(config):
@@ -2162,6 +2205,7 @@ def docker_main():
     vpn = proton(config) if config else None
     event('tailscale', 'running')     # Each step's events, as on a Mac, so a failure is put on the step it's about.
     tailnet()
+    public = public_door()
     event('tailscale', 'done')
     say('Setup goes on by itself from here.')
     settings = {**saved_settings(), 'media': str(media), 'ffmpeg': '/usr/bin/ffmpeg', 'kinds': kinds,
@@ -2191,9 +2235,9 @@ def docker_main():
     if downloads and not QBITTORRENT_CONF.exists():
         QBITTORRENT_CONF.parent.mkdir(parents=True, exist_ok=True)
         private(QBITTORRENT_CONF, first_start(secret, media).encode())
-    stack_files(media, keys, downloads, kinds)
+    stack_files(media, keys, downloads, kinds, public)
     doing('services', 'Starting the services, which takes a few minutes the first time.')
-    front_door(name)
+    front_door(name, public)
     compose('up', '--detach', '--remove-orphans', '--quiet-pull', tries=3)     # Its pulls meet registries' refusals.
     # A kind the server is no longer for: its containers stopped, with their settings and what they keep, so choosing
     # it again starts them as they were. Docker doesn't start a container that was stopped when the computer starts.

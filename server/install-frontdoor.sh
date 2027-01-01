@@ -7,7 +7,8 @@
 set -eu
 PORT=4171
 FORWARDED=4172     # The same port on the tailnet address and on 127.0.0.1.
-PUBLIC_LOCAL=4175     # The public door, on 127.0.0.1 alone, behind Funnel. (The TVs' doors are 4173 and 4174.)
+PUBLIC_LOCAL=4176     # The public door, on 127.0.0.1 alone, behind Funnel. (4173 and 4174 are the home network's doors,
+                      # and 4175 is vpn-proxy.py's.)
 TAILSCALE=/opt/homebrew/bin/tailscale
 [ -x "$TAILSCALE" ] || TAILSCALE=/Applications/Tailscale.app/Contents/MacOS/Tailscale     # The app's own CLI.
 PYTHON=/opt/homebrew/bin/python3

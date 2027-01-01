@@ -374,13 +374,15 @@ tailnet address and port), so a phone on the same Wi-Fi finds it. The phone stil
 ### Without Tailscale: the public door (optional)
 
 An iPhone or iPad can also reach the server without Tailscale, over the internet, at a public HTTPS address. It's off
-unless asked for: `install-frontdoor.sh` with `MEDIA_MANAGER_PUBLIC_PORT=8443` (or `10000`) runs the front door with
-`--public-port 4175` and puts that port on the internet with Tailscale Funnel, at the server's ts.net name:
-`https://<name>.<tailnet>.ts.net:8443`. Funnel needs the tailnet's HTTPS certificates and the `funnel` attribute for the
-server in the tailnet's access controls; without them the installer says so, leaves the door closed, and the rest works
-as before. Run again,
-it keeps the door as it was; `MEDIA_MANAGER_PUBLIC_PORT=` turns it off and closes Funnel's port. Another HTTPS proxy of
-your own works too: `frontdoor.py --public-port <port> --public-url https://<its name>` behind it.
+unless asked for: setup (or, on a Mac, `install-frontdoor.sh`) with `MEDIA_MANAGER_PUBLIC_PORT=8443` (or `10000`) in its
+environment runs the front door with `--public-port 4176` and puts that port on the internet with Tailscale Funnel, at
+the server's ts.net name: `https://<name>.<tailnet>.ts.net:8443`. On Linux, for example, the one line of [A server of
+your own](#a-server-of-your-own) ending in `| MEDIA_MANAGER_PUBLIC_PORT=8443 sh`; the Docker install's `.env` keeps the
+port (`PUBLIC_PORT`) for compose. Funnel needs the tailnet's HTTPS certificates and the `funnel` attribute for the
+server in the tailnet's access controls; without them setup says so, leaves the door closed, and the rest works as
+before. Run again, it keeps the door as it was; `MEDIA_MANAGER_PUBLIC_PORT=` turns it off and closes Funnel's port.
+Another HTTPS proxy of your own works too: `frontdoor.py --public-port <port> --public-url https://<its name>` behind
+it.
 
 The public door listens on 127.0.0.1 alone, behind its proxy, and there is no Tailscale login to check, so it lets in
 less than the tailnet's:

@@ -1443,14 +1443,24 @@ nonisolated struct ActiveRequest: Identifiable {
     }
 }
 
-/// An overview's first sentence, for a hero.
+/// An overview's first sentence, for a hero. The system's sentences also end after a title or an initial, so one
+/// that ends in "Lt.", "Dr.", "J." or "U.S." goes on into the next: "Lt. Henri Vasseur, an officer, …", not "Lt.".
+/// tests/first-sentence.swift checks this.
 nonisolated func firstSentence(_ text: String) -> String {
-    var first = ""
-    text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sentence, _, _, stop in
-        first = sentence?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        stop = true
+    let titles: Set<String> = ["mr", "mrs", "ms", "dr", "st", "jr", "sr", "lt", "sgt", "capt", "col", "gen", "maj", "cpl",
+                               "pvt", "adm", "cmdr", "prof", "rev", "fr", "gov", "sen", "rep", "det", "insp", "supt",
+                               "mt", "ft", "vs"]
+    var end = text.startIndex
+    text.enumerateSubstrings(in: text.startIndex..., options: [.bySentences, .substringNotRequired]) { _, range, _, stop in
+        end = range.upperBound
+        let last = text[..<end].split(whereSeparator: \.isWhitespace).last ?? ""
+        guard last.hasSuffix(".") else { stop = true; return }
+        let word = last.dropLast().drop { !$0.isLetter }.lowercased()
+        let initials = !word.isEmpty && word.split(separator: ".", omittingEmptySubsequences: false)
+            .allSatisfy { $0.count == 1 && $0.first!.isLetter }
+        stop = !titles.contains(word) && !initials
     }
-    return first
+    return text[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 /// A movie's picture quality when it is worth saying, from Radarr's label and the file's range: "4K Dolby Vision",

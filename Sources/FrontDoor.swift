@@ -320,8 +320,10 @@ nonisolated extension Helper {
     /// Whether this device reaches the server at this address through Tailscale: the tailnet address, or the ts.net name
     /// as serve has it, on 443. Any other is the server's public door (frontdoor.py --public-port), which needs no
     /// Tailscale: its ts.net name on another port, where Tailscale Funnel has it on the internet, or a name of the owner's.
+    /// The stand-in on 127.0.0.1 is taken for the tailnet's, as the screen tests show it, "tailscale:off" too.
     static func needsTailscale(_ url: URL) -> Bool {
         guard let host = url.host()?.lowercased() else { return false }
+        if host == "127.0.0.1" { return true }
         if host.hasSuffix(".ts.net") { return url.port == nil || url.port == 443 }
         let octets = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
         return octets.count == 4 && octets[0] == 100 && (64 ... 127).contains(octets[1])

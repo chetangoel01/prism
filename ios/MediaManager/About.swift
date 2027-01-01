@@ -30,6 +30,7 @@ struct AboutPage: View {
             }
         }
         .navigationTitle("About Prism")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func link(_ title: String, _ symbol: String, _ color: Color, _ url: URL) -> some View {

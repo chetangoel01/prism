@@ -674,7 +674,9 @@ func bookInformation(_ book: BookLibrary.Book, _ about: BookAbout?) -> [(String,
             ("Length", audio.map { $0.duration > 0 ? length($0.duration) : "" } ?? ""),
             ("Progress", progress),
             ("Last Listened", (audio?.heard ?? 0) > 0 ? day(audio?.heard ?? 0) : ""),
-            ("Read Along", book.ebook != nil && audio != nil ? about?.readAlongName ?? "" : ""),
+            // Not on a server without the aligner, where no book can be matched (a Linux one).
+            ("Read Along", book.ebook != nil && audio != nil && ServerParts.shared.has("readAlong")
+                ? about?.readAlongName ?? "" : ""),
             ("Audiobook", audio.map { [fileSize($0.size), files].filter { !$0.isEmpty }.joined(separator: " · ") } ?? ""),
             ("Ebook", book.ebook.map { [fileSize($0.size), format].filter { !$0.isEmpty }.joined(separator: " · ") } ?? ""),
             ("ISBN", about?.isbn ?? ""),

@@ -57,12 +57,14 @@ var Bollywood = {
         Bollywood.load();
     },
 
-    /** The movies and shows in the library made in Hindi, as the server names the language, newest first. */
+    /** The movies and shows in the library made in Hindi, as the server names the language, newest first: a show once
+     *  it has an episode. */
     owned: function () {
         var library = Store.library;
         if (!library) return [];
         var hindi = function (item) { return item.language === 'Hindi'; };
-        return library.movies.filter(hindi).concat(library.shows.filter(hindi)).sort(function (a, b) { return b.added - a.added; });
+        return library.movies.filter(hindi).concat(library.shows.filter(function (show) { return hindi(show) && show.owned > 0; }))
+            .sort(function (a, b) { return b.added - a.added; });
     },
 
     /** The big pictures: the most popular movies and shows with a backdrop. */

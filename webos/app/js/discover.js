@@ -360,13 +360,17 @@ var Discover = {
 function discoverView() {
     var rows = Discover.rows;
     if (!rows && !Discover.loading && !Discover.failure) Discover.load();
-    // Bollywood doesn't wait on Discover's own rows.
+    // The switch is there before Discover's own rows: Bollywood doesn't wait on them, and the library's Hindi titles
+    // show even where Seerr doesn't answer.
     if (Bollywood.on) return bollywoodView();
-    if (!rows) return waitingView(Discover.failure);
     var scroller = discoverScroller();
-    if (rows.featured.length) scroller.appendChild(featuredView(rows.featured, Discover, 'Trending'));
+    if (rows && rows.featured.length) scroller.appendChild(featuredView(rows.featured, Discover, 'Trending'));
     else scroller.classList.add('no-hero');
     scroller.appendChild(bollywoodSwitch());
+    if (!rows) {
+        scroller.appendChild(h('p.quiet.empty', { text: Discover.failure || 'Loading…' }));
+        return scroller;
+    }
     var asked = Discover.asked.filter(function (item) { return item.found; });
     if (asked.length) {
         scroller.appendChild(shelf('Your Requests', 'row-asked', asked.map(function (item) {

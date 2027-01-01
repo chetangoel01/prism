@@ -76,9 +76,9 @@ fun DiscoverScreen() {
             Bollywood.load()
         }
     }
+    // The switch is there before Discover's own rows, and while Bollywood's are read: Bollywood doesn't wait on them,
+    // and the library's Hindi titles show even where Seerr doesn't answer.
     val rows = Discover.rows
-    // Bollywood doesn't wait on Discover's own rows, and its switch stays on screen while its rows are read.
-    if (rows == null && !Bollywood.on) return Waiting(Discover.failure)
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var choices by remember { mutableStateOf<Choices?>(null) }
@@ -106,6 +106,9 @@ fun DiscoverScreen() {
             item(key = "switch") { BollywoodSwitch(atTop) }
             if (Bollywood.on) bollywood(rows?.services.orEmpty(), Store.library?.let { Bollywood.owned(it) }.orEmpty(), choose)
             else if (rows != null) everything(rows, choose)
+            else item(key = "waiting") {
+                Text(Discover.failure ?: "Loading…", color = Color.Gray, modifier = Modifier.padding(start = TvLook.margin, top = 24.dp))
+            }
         }
     }
     choices?.let { ChoicesDialog(it) { choices = null } }

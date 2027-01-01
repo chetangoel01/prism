@@ -402,9 +402,11 @@ object Bollywood {
         readAt = 0L
     }
 
-    /** The movies and shows in the library made in Hindi, as the server names the language, newest first. */
+    /** The movies and shows in the library made in Hindi, as the server names the language, newest first: a show once it
+     *  has an episode. */
     fun owned(library: Library): List<Any> = (library.movies.filter { it.language == "Hindi" }.map { it to it.added } +
-        library.shows.filter { it.language == "Hindi" }.map { it to it.added }).sortedByDescending { it.second }.map { it.first }
+        library.shows.filter { it.language == "Hindi" && it.owned > 0 }.map { it to it.added })
+        .sortedByDescending { it.second }.map { it.first }
 
     /** The big pictures: the most popular movies and shows with a backdrop. */
     fun featured(): List<Found> {

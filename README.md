@@ -824,6 +824,7 @@ the Mac that runs it or copy it with `scp` or `tar` rather than downloading it. 
 ios/build.sh sim        # for the simulator (the default)
 ios/build.sh device     # for an iPhone or iPad, signed by Xcode's own account
 ios/build.sh unsigned   # unsigned, to sign with ios/sign.sh
+ios/build.sh store      # for the App Store, UPLOAD=1 to send it to App Store Connect too
 ios/sign.sh ios/build/DerivedData/Build/Products/Release-iphoneos/MediaManager.app <UDID>
 ```
 
@@ -835,6 +836,14 @@ Signing reads `Signing.xcconfig`: `BUNDLE_ID_PREFIX`, the start of both apps' bu
 change it), and `DEVELOPMENT_TEAM`, the team that signs the iPhone and iPad app. Put your own values in an optional
 `local/Signing.xcconfig`, which is read after it, the last value winning. The Xcode project, `build.sh` and
 `ios/sign.sh` all read them this way. A device build needs `DEVELOPMENT_TEAM`.
+
+`ios/build.sh store` archives a Release build and exports an `.ipa` signed for the App Store by Xcode's own account,
+which makes the distribution certificate and profile it needs (the app's record in App Store Connect comes first). It
+leaves out the words the screen tests start the app with (`MEDIA_MANAGER_STATE`, see `ios/MediaManager/Preview.swift`),
+so the store's app has nothing a person can't reach. Its build number is `BUILD`, or the day and the minute of the day
+in UTC (`20270101.1125`), as each upload needs a higher one; `UPLOAD=1` sends it to App Store Connect with Xcode's
+account. The app says it uses no encryption but the system's (`ITSAppUsesNonExemptEncryption`), so no export question
+comes with each upload.
 
 ### Making a release
 

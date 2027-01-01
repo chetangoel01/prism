@@ -22,6 +22,10 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Finds your Prism server on this network.</string>
+	<!-- For the App Store: the app's only encryption is the system's own HTTPS (and a hash of the home network door's
+	     certificate), so no export compliance documents are needed, and App Store Connect doesn't ask at each upload. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- Everything the app loads is the server's, over plain http inside the tailnet, which WireGuard encrypts: the

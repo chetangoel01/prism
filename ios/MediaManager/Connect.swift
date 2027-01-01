@@ -68,9 +68,9 @@ struct ConnectFlow: View {
             EnterAddress { connection.server = $0 }
         }
         .fullScreenCover(isPresented: $isScanning) {
-            ScanCode { link in
+            ScanCode(name: $name, server: connection.server) { server, code in
                 isScanning = false
-                pair(link.server, link.code)
+                pair(server, code)
             }
         }
         .task {
@@ -1127,20 +1127,31 @@ private struct EnterCode: View {
     }
 }
 
-/// The camera, looking for a Mac's pairing code.
+/// The camera, looking for a Mac's pairing code, or Enter Code for one to type: a code given without a picture, such as
+/// App Review's (README, "A code for App Review").
 private struct ScanCode: View {
-    let found: ((server: URL, code: String)) -> Void
+    @Binding var name: String
+    let server: URL?
+    let found: (URL, String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var isTyping = false
 
     var body: some View {
         NavigationStack {
-            Scanner(found: found)
+            Scanner { found($0.server, $0.code) }
                 .ignoresSafeArea()
                 .navigationTitle("Scan Code")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
+                    ToolbarItem(placement: .primaryAction) { Button("Enter Code") { isTyping = true } }
                 }
+        }
+        .sheet(isPresented: $isTyping) {
+            EnterCode(name: $name, server: server) { server, code in
+                isTyping = false
+                found(server, code)
+            }
         }
     }
 }

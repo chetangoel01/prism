@@ -403,6 +403,16 @@ less than the tailnet's:
 A pairing code then gives the public address too (`public=` in its link): a device without Tailscale pairs there, one
 with Tailscale at the tailnet address.
 
+**A code for App Review.** A server shown to someone trying Prism from afar, such as the demo server given to Apple's
+App Review, can have a code that pairs several devices over days, beside the owner's own one-time code: `helper.py
+--review-code 14` (1 to 30 days) makes one that pairs up to ten iPhones and iPads, and prints it with the public door's
+address. On the device: Enter Address, the public address, then Use a Code Instead (and Enter Code, on a device whose
+camera would scan one); its link, printed with it, pairs too, from a QR code or opened on the device. Each device it
+pairs gets its own key and is listed with the others; wrong tries neither end it nor the owner's code, and the front
+door limits them as above. It works at the public door alone, which lets in only iPhones and iPads, so it needs that
+door on, and `helper.py --review-code off` ends it at once. Devices it paired keep their keys until they are removed in
+Settings → Devices.
+
 ### At home without Tailscale: the home network's door
 
 With the door for TVs on (port 4173, see [The TV apps](#the-tv-apps)), an iPhone or iPad without Tailscale connects

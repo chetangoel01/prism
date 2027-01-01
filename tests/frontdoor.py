@@ -1194,8 +1194,8 @@ def home_phone(lan, streams, tailnet):
     tailnet, its downloads over HTTPS; a TV's key still can't, nor a Mac's."""
     status, reply, _ = ask_tv(lan, 'POST', '/join', {'name': 'Kitchen iPhone', 'model': 'iPhone 18 Pro', 'kind': 'iphone'})
     asked = reply.get('data') or {}
-    listed = {r['id']: r for r in (ask(tailnet, 'POST', '/call', {'action': 'joining'}, key='stand-in-9d41b2c0')[1].get('data')
-                                   or {}).get('joining') or []}
+    # Read from the stand-in's file, where the ask stays until it's collected, as it allows it a second on (after:1).
+    listed = {r['id']: r for r in json.loads((SCRATCH / 'lan-stand-in-joining.json').read_text())['requests']}
     check('The devices that allow it see that it asked on the home network', listed.get(asked.get('id'), {}).get('home') is True
           and 'public' not in listed.get(asked.get('id'), {}), listed)
     answer = (ask_tv(lan, 'GET', f"/join/{asked.get('id')}")[1].get('data') or {}) if asked.get('id') else {}
@@ -1207,11 +1207,17 @@ def home_phone(lan, streams, tailnet):
     listed = reply.get('data') or {}
     check('It does what a phone does on the tailnet, as listing the devices', status == 200 and listed.get('devices'),
           (status, reply.get('message')))
-    waiting = ask_tv(lan, 'POST', '/join', {'name': 'Den', 'model': 'Google TV Streamer', 'kind': 'googletv'})[1].get('data') or {}
+    # A TV waiting to be allowed, asked an hour from now so the stand-in doesn't allow it by itself meanwhile (after:1).
+    joining = SCRATCH / 'lan-stand-in-joining.json'
+    kept = json.loads(joining.read_text())
+    now = int(time.time())
+    kept['requests'].append({'id': 'feedf00d', 'number': '4242', 'name': 'Den', 'model': 'Google TV Streamer', 'kind': 'googletv',
+                             'address': '192.168.1.40', 'asked': now + 3600, 'expires': now + 3600, 'state': 'waiting'})
+    joining.write_text(json.dumps(kept))
     status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'downloads'}, key=key)
     check('Its Downloads names who asks to connect, as it can allow them', status == 200
-          and waiting.get('id') in [r.get('id') for r in (reply.get('data') or {}).get('joining') or []], sorted(reply.get('data') or {}))
-    ask_tv(lan, 'DELETE', f"/join/{waiting.get('id')}")
+          and 'feedf00d' in [r.get('id') for r in (reply.get('data') or {}).get('joining') or []], sorted(reply.get('data') or {}))
+    ask(tailnet, 'DELETE', '/join/feedf00d')
     status, reply, _ = ask_tv(lan, 'POST', '/call', {'action': 'serverInfo'}, key=key)
     check("No reply to it tells the owner's login or the tailnet address", status == 200
           and 'owner@example.com' not in json.dumps(reply) and '100.64.' not in json.dumps(reply), reply)

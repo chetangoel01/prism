@@ -576,9 +576,13 @@ def review_code(server, out):
 
     shown = made('14')
     found = re.search(r'Code for App Review: ([A-Z0-9-]{9})', shown.stdout)
-    check("A code for App Review is made with the public door on, and names the public door's address",
-          shown.returncode == 0 and found and f'Server: {PUBLIC_URL}' in shown.stdout, shown.stdout + shown.stderr)
+    check("A code for App Review is made with the public door on, and names the public door's address and its link",
+          shown.returncode == 0 and found and f'Server: {PUBLIC_URL}' in shown.stdout
+          and 'mediamanager://pair?' + urllib.parse.urlencode({'public': PUBLIC_URL, 'code': found.group(1)}) in shown.stdout,
+          shown.stdout + shown.stderr)
     code = found.group(1) if found else 'XXXX-XXXX'
+    status, reply = server.ask('POST', '/pair', {'code': code, 'name': 'Tailnet iPhone', 'kind': 'iphone'})
+    check('It pairs nothing at the tailnet door, where tries have no limit', reply.get('ok') is False, reply)
     check('It takes a number of days up to 30, or off', made('31').returncode != 0 and made('0').returncode != 0
           and made().returncode != 0)
     owners = server.helper({'action': 'pairingCode'}).get('data') or {}

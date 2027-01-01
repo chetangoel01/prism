@@ -10505,9 +10505,10 @@ def pairing_code():
 
 
 def review_code(days):
-    """A code for App Review, or anyone else trying a demo server over the internet: it pairs up to ten devices, for the
-    days given (at most 30), beside the owner's own one-time code. Each device it pairs gets its own key and is listed as
-    any other. Only with the public door on, as that is where they connect from; --review-code off ends it."""
+    """A code for App Review, or anyone else trying a demo server over the internet: it pairs up to ten iPhones and
+    iPads at the public door, for the days given (at most 30), beside the owner's own one-time code. Each device it pairs
+    gets its own key and is listed as any other. Only with the public door on, as it works there alone (redeem());
+    --review-code off ends it."""
     if days == 'off':
         with phones_file() as state:
             state.pop('reviewCode', None)
@@ -10520,7 +10521,9 @@ def review_code(days):
     expires = time.time() + int(days) * 86400
     with phones_file() as state:
         state['reviewCode'] = {'hash': a_hash_of(code), 'expires': expires, 'left': REVIEW_CODE_DEVICES}
-    return {'code': f'{code[:4]}-{code[4:]}', 'public': public, 'expires': expires}
+    shown = f'{code[:4]}-{code[4:]}'
+    return {'code': shown, 'public': public, 'expires': expires,
+            'link': 'mediamanager://pair?' + urllib.parse.urlencode({'public': public, 'code': shown})}
 
 
 def pair_mac(name, model):
@@ -10576,10 +10579,13 @@ def redeem(code, name, kind=None, public=False):
         if shown and shown['expires'] < time.time():
             state.pop('code')
             shown = None
-        # App Review's code (review_code()), kept apart: the owner's can't end it, nor its wrong tries the owner's.
+        # App Review's code (review_code()), kept apart: the owner's can't end it, nor its wrong tries the owner's. Only
+        # at the public door, where the front door limits tries and lets in only iPhones and iPads.
         review = state.get('reviewCode')
         if review and (review['expires'] < time.time() or review['left'] < 1):
             state.pop('reviewCode')
+            review = None
+        if not public:
             review = None
         if shown and hmac.compare_digest(a_hash_of(letters), shown['hash']):
             del state['code']
@@ -11394,7 +11400,8 @@ def main():
             until = time.strftime('%B %-d, %Y, %H:%M', time.localtime(made['expires']))
             print(f"Code for App Review: {made['code']} (pairs up to {REVIEW_CODE_DEVICES} iPhones and iPads, until {until})\n"
                   f"Server: {made['public']}\n"
-                  "In Prism: Enter Address, type the server, then Use a Code Instead. End it with --review-code off.")
+                  "In Prism: Enter Address, type the server, then Use a Code Instead and Enter Code. Or scan or open:\n"
+                  f"{made['link']}\nEnd it with --review-code off.")
         else:
             print('The code for App Review no longer works. Devices it paired keep their keys: remove them in Settings → Devices.')
         return

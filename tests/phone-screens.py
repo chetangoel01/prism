@@ -62,6 +62,8 @@ UNPAIRED = {
     'find-none': 'find:none',
     'find-blocked': 'find:blocked',
     'enter-address': 'find:address',
+    # The camera's page ("scan:1" stands in for a camera, which the simulator lacks), with Enter Code for a typed one.
+    'scan-code': 'find:scan scan:1',
     'connect': f'connect:{SERVER}',
     'waiting': f'connect:{SERVER} join:1',
     'denied': f'connect:{SERVER} join:1',     # Denied on "another device" while it waits.

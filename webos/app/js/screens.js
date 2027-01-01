@@ -118,7 +118,7 @@ function tryLibraryAgain() {
             Store.trying = false;
             App.changed();
         };
-        Store.refreshEverything().then(done, done);
+        Store.refreshEverything(done).then(done, done);
     }, { primary: true, icon: 'again', cls: Store.trying ? 'dim' : null });
 }
 

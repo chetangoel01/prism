@@ -177,24 +177,32 @@ fun TvTabs() {
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { Store.refreshEverything() } }
     // What a tab's content asks for with NothingHere's button: Go to Discover shows that tab, with focus on its name as
-    // moving along the tabs leaves it; Try Again reads the library again. Either way, where the button has gone, focus
-    // goes to the tab's name, over what it shows now, unless the remote has moved on meanwhile.
+    // moving along the tabs leaves it; Try Again reads everything again, on its own, so another button isn't held up.
+    // Either way, where the button has gone, focus goes to the tab's name, over what it shows now, unless the remote has
+    // moved on meanwhile: for Try Again, as soon as the library is read.
+    suspend fun toTabName() {
+        delay(100)
+        if (!contentHasFocus && !tabsHaveFocus && pages.isEmpty() && !Player.onScreen) runCatching { tabFocus.getValue(chosen).requestFocus() }
+    }
     LaunchedEffect(Unit) {
         snapshotFlow { TabContent.asked }.filterNotNull().collect { asked ->
             TabContent.asked = null
             if (asked == TabContent.AGAIN) {
-                TabContent.trying = true
-                try {
-                    Store.refreshEverything()
-                } finally {
-                    TabContent.trying = false
+                scope.launch {
+                    TabContent.trying = true
+                    try {
+                        Store.refreshEverything {
+                            TabContent.trying = false
+                            toTabName()
+                        }
+                    } finally {
+                        TabContent.trying = false
+                    }
                 }
             } else {
                 chosen = asked
+                toTabName()
             }
-            delay(100)
-            val gone = asked != TabContent.AGAIN || !contentHasFocus
-            if (gone && pages.isEmpty() && !Player.onScreen && !tabsHaveFocus) runCatching { tabFocus.getValue(chosen).requestFocus() }
         }
     }
     LaunchedEffect(Unit) {

@@ -474,11 +474,13 @@ var Store = {
         Books.clear();
     },
 
-    /** The library and Continue Watching, with the audiobooks and the person's preferences beside them. */
-    refreshEverything: function () {
+    /** The library and Continue Watching, with the audiobooks and the person's preferences beside them; `libraryRead`
+     *  once the library is, before Continue Watching's episodes. */
+    refreshEverything: function (libraryRead) {
         var preferences = Preferences.read();
         var books = Books.load();
-        return Store.loadLibrary().then(Store.loadContinueWatching).then(function () { return preferences; })
+        return Store.loadLibrary().then(function () { if (libraryRead) libraryRead(); })
+            .then(Store.loadContinueWatching).then(function () { return preferences; })
             .then(function () { return books; })
             .then(function () { App.changed(); });
     },

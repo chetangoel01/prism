@@ -40,7 +40,12 @@ import Foundation
 /// iPad's window as narrow as a phone after 6 seconds, and "wide:6" as it was 6 seconds after that. "sidebar:1" opens its
 /// tabs down the side.
 nonisolated enum Preview {
+    #if STORE
+    /// A build for the App Store (ios/build.sh store) reads none, so it has nothing that isn't the app's own.
+    private static let words: [Substring] = []
+    #else
     private static let words = (ProcessInfo.processInfo.environment["MEDIA_MANAGER_STATE"] ?? "").split(separator: " ")
+    #endif
 
     static func word(_ name: String) -> String? {
         words.first { $0.hasPrefix(name + ":") }.map { String($0.dropFirst(name.count + 1)) }

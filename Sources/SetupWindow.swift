@@ -186,7 +186,7 @@ private struct SetupChooser: View {
     }
 }
 
-/// B1: the media folder, the server's name, the VPN's WireGuard file and TVs on this network, which setup would ask in
+/// B1: the media folder, the server's name, the VPN's WireGuard file and devices on this network, which setup would ask in
 /// Terminal.
 private struct SetupQuestions: View {
     let back: () -> Void
@@ -325,11 +325,11 @@ private struct SetupQuestions: View {
                 Section {
                     // The line under it in the row, as System Settings words a switch, so the page needn't grow.
                     Toggle(isOn: $tvs) {
-                        Text("TVs on this home network can connect")
-                        Text("Apple TV, Google TV and LG TVs, without Tailscale. Each needs your OK first.")
+                        Text("Devices on this home network can connect")
+                        Text("TVs, iPhones and iPads, without Tailscale. Each needs your OK first.")
                     }
                 } header: {
-                    Text("TVs")
+                    Text("Home Network")
                 }
             }
             .setupForm()
@@ -477,7 +477,7 @@ private struct SetupCommands: View {
         let questions = latest("questions")
         TerminalStep(number: 3, state: .of(questions), title: "Answer its questions",
                      line: questions?.detail.nonEmpty ?? "Your media folder, a name for this server, your VPN’s "
-                         + "WireGuard file, or Return to skip downloads, and whether TVs here use it.")
+                         + "WireGuard file, or Return to skip downloads, and whether devices here connect without Tailscale.")
         Divider()
         let password = latest("password")
         TerminalStep(number: 4, state: .of(password), title: "Type your Mac’s password once",

@@ -70,7 +70,7 @@ VPN_STATUS = '/Library/Application Support/Media Manager/vpn/status.json'     # 
 # wireguard-go makes it for its socket when the VPN's daemon starts the tunnel, which the daemon does only after setting
 # qBittorrent's saved bind to nowhere. macOS empties /var/run at each boot.
 TUNNEL_STARTED = '/var/run/wireguard'
-TV_PORT = 4173     # The front door's door on the home network, for TVs without Tailscale (frontdoor.py --lan-port).
+TV_PORT = 4173     # The front door's door on the home network, for devices without Tailscale (frontdoor.py --lan-port).
 SITE_PROXY_PORT = 4175     # vpn-proxy.py's, on 127.0.0.1: Prowlarr's way to a search site through the VPN.
 PORTS = {'jellyfin': 8096, 'radarr': 7878, 'sonarr': 8989, 'prowlarr': 9696, 'seerr': 5055, 'audiobookshelf': 13378,
          'shelfmark': 8084, 'bazarr': 6767, 'front door': 4171}
@@ -345,7 +345,7 @@ def questions():
         config = None
     if not LINUX:
         before = bool(given.get('tvs'))
-        answer = ask('Will TVs on this home network use the server? They connect without Tailscale. '
+        answer = ask('Will TVs, iPhones or iPads on this home network use the server without Tailscale? '
                      f'[{"Y/n" if before else "y/N"}]').lower()
         remember(tvs=before if not answer else answer in ('y', 'yes'))
     event('questions', 'done')
@@ -1809,8 +1809,8 @@ def install_helper(name):
         (STATE / file).chmod(0o755)
     server = STATE / 'server.json'
     server.write_text(json.dumps({'name': name}))
-    # The door for TVs on the home network, as answered; with no answer, as from a Prism from before TVs, the front door
-    # keeps the one it had.
+    # The door for TVs, iPhones and iPads on the home network, as answered; with no answer, as from a Prism from before
+    # TVs, the front door keeps the one it had.
     tvs = answers().get('tvs')
     door = {} if tvs is None else {'MEDIA_MANAGER_TV_PORT': str(TV_PORT) if tvs else ''}
     run('/bin/sh', SERVER / 'install-frontdoor.sh',

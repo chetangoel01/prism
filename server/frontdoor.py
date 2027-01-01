@@ -88,7 +88,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-RELEASE = 13     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 14     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 # launchd's PATH has no Homebrew. A Mac with the Tailscale app has its CLI inside it.
 TAILSCALE = shutil.which('tailscale') or next((p for p in ('/opt/homebrew/bin/tailscale',
                                                            '/Applications/Tailscale.app/Contents/MacOS/Tailscale')
@@ -1978,8 +1978,10 @@ def keep_public_joins():
 
 def public_untold():
     """What a device at the public door isn't told: who owns the server, and its tailnet address. Not the server's ts.net
-    name, which the public address may share."""
-    return frozenset(str(v) for v in (CONFIG.get('login'), CONFIG.get('streamHost')) if v)
+    name, which the public address may share: on a tagged server, such as a VPS, Tailscale gives that name as the login
+    too, and leaving out every word with it in would leave out every address the door gives."""
+    shown = (urllib.parse.urlsplit(PUBLIC_URL or '').hostname or '').lower()
+    return frozenset(str(v) for v in (CONFIG.get('login'), CONFIG.get('streamHost')) if v and str(v).lower() not in shown)
 
 
 class PublicServer(Server):

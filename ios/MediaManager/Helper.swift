@@ -2,8 +2,8 @@ import Security
 import UIKit
 import os
 
-/// Talks to the helper on the server through its front door (FrontDoor.swift), inside the tailnet, with this phone's own
-/// key. The same calls, fields and replies as the Mac's Helper.
+/// Talks to the helper on the server through its front door (FrontDoor.swift), inside the tailnet or at its public door,
+/// with this phone's own key. The same calls, fields and replies as the Mac's Helper.
 nonisolated enum Helper {
     enum Failure: LocalizedError {
         case refused(String)
@@ -46,6 +46,12 @@ nonisolated enum Helper {
         #endif
     }()
     static var kind: String { device == "iPad" ? "ipad" : device == "Apple TV" ? "appletv" : "iphone" }
+
+    /// What to check when the server doesn't answer: Tailscale, where this device reaches it through Tailscale.
+    static func whatToCheck(_ server: URL? = pairing?.server) -> String {
+        server.map(needsTailscale) ?? true ? "Check that Tailscale is on, on this \(device), and that \(serverName) is awake."
+            : "Check that this \(device) is online, and that \(serverName) is awake."
+    }
     /// This device as the server knows it, as it was named when it was paired: where it plays and reads.
     static var deviceName: String { pairing?.name ?? "iPhone" }
 
@@ -102,7 +108,8 @@ nonisolated enum Helper {
         struct Paired: Decodable { let key, id, name: String }
         let paired: Paired
         do { paired = try await ask(server, "POST", "pair", ["code": code, "name": name, "kind": kind]) } catch Failure.noAnswer {
-            throw Failure.refused("Couldn’t reach \(server.host() ?? "the server"). Check that Tailscale is on, on this \(device).")
+            throw Failure.refused("Couldn’t reach \(server.host() ?? "the server"). "
+                + (needsTailscale(server) ? "Check that Tailscale is on, on this \(device)." : "Check that this \(device) is online."))
         }
         keep(Pairing(server: server, key: paired.key, id: paired.id, name: paired.name, pin: Pins.shared.seen(server)))
         await refreshServer()

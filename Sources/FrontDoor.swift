@@ -281,8 +281,10 @@ nonisolated extension Helper {
             return Failure.refused("This isn’t the server this \(device) connected to. If \(serverName) was set up again, "
                 + "choose Disconnect in Settings, then connect again.")
         }
-        // Tailscale's DNS turned off leaves a ts.net name unknown, with the tunnel itself up.
-        if let code = (error as? URLError)?.code, code == .cannotFindHost || code == .dnsLookupFailed {
+        // Tailscale's DNS turned off leaves a ts.net name unknown, with the tunnel itself up. A public address is looked
+        // up as any other.
+        if let code = (error as? URLError)?.code, code == .cannotFindHost || code == .dnsLookupFailed,
+           let url = request.url, needsTailscale(url) {
             let host = request.url?.host() ?? serverName
             return Failure.refused("This \(device) can’t look up \(host). In the Tailscale app, turn on Tailscale’s DNS settings.")
         }
@@ -315,11 +317,27 @@ nonisolated extension Helper {
     /// A server from before Connect (Dec 2026): its front door has no /hello or /join, and answers 404.
     struct OldServer: Error {}
 
+    /// Whether this device reaches the server at this address through Tailscale: the tailnet address, or the ts.net name
+    /// as serve has it, on 443. Any other is the server's public door (frontdoor.py --public-port), which needs no
+    /// Tailscale: its ts.net name on another port, where Tailscale Funnel has it on the internet, or a name of the owner's.
+    /// The stand-in on 127.0.0.1 is taken for the tailnet's, as the screen tests show it, "tailscale:off" too.
+    static func needsTailscale(_ url: URL) -> Bool {
+        guard let host = url.host()?.lowercased() else { return false }
+        if host == "127.0.0.1" { return true }
+        if host.hasSuffix(".ts.net") { return url.port == nil || url.port == 443 }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
+        return octets.count == 4 && octets[0] == 100 && (64 ... 127).contains(octets[1])
+    }
+
+    /// The header that shows, at the public door, that a request is the one device's that asked to connect.
+    static let ticketHeader = "Prism-Ticket"
+
     /// One of the front door's own addresses, which need no key: /pair, /hello and /join.
     static func ask<Value: Decodable>(_ server: URL, _ method: String, _ path: String, _ body: [String: String]? = nil,
-                                      timeout: TimeInterval = 20) async throws -> Value {
+                                      headers: [String: String] = [:], timeout: TimeInterval = 20) async throws -> Value {
         var request = URLRequest(url: server.appending(path: path), timeoutInterval: timeout)
         request.httpMethod = method
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         if let body {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -341,6 +359,10 @@ nonisolated extension Helper {
         /// The kinds of device that may ask to connect; servers before the Apple TV app don't say.
         let kinds: [String]?
         let posters, backdrops: [String]
+        /// "public" from the server's public door, reached over the internet without Tailscale. It shows no posters.
+        var door: String? = nil
+
+        var isPublic: Bool { door == "public" }
     }
 
     /// The number this device shows while it waits, and how many of each kind of device can allow it.
@@ -348,6 +370,10 @@ nonisolated extension Helper {
         let id, number: String
         let expires: Double
         let devices: [String: Int]
+        /// At the public door, what shows that the one waiting on the answer, or calling it off, is this device.
+        var ticket: String? = nil
+
+        var headers: [String: String] { ticket.map { [ticketHeader: $0] } ?? [:] }
     }
 
     /// The answer, once there is one: "waiting", "allowed" (with this device's key), "denied" (with the device that
@@ -367,13 +393,13 @@ nonisolated extension Helper {
     }
 
     /// Waits up to 25 seconds on the server for the answer.
-    static func answer(_ server: URL, _ id: String) async throws -> Answer {
-        try await ask(server, "GET", "join/\(id)", timeout: 40)
+    static func answer(_ server: URL, _ asking: Asking) async throws -> Answer {
+        try await ask(server, "GET", "join/\(asking.id)", headers: asking.headers, timeout: 40)
     }
 
     /// It stopped waiting: the other devices stop showing the request.
-    static func cancel(_ server: URL, _ id: String) async {
-        let _: Answer? = try? await ask(server, "DELETE", "join/\(id)", timeout: 5)
+    static func cancel(_ server: URL, _ asking: Asking) async {
+        let _: Answer? = try? await ask(server, "DELETE", "join/\(asking.id)", headers: asking.headers, timeout: 5)
     }
 
     /// The server's name and owner, kept with the pairing, as it may be renamed on a Mac. Nothing, from a helper before

@@ -166,28 +166,37 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if let found = Self.pairingLink(url.absoluteString) { link = found }
     }
 
-    /// mediamanager://pair?server=…&code=…, as a Mac's Add iPhone shows it.
+    /// mediamanager://pair?server=…&public=…&code=…, as a Mac's Add iPhone shows it: the server's tailnet address, or
+    /// its public address (frontdoor.py --public-port) where it has one and this device isn't on Tailscale.
     static func pairingLink(_ text: String) -> (server: URL, code: String)? {
         guard let parts = URLComponents(string: text), parts.scheme == "mediamanager", parts.host == "pair",
-              let server = parts.queryItems?.first(where: { $0.name == "server" })?.value.flatMap(serverAddress),
               let code = parts.queryItems?.first(where: { $0.name == "code" })?.value, !code.isEmpty else { return nil }
+        let address = { (name: String) in parts.queryItems?.first(where: { $0.name == name })?.value.flatMap(serverAddress) }
+        let tailnet = address("server"), outside = address("public")
+        guard let server = tailnet.flatMap({ outside == nil || Tailscale.isOn(for: $0) ? $0 : nil }) ?? outside else { return nil }
         return (server, code)
     }
 
     /// "192.0.2.10:4172" as http://192.0.2.10:4172: the server's tailnet address, which needs no name lookup, in
     /// plain http that WireGuard already encrypts. Or "server.example.ts.net" as https://server.example.ts.net,
-    /// which needs Tailscale's DNS. Nothing else: Tailscale's certificate is only for the ts.net name, and serve tells
-    /// its sites apart by name, so the server's short name can't connect. A preview names 127.0.0.1.
+    /// which needs Tailscale's DNS. Or the server's public door, for a device without Tailscale, in https: its ts.net
+    /// name on Funnel's port ("server.example.ts.net:8443"), or a name of the owner's. Nothing else: Tailscale's
+    /// certificate is only for the ts.net name, and serve tells its sites apart by name, so the server's short name
+    /// can't connect, nor can its home network's name or address yet. A preview names 127.0.0.1.
     nonisolated static func serverAddress(_ text: String) -> URL? {
         let text = text.trimmingCharacters(in: .whitespaces)
-        guard var parts = URLComponents(string: text.contains("://") ? text : "//" + text), let host = parts.host?.lowercased()
-        else { return nil }
+        guard var parts = URLComponents(string: text.contains("://") ? text : "//" + text), let host = parts.host?.lowercased(),
+              ["", "/"].contains(parts.path), parts.query == nil, parts.fragment == nil, parts.user == nil else { return nil }
         let labels = host.split(separator: ".", omittingEmptySubsequences: false), octets = labels.compactMap { UInt8($0) }
         // Four numbers and nothing else: not a name that starts with them, such as 100.64.0.1.example.com.
         let isTailnet = labels.count == 4 && octets.count == 4 && octets[0] == 100 && (64 ... 127).contains(octets[1]) && parts.port != nil
-        let scheme = host.hasSuffix(".ts.net") ? "https" : isTailnet || host == "127.0.0.1" ? "http" : nil
+        // A name of two parts or more, none of them empty, that isn't an address or the home network's own (.local).
+        let isName = labels.count > 1 && octets.count < labels.count && !labels.contains { $0.isEmpty }
+            && !host.contains(":") && labels.last != "local"
+        let scheme = isName ? "https" : isTailnet || host == "127.0.0.1" ? "http" : nil
         guard let scheme, parts.scheme == nil || parts.scheme == scheme else { return nil }
         parts.scheme = scheme
+        parts.path = ""
         return parts.url
     }
 }

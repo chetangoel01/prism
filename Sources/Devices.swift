@@ -138,7 +138,7 @@ private struct AskingRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 // One sentence, so a long name wraps as words do in a window this narrow.
                 Text("\(Text(request.name).fontWeight(.semibold))  \(Text("wants to connect").foregroundStyle(.tint))")
-                Text("\(request.model) · asked \(Date(timeIntervalSince1970: request.asked).formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))")
+                Text(([request.model, request.fromWhere].compactMap { $0 } + ["asked \(Date(timeIntervalSince1970: request.asked).formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))"]).joined(separator: " · "))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -291,8 +291,7 @@ enum Notify: String, CaseIterable, Identifiable {
         told.formUnion(new.map(\.id))
         Task {
             for request in new {
-                await post(Notice(id: request.id, title: "“\(request.name)” wants to connect", body: "Allow it if it shows \(request.number)."),
-                           category: "join")
+                await post(Notice(id: request.id, title: "“\(request.name)” wants to connect", body: request.allowLine), category: "join")
             }
             if isPicture { await photographed(new.map(\.id)) }
         }

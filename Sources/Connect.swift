@@ -430,8 +430,8 @@ private struct WaitingSheet: View {
             }
             .foregroundStyle(.secondary)
             Button("Cancel") {
-                let (server, id) = (found.server, asking.id)
-                Task { await Helper.cancel(server, id) }
+                let (server, asking) = (found.server, asking)
+                Task { await Helper.cancel(server, asking) }
                 finish(nil)
             }
             .keyboardShortcut(.cancelAction)
@@ -447,7 +447,7 @@ private struct WaitingSheet: View {
         while !Task.isCancelled {
             let answer: Helper.Answer
             do {
-                answer = try await Helper.answer(found.server, asking.id)
+                answer = try await Helper.answer(found.server, asking)
             } catch is CancellationError {
                 return
             } catch {

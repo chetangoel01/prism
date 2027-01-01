@@ -174,6 +174,21 @@ nonisolated struct JoinRequest: Codable, Identifiable, Hashable {
     let kind: String
     /// When it asked, in seconds since 1970. A request lasts five minutes.
     let asked: Double
+    /// Asked over the internet, at the server's public door, rather than on the tailnet or the home network.
+    var overInternet: Bool? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, number, name, model, kind, asked, overInternet = "public"
+    }
+
+    /// A line for an Allow: where it asks from, when that's the internet.
+    var fromWhere: String? { overInternet == true ? "over the internet" : nil }
+
+    /// A notification's words.
+    var allowLine: String {
+        overInternet == true ? "It’s asking over the internet. Allow it only if it’s yours and shows \(number)."
+            : "Allow it if it shows \(number)."
+    }
 
     var symbol: String {
         switch kind {

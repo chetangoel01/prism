@@ -359,10 +359,43 @@ POST   /join        a device asks to connect (no key)
 GET    /join/<id>   waits up to 25 seconds for the answer; an allowed device gets its key, once (no key)
 DELETE /join/<id>   the device stopped asking (no key)
 GET    /away/...    a stream the server encodes itself: its playlists and pieces (its address is its key)
+GET    /play/...    at the home network's and the public door: Jellyfin's and Audiobookshelf's streams (its key)
 ```
 
 On a Mac server the front door also says where it is on the local network with Bonjour (`_mediamanager._tcp`, with its
 tailnet address and port), so a phone on the same Wi-Fi finds it. The phone still connects over Tailscale.
+
+### Without Tailscale: the public door (optional)
+
+An iPhone or iPad can also reach the server without Tailscale, over the internet, at a public HTTPS address. It's off
+unless asked for: `install-frontdoor.sh` with `MEDIA_MANAGER_PUBLIC_PORT=8443` (or `10000`) runs the front door with
+`--public-port 4175` and puts that port on the internet with Tailscale Funnel, at the server's ts.net name:
+`https://<name>.<tailnet>.ts.net:8443`. Funnel needs the tailnet's HTTPS certificates and the `funnel` attribute for the
+server in the tailnet's access controls; without them the installer says so, leaves the door closed, and the rest works
+as before. Run again,
+it keeps the door as it was; `MEDIA_MANAGER_PUBLIC_PORT=` turns it off and closes Funnel's port. Another HTTPS proxy of
+your own works too: `frontdoor.py --public-port <port> --public-url https://<its name>` behind it.
+
+The public door listens on 127.0.0.1 alone, behind its proxy, and there is no Tailscale login to check, so it lets in
+less than the tailnet's:
+
+- every call, download (`/save`) and stream needs the key of an iPhone or an iPad. A Mac's key is refused, as it runs
+  the helper as the owner, and so is a TV's, which has the home network's door.
+- `/hello` gives the server's name and what it has, without its owner, its tailnet address or posters from its library,
+  from a reply at most a minute old.
+- only an iPhone or an iPad asks to connect. Each network (an IPv4 address, or an IPv6 /64) may ask five times in ten
+  minutes and try a pairing code ten times, and all of them together 30 and 60 times. At most two asks from the
+  internet wait at once, apart from the tailnet's five, and a wrong code tried there doesn't count toward the five that
+  end it, so a stranger can't fill the list or end the owner's code. The device that asked gets a ticket with its
+  number, and only a request with that ticket (`Prism-Ticket`) waits on the answer or calls it off; the front door
+  keeps a hash of it in `public-joins.json`, so a restart doesn't lose it. The devices that allow it are told it asked
+  over the internet, and it isn't told how many devices the owner has or which one said no.
+- no reply says who owns the server or where it is on the tailnet, and the addresses a player is given are the public
+  door's own: Jellyfin's and Audiobookshelf's under a key of their own without Jellyfin's sign-in (`/play/<key>/`), as
+  the home network's door gives TVs, and the server's own encodings at `/away/<key>/`.
+
+A pairing code then gives the public address too (`public=` in its link): a device without Tailscale pairs there, one
+with Tailscale at the tailnet address.
 
 ### How the apps reach the server
 
@@ -800,8 +833,8 @@ one day needs. `--publish` wants `gh` signed in and the commit on `main`.
 
 ### An iPhone or iPad
 
-Install Tailscale on the device and sign in with the server's account. With no key yet, the app opens on Find Your
-Server:
+Install Tailscale on the device and sign in with the server's account, unless the server has a public address (see
+[the public door](#without-tailscale-the-public-door-optional)). With no key yet, the app opens on Find Your Server:
 
 - **Nearby** lists the servers whose front doors say where they are on this network (a Mac server, with Bonjour), one
   row for each address, with the address under the name when two servers share one. A row opens Connect, and the back
@@ -809,9 +842,11 @@ Server:
   off for Prism, that it is, with Open Settings.
 - **Scan Code** reads a pairing code's QR code, and the Camera app opens its link too.
 - **Enter Address** takes the server's tailnet address and port 4172, which needs no name lookup, or its ts.net name,
-  which needs Tailscale's DNS on the device and HTTPS certificates on the tailnet. Given something else, such as the
-  server's home network address or a name that only starts with a tailnet address, it says what to type instead. A
-  pairing link is read the same way.
+  which needs Tailscale's DNS on the device and HTTPS certificates on the tailnet, or the server's public address
+  ([the public door](#without-tailscale-the-public-door-optional)), such as its ts.net name on port 8443, which needs
+  no Tailscale. Given something else, such as the server's home network address or a name that only starts with a
+  tailnet address, it says what to type instead. A pairing link is read the same way; one with a public address uses
+  it when the device isn't on Tailscale.
 
 Under them, one line says how to get a server: Prism on a Mac, or [setup's one line](#a-server-of-your-own).
 
@@ -821,7 +856,8 @@ A server picked opens Connect: its name and owner, its newest posters, and Conne
 Welcome shows once: what the app does, and whether downloads may use cellular data. While it waits, Cancel in the top
 bar takes the request back, and a line says when the server stops answering. Denied, it is back on Connect with a card
 naming the device that turned it down; after five minutes, or if the server stopped answering, the card says that.
-Before asking, Connect checks the device is on a tailnet; if not, it says Tailscale is off, with Open Tailscale. A
+Before asking, Connect checks the device is on a tailnet; if not, it says Tailscale is off, with Open Tailscale. At a
+public address it checks nothing of Tailscale's, says the server is over the internet, and shows no posters. A
 server on an older Prism, from before joining, says it needs setup run on it again, with Use a Code Instead, which
 opens code entry with the server's address filled in.
 
@@ -870,7 +906,8 @@ menu is (two minutes at most), and in Settings → Devices with its number; on a
 tab. Allow on a notification needs the device unlocked first; Don't Allow doesn't. Settings → Devices lists the server
 and every device with a key, with when each was added and last seen, and Remove… takes a device's key away, so its next
 call is refused (a Mac with ssh goes on over ssh). A request lasts five minutes, a device asks once at a time, and at
-most five wait for an answer at once.
+most five wait for an answer at once. One that asked at the public door says it's over the internet, on the sheet, the
+row and the notification, as anyone who finds that address can ask: allow it only if it's yours.
 
 ## Checking with the stand-in suites
 
@@ -913,7 +950,9 @@ main and each pull request that touches the server or the tests (`.github/workfl
 - `tests/frontdoor.py` runs the real helper and front door on a made-up server with none of the optional parts, on spare
   ports, with the login headers `tailscale serve` sends. It asks to join as an iPhone and a Mac, allows, denies and lets
   requests expire, uses each key and removes it, pairs with a code, and runs a Mac's call through a private `sshd` with
-  the `authorized_keys` line `install-frontdoor.sh` prints. Then it does the same through the stand-in.
+  the `authorized_keys` line `install-frontdoor.sh` prints. Then it does the same through the stand-in, and checks the
+  home network's door for TVs and the public door: what `/hello` leaves out there, which kinds and keys it refuses,
+  the limits and tickets for asking to connect, and a phone's stream read at its public address.
 - `tests/native.py` checks the helper on a server without Docker, on this Mac: a throwaway LaunchAgent of the test's own
   stands in for Radarr, a small stand-in for qBittorrent's Web API, and a status file for the WireGuard tunnel. It
   checks the services, a restart, the downloads list, the VPN's states, a refused country change and a reconnect, and

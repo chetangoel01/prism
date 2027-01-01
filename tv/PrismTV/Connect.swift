@@ -301,15 +301,15 @@ private struct WaitingScreen: View {
     }
 
     private func cancel() {
-        let id = asking.id, server = server
-        Task { await Helper.cancel(server, id) }
+        let asking = asking, server = server
+        Task { await Helper.cancel(server, asking) }
     }
 
     private func wait() async {
         while !Task.isCancelled {
             let answer: Helper.Answer
             do {
-                answer = try await Helper.answer(server, asking.id)
+                answer = try await Helper.answer(server, asking)
                 unanswered = 0
             } catch is CancellationError {
                 return

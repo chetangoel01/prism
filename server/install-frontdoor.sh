@@ -2,10 +2,12 @@
 # Runs on the server Mac, from setup or sent by install-helper.sh. Writes the front door's settings from Tailscale,
 # (re)starts its LaunchAgent and puts it on the tailnet with `tailscale serve`, next to whatever serve already has: over
 # HTTPS at the ts.net name, and as a TCP forward at the tailnet IPv4 address for phones that can't look the name up.
+# With MEDIA_MANAGER_PUBLIC_PORT, also on the internet for iPhones and iPads without Tailscale, with Tailscale Funnel.
 # Safe to run again.
 set -eu
 PORT=4171
 FORWARDED=4172     # The same port on the tailnet address and on 127.0.0.1.
+PUBLIC_LOCAL=4175     # The public door, on 127.0.0.1 alone, behind Funnel. (The TVs' doors are 4173 and 4174.)
 TAILSCALE=/opt/homebrew/bin/tailscale
 [ -x "$TAILSCALE" ] || TAILSCALE=/Applications/Tailscale.app/Contents/MacOS/Tailscale     # The app's own CLI.
 PYTHON=/opt/homebrew/bin/python3
@@ -14,11 +16,15 @@ DOMAIN="gui/$(id -u)"
 # Setup's folder, label and Python for a new front door. One installed before keeps its own, read from its LaunchAgent,
 # so running this again never moves it, and setup's own Python, a signed copy macOS asks about by name, comes in
 # MEDIA_MANAGER_PYTHON. So does its door for TVs on the home network (frontdoor.py --lan-port), off unless setup's
-# MEDIA_MANAGER_TV_PORT names a port, and kept as it was when that isn't set at all.
+# MEDIA_MANAGER_TV_PORT names a port, and kept as it was when that isn't set at all. And its public door for iPhones
+# and iPads without Tailscale (frontdoor.py --public-port), at the ts.net name on the port MEDIA_MANAGER_PUBLIC_PORT
+# names through Tailscale Funnel: 8443 or 10000, as Funnel offers those and 443, which is serve's for the tailnet. Off
+# unless it names one; kept as it was when it isn't set at all; MEDIA_MANAGER_PUBLIC_PORT= turns it off.
 STATE="$HOME/media-server/state"
 LABEL=local.media-manager.frontdoor
 LOG="$HOME/Library/Logs/media-server/frontdoor.log"
 LAN=
+FUNNEL=
 for plist in "$HOME"/Library/LaunchAgents/*.plist; do
   grep -q '/frontdoor.py</string>' "$plist" 2>/dev/null || continue
   LABEL=$(/usr/libexec/PlistBuddy -c 'Print :Label' "$plist")
@@ -26,18 +32,53 @@ for plist in "$HOME"/Library/LaunchAgents/*.plist; do
   LOG=$(/usr/libexec/PlistBuddy -c 'Print :StandardOutPath' "$plist")
   PYTHON=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$plist")
   LAN=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments' "$plist" | awk '$1 == "--lan-port" {getline; print $1}')
+  if /usr/libexec/PlistBuddy -c 'Print :ProgramArguments' "$plist" | grep -q -- '--public-port'; then
+    FUNNEL=$("$PYTHON" -c 'import json, sys, urllib.parse
+print(urllib.parse.urlsplit(json.load(open(sys.argv[1])).get("publicAddress") or "").port or "")' "$STATE/frontdoor.json" 2>/dev/null || true)
+  fi
   break
 done
+WAS=$FUNNEL
 PYTHON=${MEDIA_MANAGER_PYTHON:-$PYTHON}
 LAN=${MEDIA_MANAGER_TV_PORT-$LAN}
+FUNNEL=${MEDIA_MANAGER_PUBLIC_PORT-$FUNNEL}
 case $LAN in
   '' | *[!0-9]*) LAN= DOOR= ;;
   *) DOOR="<string>--lan-port</string><string>$LAN</string>" ;;
 esac
+case $FUNNEL in
+  8443 | 10000) PUBLIC="<string>--public-port</string><string>$PUBLIC_LOCAL</string>" ;;
+  '') PUBLIC= ;;
+  *) echo "MEDIA_MANAGER_PUBLIC_PORT is 8443 or 10000, the ports Funnel offers besides serve's 443."; exit 1 ;;
+esac
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
-# frontdoor.json: the owner's login, this Mac's addresses, the server's name and its model, from Tailscale.
-MEDIA_MANAGER_HOME="$STATE" "$PYTHON" "$STATE/frontdoor.py" --configure --forwarded-port "$FORWARDED"
+# The public door's port on the internet, first: only once Funnel has it does the door open, and does a pairing code
+# give its address. Funnel needs the tailnet's HTTPS certificates and its policy's funnel attribute for this Mac;
+# without them `tailscale funnel` waits for them to be turned on, so it's asked only when both are there, and for
+# 30 seconds at most.
+if [ -n "$FUNNEL" ]; then
+  NAME=$("$TAILSCALE" status --json | "$PYTHON" -c 'import json, sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
+  if "$TAILSCALE" status --json 2>/dev/null | "$PYTHON" -c 'import json, sys; s = json.load(sys.stdin); me = s["Self"]
+allowed = set(me.get("Capabilities") or []) | set(me.get("CapMap") or {})
+sys.exit(me["DNSName"].rstrip(".") not in (s.get("CertDomains") or []) or not any(c == "funnel" or c.endswith("/cap/funnel") for c in allowed))' \
+      && perl -e 'alarm 30; exec @ARGV' "$TAILSCALE" funnel --bg --https="$FUNNEL" "http://127.0.0.1:$PUBLIC_LOCAL" >/dev/null 2>&1; then
+    echo "iPhones and iPads without Tailscale reach the front door at https://$NAME:$FUNNEL."
+  else
+    echo "Funnel isn't on for this Mac, so iPhones and iPads need Tailscale still. Turn on HTTPS certificates and Funnel"
+    echo "for it in the Tailscale admin console (DNS, and Access controls' nodeAttrs \"funnel\"), then run this again."
+    FUNNEL= PUBLIC=
+  fi
+fi
+
+# frontdoor.json: the owner's login, this Mac's addresses, the server's name and its model, from Tailscale, and the
+# public door's address, which a pairing code gives too.
+if [ -n "$FUNNEL" ]; then
+  MEDIA_MANAGER_HOME="$STATE" "$PYTHON" "$STATE/frontdoor.py" --configure --forwarded-port "$FORWARDED" \
+    --public-url "https://$NAME:$FUNNEL"
+else
+  MEDIA_MANAGER_HOME="$STATE" "$PYTHON" "$STATE/frontdoor.py" --configure --forwarded-port "$FORWARDED"
+fi
 
 # Calls over ssh to this Mac (frontdoor.py's over_ssh), once the owner has made frontdoor-key: this Mac's own host
 # key, read from its file, and the command that adds the line tying the key to the helper alone, for the owner to run.
@@ -60,7 +101,7 @@ cat > "$PLIST.new" <<PLIST
 <dict>
 	<key>Label</key><string>$LABEL</string>
 	<key>ProgramArguments</key>
-	<array><string>$PYTHON</string><string>$STATE/frontdoor.py</string><string>--port</string><string>$PORT</string><string>--forwarded-port</string><string>$FORWARDED</string>$DOOR</array>
+	<array><string>$PYTHON</string><string>$STATE/frontdoor.py</string><string>--port</string><string>$PORT</string><string>--forwarded-port</string><string>$FORWARDED</string>$DOOR$PUBLIC</array>
 	<key>EnvironmentVariables</key>
 	<dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string><key>LANG</key><string>en_US.UTF-8</string><key>MEDIA_MANAGER_HOME</key><string>$STATE</string></dict>
 	<key>RunAtLoad</key><true/>
@@ -93,4 +134,8 @@ sys.exit(s["Self"]["DNSName"].rstrip(".") not in (s.get("CertDomains") or []))';
   "$TAILSCALE" serve --bg --https=443 "http://127.0.0.1:$PORT" >/dev/null 2>&1
 fi
 "$TAILSCALE" serve --bg --tcp="$FORWARDED" --proxy-protocol=1 "tcp://127.0.0.1:$FORWARDED" >/dev/null 2>&1
+# A public door turned off, or moved to another port, closes its old one.
+if [ -n "$WAS" ] && [ "$WAS" != "$FUNNEL" ]; then
+  perl -e 'alarm 30; exec @ARGV' "$TAILSCALE" funnel --https="$WAS" off >/dev/null 2>&1 || true
+fi
 "$TAILSCALE" serve status 2>/dev/null

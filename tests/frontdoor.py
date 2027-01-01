@@ -16,6 +16,9 @@ Tailscale says, also when that gives no answer. Then it does the same through th
 which the screen tests use. See failure-modes.md (243 to 255, 280, 733). Last, the home network's door for TVs
 (--lan-port) on the stand-in: its own certificate, only a TV and a TV's actions, and streams read through it without
 Jellyfin's sign-in, each version in a list of streams under a session of its own, and a piece's times below 0 made 0.
+The public door (--public-port), for an iPhone or iPad without Tailscale, on both: no owner, address or library pictures
+before a device connects, asks to connect limited for each address and waited on only with their ticket, marked as
+from the internet for the devices that allow them, only an iPhone's or iPad's key, and streams at its public address.
 """
 import getpass
 import hashlib
@@ -60,6 +63,7 @@ def json_of(reply):
 
 PYTHON = '/opt/homebrew/bin/python3'
 OWNER = 'owner@example.com'
+PUBLIC_URL = 'https://media-server.example.ts.net:8443'     # Where a made-up Funnel puts the public door.
 NOWHERE = 'http://127.0.0.1:1'     # Nothing answers here, so each service fails at once.
 
 
@@ -75,10 +79,10 @@ def plain_environment(**more):
     return {**kept, **more}
 
 
-def ask(port, method, path, body=None, login=OWNER, key=None, address=None, timeout=60):
+def ask(port, method, path, body=None, login=OWNER, key=None, address=None, timeout=60, headers=None):
     """A request to a front door on 127.0.0.1, with the headers serve would add. The status and the reply's JSON."""
     headers = {**({'Tailscale-User-Login': login} if login else {}), **({'Authorization': f'Bearer {key}'} if key else {}),
-               **({'X-Forwarded-For': address} if address else {})}
+               **({'X-Forwarded-For': address} if address else {}), **(headers or {})}
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(f'http://127.0.0.1:{port}{path}', data=data, method=method, headers=headers)
     try:
@@ -138,16 +142,25 @@ class MadeUp:
         for name in ('helper.py', 'frontdoor.py'):
             shutil.copy(ROOT / 'server' / name, self.state / name)
             os.chmod(self.state / name, 0o755)
-        # No streamHost, so its forwarded listener isn't advertised on this network while the checks run.
+        # No streamHost, so its forwarded listener isn't advertised on this network while the checks run. Its public
+        # door's address as --configure keeps it, where a pairing code finds it.
         (self.state / 'frontdoor.json').write_text(json.dumps({
             'login': OWNER, 'address': 'https://media-server.example.ts.net', 'ipAddress': 'http://127.0.0.1:1',
-            'name': 'Media Server', 'model': 'MacBook Pro'}))
-        self.port, self.forwarded = free_port(), free_port()
+            'name': 'Media Server', 'model': 'MacBook Pro', 'publicAddress': PUBLIC_URL}))
+        self.port, self.forwarded, self.public = free_port(), free_port(), free_port()
         self.log = self.home / 'frontdoor.log'
+        self.start()
+
+    def start(self):
         with open(self.log, 'ab') as log:
             self.door = started([PYTHON, str(self.state / 'frontdoor.py'), '--port', str(self.port), '--forwarded-port',
-                                 str(self.forwarded)], self.port, log=log, HOME=str(self.home),
-                                PATH=f"{self.home / 'bin'}:{os.environ.get('PATH', '')}")
+                                 str(self.forwarded), '--public-port', str(self.public)], self.port, log=log,
+                                HOME=str(self.home), PATH=f"{self.home / 'bin'}:{os.environ.get('PATH', '')}")
+        for _ in range(50):     # Its public door, a moment later.
+            with socket.socket() as probe:
+                if probe.connect_ex(('127.0.0.1', self.public)) == 0:
+                    return
+            time.sleep(0.1)
 
     def helper(self, request, caller=None, *arguments):
         """The helper as a Mac with its own ssh key calls it (no caller), or as the front door runs it."""
@@ -417,6 +430,133 @@ def joining_mac(server, phone):
           and rows[asked['id']]['model'] == 'MacBook Air', list(rows.values())[:1])
     check('Devices says when a device last called', isinstance(rows[asked['id']]['seen'], int))
     return mac, asked['id']
+
+
+def public_door(server, mac):
+    """The public door on the made-up server, as Funnel passes requests on: no login, the device's address last in
+    X-Forwarded-For."""
+    def out(method, path, body=None, key=None, address='198.51.100.7', headers=None):
+        return ask(server.public, method, path, body, login=None, key=key, address=address, headers=headers)
+
+    status, reply = out('GET', '/hello')
+    hello = reply.get('data') or {}
+    check("The public door's /hello names the server, without its owner, tailnet address or library's pictures",
+          status == 200 and hello.get('name') == 'Media Server' and hello.get('version') == 1 and 'owner' not in hello
+          and 'address' not in hello and hello.get('posters') == [] and hello.get('backdrops') == []
+          and hello.get('door') == 'public' and hello.get('kinds') == ['iphone', 'ipad'] and OWNER not in json.dumps(reply), reply)
+    server.helper({'action': 'rename', 'name': 'Den'})
+    check("For a minute, /hello there is answered from its last reply, as anyone can ask it",
+          out('GET', '/hello')[1].get('data', {}).get('name') == 'Media Server'
+          and server.ask('GET', '/hello')[1].get('data', {}).get('name') == 'Den')
+    server.helper({'action': 'rename', 'name': 'Media Server'})
+    refused = [out('POST', '/join', {'name': 'Den', 'model': 'Mac mini', 'kind': kind})
+               for kind in ('mac', 'appletv', 'googletv', 'lgtv', None)]
+    check('Only an iPhone or an iPad asks to connect there',
+          all(r[0] == 403 and 'only an iPhone or an iPad' in r[1].get('message', '') for r in refused), refused)
+    status, reply = out('POST', '/join', {'name': 'Test iPad', 'model': 'iPad Air', 'kind': 'ipad'})
+    asked = reply.get('data') or {}
+    ticket = asked.get('ticket', '')
+    check("An iPad asks to connect there and gets its number with a ticket, but not how many devices the owner has",
+          status == 200 and re.fullmatch('[0-9]{4}', asked.get('number', '')) and len(ticket) >= 32
+          and asked.get('devices') == {}, reply)
+    kept = (server.state / 'public-joins.json').read_text()
+    check('The front door keeps a hash of the ticket, in a file only its user reads', asked.get('id', '-') in kept
+          and ticket not in kept and (server.state / 'public-joins.json').stat().st_mode & 0o777 == 0o600, kept[:120])
+    listed = {r['id']: r for r in server.helper({'action': 'joining'})['data']['joining']}
+    check('The devices that allow it see that it asked over the internet', listed.get(asked.get('id'), {}).get('public') is True
+          and set(listed.get(asked.get('id'), {})) == {'id', 'number', 'name', 'model', 'kind', 'asked', 'public'}, listed)
+    check('Without its ticket nobody waits on it or calls it off',
+          out('GET', f"/join/{asked.get('id')}")[0] == 404
+          and out('GET', f"/join/{asked.get('id')}", headers={'Prism-Ticket': 'x' * 32})[0] == 404
+          and out('DELETE', f"/join/{asked.get('id')}")[0] == 404
+          and asked.get('id') in [r['id'] for r in server.helper({'action': 'joining'})['data']['joining']])
+    server.helper({'action': 'allow', 'id': asked.get('id', '')})
+    server.stop()     # Its ticket still counts when the front door has started again.
+    server.start()
+    answer = out('GET', f"/join/{asked.get('id')}", headers={'Prism-Ticket': ticket})[1].get('data') or {}
+    key = answer.get('key', '')
+    check('With its ticket it gets its key once allowed, also after the front door started again',
+          answer.get('state') == 'allowed' and len(key) > 30, answer)
+    status, reply = out('POST', '/call', {'action': 'serverInfo'}, key=key)
+    info = (reply.get('data') or {})
+    check("Its key calls the helper there, and no reply tells the owner's login", status == 200 and reply.get('ok') is True
+          and info.get('name') == 'Media Server' and OWNER not in json.dumps(reply), reply)
+    check('Without a key, or with one never given, nothing', out('POST', '/call', {'action': 'serverInfo'})[0] == 401
+          and out('POST', '/call', {'action': 'serverInfo'}, key='never-a-key')[0] == 401
+          and out('GET', '/save?request=e30')[0] == 401)
+    status, reply = out('POST', '/call', {'action': 'serverInfo'}, key=mac)
+    check("A Mac's key is refused there, as it runs the helper as the owner",
+          status == 403 and 'only an iPhone or an iPad' in reply.get('message', '')
+          and out('GET', '/save?request=e30', key=mac)[0] == 403, reply)
+    code = re.search(r'Pairing code: ([A-Z0-9-]{9})', subprocess.run(
+        [str(server.state / 'helper.py'), '--pair'], capture_output=True, text=True, timeout=30,
+        env=plain_environment(HOME=str(server.home))).stdout)
+    tv = server.ask('POST', '/pair', {'code': code and code.group(1), 'name': 'Living Room', 'kind': 'appletv'})[1].get('data') or {}
+    status, reply = out('POST', '/call', {'action': 'library'}, key=tv.get('key', 'x'))
+    check("A TV's key is refused there", status == 403, reply)
+    server.helper({'action': 'unpair', 'id': tv.get('id', '')})
+    made = server.helper({'action': 'pairingCode'}).get('data') or {}
+    link = urllib.parse.parse_qs(urllib.parse.urlsplit(made.get('link', '')).query)
+    check("A pairing code gives the public door's address too, for a device without Tailscale",
+          made.get('public') == PUBLIC_URL and link.get('public') == [PUBLIC_URL] and link.get('server') == [made.get('server')],
+          made)
+    check('A code never pairs a Mac there', out('POST', '/pair', {'code': 'XXXX-XXXX', 'name': 'x',
+                                                                                   'kind': 'mac'})[0] == 403)
+    # Asked over the internet and denied: the device isn't told which of the owner's devices said no.
+    denied = (out('POST', '/join', {'name': 'Stranger', 'model': 'iPhone', 'kind': 'iphone'}, address='198.51.100.12')[1]
+              .get('data') or {})
+    server.call(mac, 'deny', id=denied.get('id', ''))
+    answer_denied = out('GET', f"/join/{denied.get('id')}", headers={'Prism-Ticket': denied.get('ticket', '')})[1].get('data')
+    check("A device denied there is told so, without the name of the device that said no", answer_denied == {'state': 'denied'},
+          answer_denied)
+    # Five asks to connect from one network in ten minutes, and ten tries of a code.
+    statuses = [out('POST', '/join', {'name': 'Test iPhone', 'model': 'iPhone', 'kind': 'iphone'}, address='198.51.100.8')
+                for _ in range(6)]
+    other = out('POST', '/join', {'name': 'Other iPhone', 'model': 'iPhone', 'kind': 'iphone'}, address='198.51.100.9')
+    check('An address asks to connect at most five times in ten minutes; another still can',
+          [s for s, _ in statuses] == [200] * 5 + [429] and other[0] == 200
+          and statuses[-1][1].get('message') == 'Too many tries from this network. Try again in a few minutes.',
+          [s for s, _ in statuses] + [other[0]])
+    # Called off, by the device that asked, with its ticket.
+    for status, reply in (statuses[4], other):
+        data = reply.get('data') or {}
+        out('DELETE', f"/join/{data.get('id')}", headers={'Prism-Ticket': data.get('ticket', '')})
+    # Two asks wait from the internet at once, apart from the tailnet's five.
+    waiting = [out('POST', '/join', {'name': 'Third iPhone', 'model': 'iPhone', 'kind': 'iphone'}, address=address)[1]
+               for address in ('198.51.100.20', '198.51.100.21', '198.51.100.22')]
+    tailnet = server.join(address='100.64.0.60')[1]
+    check('At most two ask to connect over the internet at once, and a device on the tailnet still can',
+          [w.get('ok') for w in waiting] == [True, True, False] and tailnet.get('ok') is True
+          and waiting[2].get('message') == 'Too many devices are asking to connect over the internet. Try again in a few minutes.',
+          [w.get('message') for w in waiting] + [tailnet.get('message')])
+    server.ask('DELETE', f"/join/{(tailnet.get('data') or {}).get('id')}")
+    # One IPv6 network is one network, whatever address in its /64 it asks from.
+    moving = [out('POST', '/join', {'name': 'Test iPhone', 'model': 'iPhone', 'kind': 'iphone'}, address=f'2001:db8:1::{n}')[0]
+              for n in range(1, 7)]
+    check('An IPv6 network asks five times in ten minutes, from any of its addresses; another network still can',
+          moving == [200] * 5 + [429]
+          and out('POST', '/join', {'name': 'x', 'model': 'iPhone', 'kind': 'iphone'}, address='2001:db8:2::1')[0] == 200, moving)
+    for data in [w.get('data') or {} for w in waiting]:
+        out('DELETE', f"/join/{data.get('id')}", headers={'Prism-Ticket': data.get('ticket', '')})
+    joined = json.loads((server.state / 'joining.json').read_text())
+    joined['requests'] = [r for r in joined['requests'] if not r.get('public')]
+    (server.state / 'joining.json').write_text(json.dumps(joined))
+    # A code tried there: ten times from an address, and its wrong tries don't end the owner's code.
+    tries = [out('POST', '/pair', {'code': 'XXXX-XXXX', 'name': 'x', 'kind': 'iphone'}, address='198.51.100.10')
+             for _ in range(11)]
+    check('A code is tried at most ten times from an address in ten minutes', 429 not in [t[0] for t in tries[:10]]
+          and tries[10][0] == 429 and tries[9][1].get('message') == 'That code isn’t right. Check it and try again.',
+          [t[0] for t in tries])
+    paired = out('POST', '/pair', {'code': made.get('code'), 'name': 'Travel iPad', 'kind': 'ipad'}, address='198.51.100.13')
+    key_paired = (paired[1].get('data') or {}).get('key', '')
+    check("Wrong codes tried there don't end the owner's code: it still pairs, there too",
+          paired[0] == 200 and key_paired and out('POST', '/call', {'action': 'serverInfo'}, key=key_paired)[0] == 200, paired)
+    server.helper({'action': 'unpair', 'id': (paired[1].get('data') or {}).get('id', '')})
+    check('Called off with its ticket, an ask is gone',
+          not any(r['address'].startswith('198.51.100.') for r in server.requests()), server.requests())
+    check('It answers nothing else', out('GET', '/devices')[0] == 404 and out('OPTIONS', '/call')[0] == 404
+          and out('PUT', '/call')[0] in (404, 501))
+    server.helper({'action': 'removeDevice', 'id': answer.get('id', '')})
 
 
 def joining_answers(server):
@@ -753,6 +893,79 @@ def home_network_rules():
           'hls1/main/0.mp4?PlaySessionId=abc-2\n', (found.get('versions'), found.get('pieces')))
 
 
+PUBLIC_RULES = """
+import json, sys
+server, stand_in = sys.argv[1:3]
+sys.argv = ['frontdoor.py', '--stand-in', stand_in, '--port', '1', '--forwarded-port', '4172', '--public-port', '7002',
+            '--public-url', 'https://Prism.Example.test:8443/']
+sys.path.insert(0, server)
+import frontdoor as f
+addresses = {a: f.public_address(a) for a in ('https://prism.example.test', 'https://prism.example.test:443/',
+                                              'https://prism.example.test:8443', 'http://prism.example.test',
+                                              'https://prism.example.test/media', 'https://user@prism.example.test',
+                                              'https://prism.example.test/?x=1', 'prism.example.test', 'https://')}
+title = 'http://127.0.0.1:8096/videos/0a1b2c3d4e5f60718293a4b5c6d7e8f9/master.m3u8?MediaSourceId=x&api_key=SECRET'
+away = 'http://100.64.0.9:4172/away/' + 'a' * 32 + '/master.m3u8'
+picture = 'https://image.tmdb.org/t/p/w500/abc.jpg'
+elsewhere = 'http://127.0.0.1:5432/some/thing/x?api_key=SECRET'
+f.CONFIG.update(login='someone@github', streamHost='100.64.0.9', address='https://prism.example.test')
+info = {'ok': True, 'data': {'serverInfo': {'data': {'name': 'Media Server', 'owner': 'someone@github', 'address': '100.64.0.9',
+                                                     'site': 'https://prism.example.test'}},
+                             'play': {'master': title, 'away': away, 'picture': picture, 'elsewhere': elsewhere}}}
+told = f.lan_strings(info, None, f.public_untold(), f.PUBLIC_URL)
+playlist = f.lan_playlist('#EXTM3U\\n#EXT-X-STREAM-INF:BANDWIDTH=9\\n' + away.replace('master', 'main') + '\\n', None,
+                          base=f.PUBLIC_URL)
+answers = {a: f.PublicServer.verify_request(None, None, (a, 50000)) for a in ('127.0.0.1', '::1', '192.168.1.20', '100.64.0.7',
+                                                                               '8.8.8.8')}
+networks = [f.public_network(a) for a in ('198.51.100.7', '2001:db8:1:2::7', '2001:db8:1:2:aaaa::1', '2001:db8:1:3::7',
+                                          '::ffff:198.51.100.7', 'not an address')]
+broken = f.lan_url('http://[x', '192.168.1.5')
+print(json.dumps({'url': f.PUBLIC_URL, 'addresses': addresses, 'told': told, 'playlist': playlist, 'answers': answers,
+                  'networks': networks, 'broken': broken}))
+"""
+
+
+def public_rules():
+    """The public door's address and how a reply's addresses change for it, from frontdoor.py itself."""
+    home = SCRATCH / 'public-rules'
+    home.mkdir(parents=True, exist_ok=True)
+    (home / 'settings.json').write_text(json.dumps({'jellyfin': {'url': 'http://127.0.0.1:8096', 'streamPort': 8096}}))
+    done = subprocess.run([PYTHON, '-c', PUBLIC_RULES, str(ROOT / 'server'), str(ROOT / 'tests/fixture/stand-in.py')],
+                          capture_output=True, text=True, timeout=60, env=plain_environment(MEDIA_MANAGER_HOME=str(home)))
+    found = json_of(done.stdout)
+    addresses = found.get('addresses') or {}
+    check('A public address is an https origin alone, written one way',
+          found.get('url') == 'https://prism.example.test:8443' and addresses == {
+              'https://prism.example.test': 'https://prism.example.test',
+              'https://prism.example.test:443/': 'https://prism.example.test',
+              'https://prism.example.test:8443': 'https://prism.example.test:8443', 'http://prism.example.test': '',
+              'https://prism.example.test/media': '', 'https://user@prism.example.test': '',
+              'https://prism.example.test/?x=1': '', 'prism.example.test': '', 'https://': ''},
+          addresses or done.stderr[-300:])
+    told = found.get('told') or {}
+    played = (told.get('data') or {}).get('play') or {}
+    check("At the public door a title's stream is at its address, under a key, without Jellyfin's sign-in",
+          re.fullmatch(r'https://prism\.example\.test:8443/play/[A-Za-z0-9_-]{32}/videos/0a1b2c3d4e5f60718293a4b5c6d7e8f9/'
+                       r'master\.m3u8\?MediaSourceId=x', played.get('master') or ''), played)
+    check("The server's own encodings are at its address too, and other addresses stay as they are",
+          played.get('away') == 'https://prism.example.test:8443/away/' + 'a' * 32 + '/master.m3u8'
+          and played.get('picture') == 'https://image.tmdb.org/t/p/w500/abc.jpg'
+          and played.get('elsewhere') == 'http://127.0.0.1:5432/some/thing/x?api_key=SECRET', played)
+    check("Who owns the server and its tailnet address aren't told there; its ts.net name, which the public address shares, is",
+          (told.get('data') or {}).get('serverInfo') == {'data': {'name': 'Media Server', 'site': 'https://prism.example.test'}},
+          told)
+    check("A playlist's addresses point at the public door",
+          found.get('playlist') == '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9\nhttps://prism.example.test:8443/away/'
+          + 'a' * 32 + '/main.m3u8\n', found.get('playlist'))
+    check('The limits count an IPv4 address, or an IPv6 /64, as one network', found.get('networks') == [
+        '198.51.100.7', '2001:db8:1:2::/64', '2001:db8:1:2::/64', '2001:db8:1:3::/64', '198.51.100.7', 'not an address'],
+          found.get('networks'))
+    check("An address that can't be read is passed on as it is", found.get('broken') == 'http://[x', found.get('broken'))
+    check('Only its proxy on this Mac reaches the public door',
+          found.get('answers') == {'127.0.0.1': True, '::1': True, '192.168.1.20': False, '100.64.0.7': False, '8.8.8.8': False},
+          found.get('answers'))
+
+
 def box(kind, body, version=None):
     """An MP4 box, with a version and flags of 0 before its body when it has one."""
     body = body if version is None else bytes([version, 0, 0, 0]) + body
@@ -816,7 +1029,8 @@ http.server.ThreadingHTTPServer(('127.0.0.1', port), functools.partial(Ranged, d
 def home_network():
     """The stand-in with its home network's door, letting a TV in after a second, and its test pattern as HLS."""
     home_network_rules()
-    port, lan, streams, hls_port = free_port(), free_port(), free_port(), free_port()
+    public_rules()
+    port, lan, streams, hls_port, public = free_port(), free_port(), free_port(), free_port(), free_port()
     home = SCRATCH / 'lan-home'
     home.mkdir()
     hls = Path(tempfile.gettempdir()) / 'media-manager-fixture-media/hls'     # Where the stand-in makes its HLS.
@@ -825,7 +1039,8 @@ def home_network():
     door = None
     try:
         door = started([PYTHON, str(ROOT / 'server/frontdoor.py'), '--stand-in', str(ROOT / 'tests/fixture/stand-in.py'),
-                        '--port', str(port), '--lan-port', str(lan), '--lan-stream-port', str(streams)], port,
+                        '--port', str(port), '--lan-port', str(lan), '--lan-stream-port', str(streams),
+                        '--public-port', str(public), '--public-url', 'https://prism.example.test:8443'], port,
                        PATH='/opt/homebrew/bin:' + os.environ.get('PATH', ''),     # The stand-in's ffmpeg.
                        MEDIA_MANAGER_FIXTURE_STATE=str(SCRATCH / 'lan-stand-in.json'), MEDIA_MANAGER_HOME=str(home),
                        MEDIA_MANAGER_STAND_IN_ALLOW='after:1', MEDIA_MANAGER_FIXTURE_HLS=str(hls_port))
@@ -918,6 +1133,7 @@ def home_network():
         master = (reply.get('data') or {}).get('master') or ''
         found = re.fullmatch(rf'http://127\.0\.0\.1:{streams}/play/([A-Za-z0-9_-]{{32}})/[^/]+/master\.m3u8', master)
         check("Play's stream is read through the stream port, under a key", status == 200 and found, master or reply)
+        public_streams(public, movie.get('tmdbId'))
         if not found:
             return
         status, body, headers = read(master)
@@ -963,6 +1179,35 @@ def home_network():
                 running.wait(10)
 
 
+def public_streams(public, movie):
+    """A phone plays through the stand-in's public door: its stream is at the public address, read through that door."""
+    phone, mac = 'stand-in-5e0c9a71', 'stand-in-9d41b2c0'
+    asked = {'action': 'play', 'what': 'movie', 'id': movie, 'device': 'Test iPhone', 'fromStart': True, 'audio': -1, 'burn': -1,
+             'maxBitrate': None}
+    status, reply = ask(public, 'POST', '/call', asked, login=None, key=phone, address='198.51.100.7', timeout=180)
+    master = (reply.get('data') or {}).get('master') or ''
+    found = re.fullmatch(r'https://prism\.example\.test:8443(/play/[A-Za-z0-9_-]{32}/[^/?]+/master\.m3u8)', master)
+    check("A phone's stream through the public door is at its public address, under a key", status == 200 and found,
+          master or reply)
+    check("A Mac's key plays nothing there", ask(public, 'POST', '/call', asked, login=None, key=mac)[0] == 403)
+    if not found:
+        return
+    where = f'http://127.0.0.1:{public}'     # As Funnel passes it on.
+    status, body, headers = read(where + found.group(1))
+    text = body.decode('utf-8', 'replace')
+    named = re.findall(r'URI="([^"]+)"', text) + [line for line in text.splitlines() if line and not line.startswith('#')]
+    base = (where + found.group(1)).rsplit('/', 1)[0] + '/'
+    video = next((read(urllib.parse.urljoin(base, name)) for name in named if name.startswith('video')), (0, b'', {}))
+    segment = next((line for line in video[1].decode().splitlines() if line.endswith('.ts')), 'none.ts')
+    piece = read(urllib.parse.urljoin(base, segment), {'Range': 'bytes=0-99'})
+    check('Its playlists and pieces come through the public door, a part of one when asked',
+          status == 200 and text.startswith('#EXTM3U') and named and video[0] == 200 and piece[0] == 206
+          and len(piece[1]) == 100, (status, named, video[0], piece[0]))
+    check('No page elsewhere may read it, and no sign-in is in it', 'Access-Control-Allow-Origin' not in dict(headers)
+          and preflight(where + found.group(1))[0] == 404 and 'api_key' not in text.lower(), dict(headers))
+    check('An unknown key reads nothing there', read(where + found.group(1).replace(found.group(1)[6:38], 'x' * 32))[0] == 404)
+
+
 def slow_lookup(server):
     """A reverse lookup that hangs, as one can on a Mac soon after it starts: a second front door, with Python's
     lookup made to take a minute, still listens and answers within five seconds, as it makes no lookup."""
@@ -995,6 +1240,7 @@ def joining():
         phone, phone_id = joining_phone(server)
         joining_refusals(server, phone)
         mac, mac_id = joining_mac(server, phone)
+        public_door(server, mac)
         joining_answers(server)
         joining_removing(server, phone, phone_id, mac, mac_id)
         joining_code(server)

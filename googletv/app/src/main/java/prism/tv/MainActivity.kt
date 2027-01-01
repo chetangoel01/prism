@@ -55,6 +55,7 @@ import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
@@ -167,13 +168,50 @@ fun TvTabs() {
     // The page that holds focus, as itself: a page opened since, even one equal to it, isn't it.
     var focusedPage by remember { mutableStateOf<Page?>(null) }
     var tabsHaveFocus by remember { mutableStateOf(false) }
+    var contentHasFocus by remember { mutableStateOf(false) }
     val kept = rememberSaveableStateHolder()
 
+    // Focus on a tab's name, which shows that tab, as moving along the tabs does. Twice: coming into the tabs, focus
+    // first lands on the name they last had (their focusRestorer), then moves.
+    fun toTabName(name: String) = repeat(2) { runCatching { tabFocus.getValue(name).requestFocus() } }
+    // Everything read again, `read` once the library is. NothingHere's button goes with the focus when what the tab says
+    // changes, leaving focus where the tabs start, which shows Home: as soon as the library is read, before the screen
+    // changes with it, the tab's name takes the focus instead. While the tab says the same (the library still not read,
+    // the same service silent), the button stays and keeps it.
+    suspend fun refresh(read: () -> Unit = {}) {
+        val tab = chosen
+        val said = nothingShown(tab)
+        Store.refreshEverything {
+            read()
+            if (TabContent.onButton && chosen == tab && nothingShown(tab) != said) toTabName(tab)
+        }
+    }
+
     LaunchedEffect(Connection.pairing) {
-        Store.refreshEverything()
+        refresh()
         openPreview()
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { Store.refreshEverything() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { refresh() } }
+    // What a tab's content asks for with NothingHere's button: Go to Discover shows that tab, its name taking the focus
+    // first; Try Again reads everything again, on its own, so another button isn't held up.
+    LaunchedEffect(Unit) {
+        snapshotFlow { TabContent.asked }.filterNotNull().collect { asked ->
+            TabContent.asked = null
+            if (asked != TabContent.AGAIN) {
+                toTabName(asked)
+                chosen = asked
+                return@collect
+            }
+            scope.launch {
+                TabContent.trying = true
+                try {
+                    refresh { TabContent.trying = false }
+                } finally {
+                    TabContent.trying = false
+                }
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         // A preview's Audiobooks waits for the server's books, which come after the tabs show.
         if (waiting) withTimeoutOrNull(15_000) { snapshotFlow { Books.has }.first { it } }
@@ -192,7 +230,7 @@ fun TvTabs() {
         // Nothing under an open page takes focus: only the newest page has the remote. (A group of its own around the
         // content, as focusRestorer sets the content's own way in.)
         Box(Modifier.fillMaxSize().focusProperties { onEnter = { if (pages.isNotEmpty()) cancelFocusChange() } }.focusGroup()) {
-        Box(Modifier.fillMaxSize().focusRequester(contentFocus).focusRestorer().focusGroup()) {
+        Box(Modifier.fillMaxSize().onFocusChanged { contentHasFocus = it.hasFocus }.focusRequester(contentFocus).focusRestorer().focusGroup()) {
             kept.SaveableStateProvider(tabs[selected].first) {
                 when (tabs[selected].first) {
                     "home" -> HomeScreen()

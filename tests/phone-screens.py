@@ -356,6 +356,7 @@ def front_door(home=None, log=None, home_network=False):
     # And the preferences saved beside it (a book's speed, Skip Intros), which another run's walk may have changed.
     STAND_IN_STATE.with_name(STAND_IN_STATE.stem + '-preferences.json').unlink(missing_ok=True)
     STAND_IN_STATE.with_name(STAND_IN_STATE.stem + '-hardcover').unlink(missing_ok=True)     # A token a walk added.
+    stand_in_mode(None)     # A mode a TV's pictures left, should that run have stopped part way.
     env = dict({'MEDIA_MANAGER_FIXTURE': 'busy'} | dict(os.environ), PATH='/opt/homebrew/bin:' + os.environ.get('PATH', ''),
                MEDIA_MANAGER_FIXTURE_HLS=str(STREAM), MEDIA_MANAGER_STAND_IN_NEARBY='1',
                MEDIA_MANAGER_FIXTURE_STATE=str(STAND_IN_STATE), **({'MEDIA_MANAGER_HOME': str(home)} if home else {}))
@@ -370,6 +371,15 @@ def front_door(home=None, log=None, home_network=False):
                subprocess.Popen(['/opt/homebrew/bin/python3', ROOT / 'tests/fixture/files.py', str(STREAM), hls], **quiet)]
     time.sleep(1)
     return servers
+
+
+def stand_in_mode(mode):
+    """The stand-in answers as `mode` (tests/fixture/stand-in.py) from its next call, or as it started with None."""
+    path = STAND_IN_STATE.with_name(STAND_IN_STATE.stem + '-mode')
+    if mode:
+        path.write_text(mode)
+    else:
+        path.unlink(missing_ok=True)
 
 
 SERVERS = []     # The front door and the HLS server, while they run.

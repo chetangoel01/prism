@@ -273,12 +273,20 @@ object Opener {
 }
 
 /**
- * Whether the tab showing has scrolled from its top, so the tabs make way for it, as Google TV's own do; and a count
- * that Back going up to the tabs moves on, which takes the tab's content back to its top.
+ * Whether the tab showing has scrolled from its top, so the tabs make way for it, as Google TV's own do; a count
+ * that Back going up to the tabs moves on, which takes the tab's content back to its top; and what its content asks of
+ * the tabs.
  */
 object TabContent {
     var scrolled by mutableStateOf(false)
     var toTop by mutableIntStateOf(0)
+    /** A way on that a tab's own content asks for (NothingHere's button): another tab by its name, or AGAIN. */
+    var asked by mutableStateOf<String?>(null)
+    /** The library being read again for Try Again. */
+    var trying by mutableStateOf(false)
+    /** Whether NothingHere's button has focus, which it takes with it should it go. */
+    var onButton by mutableStateOf(false)
+    const val AGAIN = "again"
 }
 
 @Composable

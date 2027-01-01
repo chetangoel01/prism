@@ -455,6 +455,8 @@ function chapterEnd(playback, index, length) {
 var Store = {
     library: null,
     failure: null,
+    /** The library being read again for Try Again. */
+    trying: false,
     episodes: {},
     logos: {},
     watching: [],
@@ -462,6 +464,7 @@ var Store = {
     clear: function () {
         Store.library = null;
         Store.failure = null;
+        Store.trying = false;
         Store.episodes = {};
         Store.logos = {};
         Store.watching = [];
@@ -471,11 +474,13 @@ var Store = {
         Books.clear();
     },
 
-    /** The library and Continue Watching, with the audiobooks and the person's preferences beside them. */
-    refreshEverything: function () {
+    /** The library and Continue Watching, with the audiobooks and the person's preferences beside them; `libraryRead`
+     *  once the library is, before Continue Watching's episodes. */
+    refreshEverything: function (libraryRead) {
         var preferences = Preferences.read();
         var books = Books.load();
-        return Store.loadLibrary().then(Store.loadContinueWatching).then(function () { return preferences; })
+        return Store.loadLibrary().then(function () { if (libraryRead) libraryRead(); })
+            .then(Store.loadContinueWatching).then(function () { return preferences; })
             .then(function () { return books; })
             .then(function () { App.changed(); });
     },

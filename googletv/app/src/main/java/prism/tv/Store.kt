@@ -245,11 +245,13 @@ object Store {
         watching = emptyList()
     }
 
-    suspend fun refreshEverything() {
+    /** Everything read again; `libraryRead` once the library is, before Continue Watching's episodes. */
+    suspend fun refreshEverything(libraryRead: suspend () -> Unit = {}) {
         coroutineScope {
             val preferences = async { Preferences.read() }
             val books = async { Books.load() }
             loadLibrary()
+            libraryRead()
             loadContinueWatching()
             preferences.await()
             books.await()

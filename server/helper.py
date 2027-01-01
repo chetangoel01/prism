@@ -43,7 +43,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-RELEASE = 24     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
+RELEASE = 25     # Raise it with each change to this file. Setup keeps a newer installed copy (setup.py newer_installed()).
 HOME = Path.home()
 # Its own files: in the folder it is in, unless it's told another. It starts its workers by the same path.
 STATE = Path(os.environ.get('MEDIA_MANAGER_HOME') or Path(__file__).resolve().parent)
@@ -1679,9 +1679,10 @@ RESTART_LOCK = STATE / 'restart.lock'
 
 
 def epoch(stamp):
-    """A UTC time such as Docker's 2026-12-01T06:46:55.648693011Z, in seconds. None for none or Docker's year 1."""
+    """A UTC time such as Docker's 2026-12-01T06:46:55.648693011Z, in seconds, below 0 before 1970 (a 1950s episode's
+    air date). None for none, or for a year before 1900 such as Docker's year 1."""
     found = re.fullmatch(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(?:Z|\+00:00)?', str(stamp or ''))
-    if not found or found[1] < '1971':
+    if not found or found[1] < '1900':
         return None
     return datetime.datetime.strptime(found[1], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=datetime.timezone.utc).timestamp()
 
@@ -6164,7 +6165,7 @@ def show_happened(sonarr, show, seasons, row):
     numbers = sorted({e.get('seasonNumber') or 0 for e in episodes} - {0}) if not seasons else sorted(seasons)
     for number in numbers:
         these = [e for e in episodes if e.get('seasonNumber') == number]
-        aired = [e for e in these if 0 < (epoch(e.get('airDateUtc')) or 0) <= now]
+        aired = [e for e in these if (epoch(e.get('airDateUtc')) or now + 1) <= now]
         missing = [e for e in aired if not e.get('hasFile') and e.get('id') not in sonarr.facts()['queued']]
         key = lambda episodes: f"tv:{episodes[0]['id']}"
         if not aired and these:

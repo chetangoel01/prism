@@ -227,6 +227,11 @@ def run(h):
     check('A season all in the library has no row', (3000, 4) not in rows, str(sorted(rows)))
     check('Each row names the show, by both its numbers', one.get('title') == 'Made-Up Show' and one.get('tvdbId') == 2000
           and one.get('id') == 'tv:202', str(one))
+    fake.episodes[20] += [episode(241, 5, 1, -480000000, hasFile=True), episode(242, 5, 2, -479000000)]
+    five = said(h, fake, [request(32, 'tv', tmdb=3000, tvdb=2000, seasons=(5,), status='Partly in your library')]).get((3000, 5)) or {}
+    check('A season from the 1950s has aired: its missing episode is named', five.get('episodes') == [2]
+          and five.get('brief') == 'Not searched yet', str(five))
+    fake.episodes[20] = fake.episodes[20][:-2]
     # Radarr and Sonarr hanging: each list waits out its timeout, but both at once.
     def hangs(app, path, timeout=5):
         if path in ('movie', 'series'):

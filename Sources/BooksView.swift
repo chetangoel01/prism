@@ -983,7 +983,9 @@ struct BookTitlePage: View {
                 ("Length", runtime(Int((audio?.duration ?? 0) / 60))),
                 ("Progress", progress),
                 ("Last Listened", (audio?.heard ?? 0) > 0 ? day(audio?.heard ?? 0) : ""),
-                ("Read Along", book.ebook != nil && audio != nil ? about.map { readAlongName($0.readAlong) } ?? "" : ""),
+                // Not on a server without the aligner, where no book can be matched (a Linux one).
+                ("Read Along", book.ebook != nil && audio != nil && ServerParts.shared.has("readAlong")
+                    ? about.map { readAlongName($0.readAlong) } ?? "" : ""),
                 ("Audiobook", audio.map { [fileSize($0.size), files].filter { !$0.isEmpty }.joined(separator: " · ") } ?? ""),
                 ("Ebook", book.ebook.map { [fileSize($0.size), format].filter { !$0.isEmpty }.joined(separator: " · ") } ?? ""),
                 ("ISBN", about?.isbn ?? ""),

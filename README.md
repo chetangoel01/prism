@@ -23,6 +23,11 @@ What is in this repository:
 | `release.sh` | Makes that release: the Mac app signed, notarized and in a disk image |
 | `tests/` | The stand-in server and the suites that check the apps and the server against it |
 | `AppIcon.icon` | The icon, an Icon Composer document both apps share |
+| `PRIVACY.md`, `SUPPORT.md` | The privacy policy and where to get help, both linked from About Prism in the apps |
+
+The apps send nothing to Prism's makers: no accounts, analytics or tracking. They talk to your own server, and load
+pictures from the sites whose details Prism shows. About Prism (the Mac's app menu, or the end of Settings on an
+iPhone or iPad) credits those sites, TMDB with its logo and the notice its terms ask for.
 
 ## Before you start
 

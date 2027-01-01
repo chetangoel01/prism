@@ -169,6 +169,8 @@ SHOTS = {
     # "notify:" stands in for iOS's answer, whose question would otherwise cover the page.
     'settings-notifications': 'tab:home settings:notifications notify:allowed',
     'settings-notifications-denied': 'tab:home settings:notifications notify:denied',
+    # About Prism, last in Settings: the privacy policy, support and the credits, TMDB's with its logo and notice.
+    'settings-about': 'tab:home settings:about',
     'requests': 'tab:requests',
     'requests-lines': 'tab:requests scroll:asked',     # Your Requests, each with what became of it.
     'discover-rows': 'tab:requests scroll:trending',

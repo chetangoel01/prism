@@ -47,6 +47,15 @@ struct MediaManagerApp: App {
             FindCommand()
             TextSizeCommands(store: store)
             SetupCommand()
+            // macOS's own About window, with the privacy policy, support and the credits (AboutPanel); the Help menu
+            // opens the first two.
+            CommandGroup(replacing: .appInfo) {
+                Button("About Prism") { AboutPanel.show() }
+            }
+            CommandGroup(replacing: .help) {
+                Link("Prism Support", destination: About.support)
+                Link("Privacy Policy", destination: About.privacyPolicy)
+            }
         }
 
         SwiftUI.Settings {

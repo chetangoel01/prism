@@ -319,8 +319,9 @@ enum Preview {
     /// closes and after the menu bar item opens the window again. With "login:1" it starts as it does at login.
     /// "play:movie:19" (or "play:episode:<id>", "play:book:<id>") opens the player on that title, as its
     /// Play button does, without a click; "subtitles:" and "quality:" with it use those menus. "read:<book id>"
-    /// opens the reader on that book, as its Read button does; "listen:1" with it presses Listen Along. "window:server"
-    /// and "window:settings" open Server Details or Settings. Each prints its window's number on the next line.
+    /// opens the reader on that book, as its Read button does; "listen:1" with it presses Listen Along. "window:server",
+    /// "window:settings" and "window:about" open Server Details, Settings or About Prism. Each prints its window's
+    /// number on the next line.
     /// "notice:movie:<TMDB number>", "notice:show:<TVDB number>", "notice:book:<Audiobookshelf ID>", "notice:download" (the
     /// first in trouble) or "notice:server" follows a notification about that as a click on it does, four seconds in, or
     /// "after:N" seconds.
@@ -333,7 +334,11 @@ enum Preview {
             content.task {
                 if let name = Preview.word("window") {
                     try? await Task.sleep(for: .seconds(2))
-                    if name == "settings" { openSettings() } else { openWindow(id: "server") }
+                    switch name {
+                    case "settings": openSettings()
+                    case "about": AboutPanel.show()
+                    default: openWindow(id: "server")
+                    }
                     try? await Task.sleep(for: .seconds(2))
                     let main = NSApp.windows.first { $0.identifier?.rawValue == "main" || $0.title == "Prism" }
                     if let window = NSApp.windows.first(where: { $0.isVisible && $0 !== main && $0.canBecomeKey

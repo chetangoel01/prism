@@ -45,6 +45,7 @@ BUNDLE = plistlib.loads((APP / 'Info.plist').read_bytes())['CFBundleIdentifier']
 PORT = 4178
 STREAM = 4179
 HOME_NETWORK = 4186     # The stand-in's door for TVs on the home network, for the TV apps' pictures; 4187 its streams.
+PUBLIC = 4188     # Its public door, as a device without Tailscale reaches it over the internet (here, plain on 127.0.0.1).
 TALLEST = 1290
 
 DEVICES = {'iphone': 'iPhone 18 Pro', 'iphone-max': 'iPhone 18 Pro Max', 'iphone-small': 'iPhone 17e',
@@ -65,11 +66,15 @@ UNPAIRED = {
     'denied': f'connect:{SERVER} join:1',     # Denied on "another device" while it waits.
     'tailscale-off': f'connect:{SERVER} tailscale:off',
     'quiet': 'connect:http://127.0.0.1:4177',
+    # At the public door: over the internet, with no posters, and the wait for Allow there.
+    'connect-public': f'connect:http://127.0.0.1:{PUBLIC}',
+    'waiting-public': f'connect:http://127.0.0.1:{PUBLIC} join:1',
 }
 # name: the preview words (see ios/MediaManager/Preview.swift).
 SHOTS = {
     'welcome': 'welcome:1',     # Light from connecting for real, dark from the word.
     'allow-sheet': 'tab:movies',     # With an iPad asking, found by the phone's 15-second check: Library reads no downloads.
+    'allow-sheet-public': 'tab:movies',     # The same, asked over the internet at the public door.
     'home': 'tab:home',
     'movies': 'tab:movies',
     'movies-home-videos': 'tab:movies scroll:end',     # The person's own videos, under the movies.
@@ -330,7 +335,7 @@ def front_door(home=None, log=None, home_network=False):
     the front door's state (its downloads, saves/) from one start to the next; `log` takes what it logs. With
     `home_network`, it opens its door for TVs on the home network too (HOME_NETWORK, and its streams on the port after),
     which the TV apps connect to, as they connect to a server."""
-    for port in (PORT, STREAM) + ((HOME_NETWORK, HOME_NETWORK + 1) if home_network else ()):
+    for port in (PORT, STREAM, PUBLIC) + ((HOME_NETWORK, HOME_NETWORK + 1) if home_network else ()):
         try:
             urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=2)
         except urllib.error.HTTPError:
@@ -349,7 +354,8 @@ def front_door(home=None, log=None, home_network=False):
     hls.mkdir(parents=True, exist_ok=True)
     quiet = dict(env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     servers = [subprocess.Popen(['/opt/homebrew/bin/python3', ROOT / 'server/frontdoor.py', '--stand-in',
-                                 ROOT / 'tests/fixture/stand-in.py', '--port', str(PORT)]
+                                 ROOT / 'tests/fixture/stand-in.py', '--port', str(PORT), '--public-port', str(PUBLIC),
+                                 '--public-url', 'https://prism.example.test:8443']
                                 + (['--lan-port', str(HOME_NETWORK)] if home_network else []),
                                 **(quiet | ({'stderr': log} if log else {}))),
                subprocess.Popen(['/opt/homebrew/bin/python3', ROOT / 'tests/fixture/files.py', str(STREAM), hls], **quiet)]
@@ -472,14 +478,17 @@ def photograph_all(udid, folder, shots):
     photograph(udid, folder / 'paired.png', 'light', f'pair:{SERVER}', 5)
     if 'welcome' in shots:
         photograph(udid, folder / 'welcome-dark.png', 'dark', shots['welcome'], 5)
-    if 'allow-sheet' in shots:
-        joined = urllib.request.Request(f'{SERVER}/join', method='POST', headers={'X-Forwarded-For': '100.64.0.9'},
+    for name, door in (('allow-sheet', SERVER), ('allow-sheet-public', f'http://127.0.0.1:{PUBLIC}')):
+        if name not in shots:
+            continue
+        joined = urllib.request.Request(f'{door}/join', method='POST', headers={'X-Forwarded-For': '100.64.0.9'},
                                         data=json.dumps({'name': 'Alex’s iPad', 'model': 'iPad', 'kind': 'ipad'}).encode())
         urllib.request.urlopen(joined, timeout=30).close()
         for look in ('light', 'dark'):
-            photograph(udid, folder / f'allow-sheet-{look}.png', look, shots['allow-sheet'], 20)
+            photograph(udid, folder / f'{name}-{look}.png', look, shots[name], 20)
         answer_all('deny')
-    shots = {name: state for name, state in shots.items() if name not in UNPAIRED and name not in ('welcome', 'allow-sheet')}
+    shots = {name: state for name, state in shots.items()
+             if name not in UNPAIRED and name not in ('welcome', 'allow-sheet', 'allow-sheet-public')}
     upright = {name: state for name, state in shots.items() if not name.endswith('-landscape')}
     sideways = {name: state for name, state in shots.items() if name.endswith('-landscape')}
     photograph_states(udid, folder, upright)

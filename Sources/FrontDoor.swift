@@ -320,14 +320,19 @@ nonisolated extension Helper {
     /// Whether this device reaches the server at this address through Tailscale: the tailnet address, or the ts.net name
     /// as serve has it, on 443. Any other is the server's public door (frontdoor.py --public-port), which needs no
     /// Tailscale: its ts.net name on another port, where Tailscale Funnel has it on the internet, or a name of the owner's.
-    /// The stand-in on 127.0.0.1 is taken for the tailnet's, as the screen tests show it, "tailscale:off" too.
+    /// Nor does the server's door on the home network (`isHome`). The stand-in on 127.0.0.1 is taken for the tailnet's in
+    /// plain http, as the screen tests show it, "tailscale:off" too, and for the home network's in https.
     static func needsTailscale(_ url: URL) -> Bool {
         guard let host = url.host()?.lowercased() else { return false }
-        if host == "127.0.0.1" { return true }
+        if host == "127.0.0.1" { return url.scheme == "http" }
         if host.hasSuffix(".ts.net") { return url.port == nil || url.port == 443 }
         let octets = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
         return octets.count == 4 && octets[0] == 100 && (64 ... 127).contains(octets[1])
     }
+
+    /// Whether this address is the server's door on the home network (frontdoor.py --lan-port): https to an address, its
+    /// certificate pinned (`Pins`). It answers only there, not away from home.
+    static func isHome(_ url: URL) -> Bool { Pins.applies(url) }
 
     /// The header that shows, at the public door, that a request is the one device's that asked to connect.
     static let ticketHeader = "Prism-Ticket"
@@ -359,10 +364,12 @@ nonisolated extension Helper {
         /// The kinds of device that may ask to connect; servers before the Apple TV app don't say.
         let kinds: [String]?
         let posters, backdrops: [String]
-        /// "public" from the server's public door, reached over the internet without Tailscale. It shows no posters.
+        /// "public" from the server's public door, reached over the internet without Tailscale, which shows no posters;
+        /// "home" from its door on the home network (frontdoor.py --lan-port).
         var door: String? = nil
 
         var isPublic: Bool { door == "public" }
+        var isHome: Bool { door == "home" }
     }
 
     /// The number this device shows while it waits, and how many of each kind of device can allow it.

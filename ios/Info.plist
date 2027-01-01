@@ -13,10 +13,12 @@
 			</array>
 		</dict>
 	</array>
-	<!-- Find Your Server lists the front doors that say where they are on this network. -->
+	<!-- Find Your Server lists the front doors that say where they are on this network: on the tailnet, and the door on
+	     the home network itself, which the TVs use too. -->
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_mediamanager._tcp</string>
+		<string>_prism-tv._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Finds your Prism server on this network.</string>

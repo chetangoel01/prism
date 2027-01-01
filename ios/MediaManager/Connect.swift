@@ -225,8 +225,10 @@ private struct FindScreen: View {
     }
 }
 
-/// Prism servers on this network, as their front doors say with Bonjour: each one's name, its Mac's model, and
-/// the tailnet address the phone connects to, as Tailscale is still how it gets there.
+/// Prism servers on this network, as their front doors say with Bonjour: each one's name, its Mac's model, and the
+/// address the phone connects to. The tailnet's door says its tailnet address (_mediamanager._tcp); the door on the home
+/// network, for TVs and for a phone without Tailscale, its address on this network (_prism-tv._tcp). A server with both
+/// is listed once: at its tailnet address while Tailscale is on, else at its home network's.
 @Observable private final class Nearby {
     struct Server: Identifiable, Hashable {
         let name, model: String
@@ -239,41 +241,63 @@ private struct FindScreen: View {
     private(set) var servers: [Server] = []
     /// Local Network is off for Prism, so the system tells it of none.
     private(set) var isBlocked = false
-    @ObservationIgnored private var browser: NWBrowser?
+    @ObservationIgnored private var browsers: [NWBrowser] = []
+    /// What each service last found.
+    @ObservationIgnored private var results: [String: Set<NWBrowser.Result>] = [:]
+    private static let tailnet = "_mediamanager._tcp", home = "_prism-tv._tcp"
 
     func start() {
         // "find:none" and "find:blocked" show the page with no server near it, and with Local Network off.
         let shown = Preview.word("find")
         isBlocked = shown == "blocked"
-        guard browser == nil, shown != "none", shown != "blocked" else { return }
-        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_mediamanager._tcp", domain: nil), using: .tcp)
-        browser.browseResultsChangedHandler = { results, _ in Task { @MainActor in self.found(results) } }
-        browser.stateUpdateHandler = { state in
-            let isBlocked = if case .waiting(.dns(let code)) = state { Int(code) == kDNSServiceErr_PolicyDenied } else { false }
-            Task { @MainActor in self.isBlocked = isBlocked }
+        guard browsers.isEmpty, shown != "none", shown != "blocked" else { return }
+        for type in [Self.tailnet, Self.home] {
+            let browser = NWBrowser(for: .bonjourWithTXTRecord(type: type, domain: nil), using: .tcp)
+            browser.browseResultsChangedHandler = { results, _ in
+                Task { @MainActor in
+                    self.results[type] = results
+                    self.found()
+                }
+            }
+            browser.stateUpdateHandler = { state in
+                let isBlocked = if case .waiting(.dns(let code)) = state { Int(code) == kDNSServiceErr_PolicyDenied } else { false }
+                Task { @MainActor in self.isBlocked = isBlocked }
+            }
+            browser.start(queue: .main)
+            browsers.append(browser)
         }
-        browser.start(queue: .main)
-        self.browser = browser
     }
 
     func stop() {
-        browser?.cancel()
-        browser = nil
+        browsers.forEach { $0.cancel() }
+        browsers = []
+        results = [:]
     }
 
-    /// One row for each address, however many times it is advertised: Bonjour names a second advertisement under a
-    /// name already taken "Studio (2)", whether it is the same server again or another.
-    private func found(_ results: Set<NWBrowser.Result>) {
+    /// One row for each server, however many times it is advertised: Bonjour names a second advertisement under a name
+    /// already taken "Studio (2)", whether it is the same server again or another.
+    private func found() {
         var byAddress: [URL: Server] = [:]
-        for result in results {
-            // The address goes through the same parsing as one typed, and must be a tailnet address (or the stand-in's), in
-            // plain http: never a name, which anyone on this network could advertise as a public address.
-            guard case .service(let name, _, _, _) = result.endpoint, case .bonjour(let record) = result.metadata,
-                  let ip = record["ip"], let url = Connection.serverAddress("\(ip):\(record["port"] ?? "4172")"),
-                  url.scheme == "http", Helper.needsTailscale(url) else { continue }
-            byAddress[url] = Server(name: name.replacing(/\ \(\d+\)$/, with: ""), model: record["model"] ?? "", url: url)
+        for (type, found) in results {
+            for result in found {
+                // The address goes through the same parsing as one typed, and must be a tailnet address in plain http, or an
+                // address on this network in https: never a name, which anyone on this network could advertise as a public
+                // address. The stand-in's are on 127.0.0.1.
+                guard case .service(let name, _, _, _) = result.endpoint, case .bonjour(let record) = result.metadata,
+                      let ip = record["ip"], Helper.Pins.isAddress(ip), !ip.contains(":"),
+                      let url = Connection.serverAddress(type == Self.home ? "https://\(ip):\(record["port"] ?? "4173")"
+                                                                           : "\(ip):\(record["port"] ?? "4172")"),
+                      type == Self.home ? Helper.isHome(url) : url.scheme == "http" && Helper.needsTailscale(url) else { continue }
+                byAddress[url] = Server(name: name.replacing(/\ \(\d+\)$/, with: ""), model: record["model"] ?? "", url: url)
+            }
         }
-        servers = byAddress.values.sorted { ($0.name, $0.address) < ($1.name, $1.address) }
+        // A server on both, by its name and model: the way this phone can reach it now.
+        let shown = Dictionary(grouping: byAddress.values) { [$0.name, $0.model] }.values.flatMap { same -> [Server] in
+            let tailnet = same.filter { !Helper.isHome($0.url) }, home = same.filter { Helper.isHome($0.url) }
+            guard let first = tailnet.first, !home.isEmpty else { return same }
+            return Tailscale.isOn(for: first.url) ? tailnet : home
+        }
+        servers = shown.sorted { ($0.name, $0.address) < ($1.name, $1.address) }
         for server in servers { Connection.shared.heard[server.url] = server.name }
     }
 }
@@ -356,8 +380,9 @@ private struct ConnectScreen: View {
         do {
             let hello = try await Helper.hello(server)
             self.hello = hello
-            // A server from before joining has no version, and can't take Connect.
-            guard hello.version != nil else {
+            // A server from before joining has no version, and can't take Connect. On the home network, nor can a door
+            // from before it let in phones: it was the TVs' alone.
+            guard hello.version != nil, !Helper.isHome(server) || hello.isHome && hello.kinds?.contains(Helper.kind) != false else {
                 trouble = .old
                 return
             }
@@ -398,7 +423,8 @@ private struct ConnectScreen: View {
     }
 }
 
-/// The server answered: its name, and whose tailnet this phone found it on, or that it's over the internet.
+/// The server answered: its name, and whose tailnet this phone found it on, or that it's on the home network or over the
+/// internet.
 private struct Online: View {
     let hello: Helper.Hello
     @Environment(\.dynamicTypeSize) private var size
@@ -409,7 +435,7 @@ private struct Online: View {
         HStack(spacing: 6) {
             Circle().fill(.green).frame(width: 8, height: 8)
             let owner = hello.owner ?? ""
-            let tailnet = hello.isPublic ? " · over the internet"
+            let tailnet = hello.isPublic ? " · over the internet" : hello.isHome ? " · on your home network"
                 : owner.isEmpty ? " · on your tailnet" : " · on your tailnet as \(person(owner))"
             Text("\(Text(hello.name).fontWeight(.medium))\(Text(tailnet).foregroundStyle(.secondary))")
         }
@@ -469,6 +495,7 @@ private struct TroubleCard: View {
 
     private var awake: String {
         Helper.needsTailscale(server) ? "Check that it’s awake and on Tailscale."
+            : Helper.isHome(server) ? "Check that it’s awake, and that this \(Helper.device) is on the same Wi-Fi."
             : "Check that it’s awake, and that this \(Helper.device) is online."
     }
 
@@ -486,7 +513,9 @@ private struct TroubleCard: View {
         switch trouble {
         case .tailscaleOff: "This \(Helper.device) reaches \(serverName(name, server)) through Tailscale. Turn it on, then come back here."
         case .otherAccount(let message), .refused(let message): message
-        case .old: "Update it by running setup on it again, or connect with a code from Prism on a Mac."
+        case .old:
+            Helper.isHome(server) ? "On the home network it lets in only TVs. Update it by running setup on it again, or connect with Tailscale."
+                : "Update it by running setup on it again, or connect with a code from Prism on a Mac."
         case .quiet:
             // When it last answered, if it is the server this phone was connected to.
             if Connection.last?.server == server, let since = Reach.shared.since {
@@ -662,8 +691,10 @@ private struct WaitingScreen: View {
             switch answer.state {
             case "allowed":
                 guard let key = answer.key, let id = answer.id, let device = answer.name else { return ranOut() }
+                // On the home network, with the certificate it showed, which it must show from now on (Helper.Pins).
                 Helper.keep(Helper.Pairing(server: waiting.server, key: key, id: id, name: device,
-                                           serverName: waiting.hello?.name, owner: waiting.hello?.owner))
+                                           serverName: waiting.hello?.name, owner: waiting.hello?.owner,
+                                           pin: Helper.Pins.shared.seen(waiting.server)))
                 connection.paired(welcome: true)
                 return
             case "denied":
@@ -767,6 +798,10 @@ struct AllowSheet: View {
     private var message: String {
         if request.overInternet == true {
             return "It’s asking to use \(Helper.serverName) over the internet, not from your tailnet or home network. "
+                + "Allow it only if it’s yours and shows this number."
+        }
+        if request.atHome == true {
+            return "It’s asking to use \(Helper.serverName) on your home network, where anyone on its Wi-Fi can ask. "
                 + "Allow it only if it’s yours and shows this number."
         }
         let owner = Helper.pairing?.owner.map(person) ?? ""
@@ -1004,9 +1039,9 @@ private struct EnterAddress: View {
                         .onChange(of: text) { isRefused = false }
                 } footer: {
                     if isRefused {
-                        Outcome("Use the server’s Tailscale address and port, like 100.64.0.1:4172, its ts.net name, or its public address, like server.example.ts.net:8443. Its home network address won’t work away from home.")
+                        Outcome("Use the server’s Tailscale address and port, like 100.64.0.1:4172, its ts.net name, its public address, like server.example.ts.net:8443, or at home its address on your Wi-Fi, like 192.168.1.20.")
                     } else {
-                        Text("The server’s tailnet address and port or its ts.net name, or without Tailscale its public address.")
+                        Text("The server’s tailnet address and port or its ts.net name. Without Tailscale, its public address, or at home its address on your Wi-Fi, which works only at home.")
                     }
                 }
             }

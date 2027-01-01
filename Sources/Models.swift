@@ -176,17 +176,20 @@ nonisolated struct JoinRequest: Codable, Identifiable, Hashable {
     let asked: Double
     /// Asked over the internet, at the server's public door, rather than on the tailnet or the home network.
     var overInternet: Bool? = nil
+    /// Asked at the server's door on the home network, where anyone on its Wi-Fi can ask.
+    var atHome: Bool? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, number, name, model, kind, asked, overInternet = "public"
+        case id, number, name, model, kind, asked, overInternet = "public", atHome = "home"
     }
 
-    /// A line for an Allow: where it asks from, when that's the internet.
-    var fromWhere: String? { overInternet == true ? "over the internet" : nil }
+    /// A line for an Allow: where it asks from, when that's the internet or the home network.
+    var fromWhere: String? { overInternet == true ? "over the internet" : atHome == true ? "on your home network" : nil }
 
     /// A notification's words.
     var allowLine: String {
         overInternet == true ? "It’s asking over the internet. Allow it only if it’s yours and shows \(number)."
+            : atHome == true ? "It’s asking on your home network. Allow it only if it’s yours and shows \(number)."
             : "Allow it if it shows \(number)."
     }
 
